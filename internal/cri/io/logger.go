@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
@@ -113,6 +114,11 @@ func readLine(b *bufio.Reader) (line []byte, isPrefix bool, err error) {
 
 func redirectLogs(path string, rc io.ReadCloser, w io.Writer, s StreamType, maxLen int) {
 	defer rc.Close()
+	var bwMu sync.Mutex
+	bw := bufio.NewWriterSize(w, 32*1024)
+	flushDone := make(chan struct{})
+	flushExited := make(chan struct{})
+
 	var (
 		stream    = []byte(s)
 		delimiter = []byte{delimiter}
@@ -129,6 +135,46 @@ func redirectLogs(path string, rc io.ReadCloser, w io.Writer, s StreamType, maxL
 	if maxLen > 0 && maxLen < bufSize {
 		bufSize = maxLen
 	}
+
+	// flushLocked flushes the buffered data. bw is not safe for concurrent
+	// use, so all accesses to it (writes and flushes) must be serialized by
+	// bwMu. Callers must hold bwMu.
+	flushLocked := func() {
+		if bw.Buffered() > 0 {
+			if err := bw.Flush(); err != nil {
+				log.L.WithError(err).Errorf("flush %s log buffer failed", s)
+			}
+		}
+	}
+
+	go func() {
+		defer close(flushExited)
+		ticker := time.NewTicker(1 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				bwMu.Lock()
+				flushLocked()
+				bwMu.Unlock()
+			case <-flushDone:
+				return
+			}
+		}
+	}()
+
+	defer func() {
+		// Stop the periodic flusher and wait for it to exit before flushing
+		// the remaining data, so that no write to bw (and the underlying
+		// writer) can happen after redirectLogs returns.
+		close(flushDone)
+		<-flushExited
+		bwMu.Lock()
+		defer bwMu.Unlock()
+		if err := bw.Flush(); err != nil {
+			log.L.WithError(err).Errorf("flush %s log buffer failed", s)
+		}
+	}()
 	r := bufio.NewReaderSize(rc, bufSize)
 	writeLineBuffer := func(tag []byte, lineBytes [][]byte) {
 		timeBuffer = time.Now().AppendFormat(timeBuffer[:0], timestampFormat)
@@ -143,7 +189,19 @@ func redirectLogs(path string, rc io.ReadCloser, w io.Writer, s StreamType, maxL
 			lineBuffer.Write(l)
 		}
 		lineBuffer.WriteByte(eol)
-		if n, err := lineBuffer.WriteTo(w); err == nil {
+		bwMu.Lock()
+		var (
+			n   int64
+			err error
+		)
+		if lineBuffer.Len() > bw.Available() {
+			err = bw.Flush()
+		}
+		if err == nil {
+			n, err = lineBuffer.WriteTo(bw)
+		}
+		bwMu.Unlock()
+		if err == nil {
 			outputEntries.Inc()
 			outputBytes.Inc(float64(n))
 		} else {
