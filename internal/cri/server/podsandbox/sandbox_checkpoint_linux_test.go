@@ -24,6 +24,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -309,4 +310,15 @@ func resolvePodCheckpointOutput(checkpointDir string) (string, error) {
 	}
 	defer output.Close()
 	return output.path, nil
+}
+
+func TestCheckpointMetadataSizeLimit(t *testing.T) {
+	for _, limit := range []int{maxPodCheckpointManifestSize, maxPodCheckpointConfigSize} {
+		value := strings.Repeat("x", limit-2) // JSON adds two quotes.
+		data, err := marshalCheckpointMetadata("metadata", value, limit)
+		require.NoError(t, err)
+		require.Len(t, data, limit)
+		_, err = marshalCheckpointMetadata("metadata", value+"x", limit)
+		require.ErrorIs(t, err, errdefs.ErrInvalidArgument)
+	}
 }
