@@ -23,6 +23,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
 	"github.com/containerd/containerd/v2/pkg/tracing"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
@@ -37,8 +38,42 @@ import (
 	cioutil "github.com/containerd/containerd/v2/pkg/ioutil"
 )
 
+// StartContainer joins restored task creation to the restore operation owner.
+func (c *criService) StartContainer(ctx context.Context, r *runtime.StartContainerRequest) (*runtime.StartContainerResponse, error) {
+	cntr, err := c.containerStore.Get(r.GetContainerId())
+	if err != nil {
+		return c.startContainer(ctx, r)
+	}
+	if cntr.PodRestoreOperationID == "" {
+		return c.startContainer(ctx, r)
+	}
+	m, err := c.podOperationManager(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var response *runtime.StartContainerResponse
+	err = m.Attach(ctx, podoperation.Restore, cntr.PodRestoreOperationID, func(ctx context.Context) error {
+		var err error
+		response, err = c.startContainer(ctx, r)
+		return err
+	})
+	if err != nil {
+		if errors.Is(err, podoperation.ErrUncertain) {
+			c.schedulePodOperationCleanup(ctx, podoperation.Restore, cntr.PodRestoreOperationID)
+		}
+		return nil, err
+	}
+	return response, nil
+}
+
 // StartContainer starts the container.
-func (c *criService) StartContainer(ctx context.Context, r *runtime.StartContainerRequest) (retRes *runtime.StartContainerResponse, retErr error) {
+func (c *criService) startContainer(ctx context.Context, r *runtime.StartContainerRequest) (retRes *runtime.StartContainerResponse, retErr error) {
+	taskRequested := false
+	defer func() {
+		if !taskRequested {
+			retErr = podoperation.BeforeEffects(ctx, retErr)
+		}
+	}()
 	span := tracing.SpanFromContext(ctx)
 	start := time.Now()
 	cntr, err := c.containerStore.Get(r.GetContainerId())
@@ -151,6 +186,7 @@ func (c *criService) StartContainer(ctx context.Context, r *runtime.StartContain
 		taskOpts = append(taskOpts, containerd.WithTaskCheckpoint(checkpoint))
 	}
 
+	taskRequested = true
 	task, err := container.NewTask(ctx, ioCreation, taskOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create containerd task: %w", err)
@@ -234,6 +270,9 @@ func (c *criService) StartContainer(ctx context.Context, r *runtime.StartContain
 // container will not be removed or started again.
 func setContainerStarting(container containerstore.Container) error {
 	return container.Status.Update(func(status containerstore.Status) (containerstore.Status, error) {
+		if status.RestorePending {
+			return status, fmt.Errorf("container restore preparation is incomplete: %w", errdefs.ErrFailedPrecondition)
+		}
 		// Return error if container is not in created state.
 		if status.State() != runtime.ContainerState_CONTAINER_CREATED {
 			return status, fmt.Errorf("container is in %s state", criContainerStateToString(status.State()))

@@ -43,6 +43,8 @@ type metadataInternal Metadata
 
 // Metadata is the unversioned container metadata.
 type Metadata struct {
+	// PodRestoreOperationID binds later starts to the restore cancellation fence.
+	PodRestoreOperationID string `json:",omitempty"`
 	// ID is the container id.
 	ID string
 	// Name is the container name.

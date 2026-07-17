@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -32,12 +33,13 @@ import (
 	"github.com/containerd/containerd/v2/core/sandbox"
 	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
 	"github.com/containerd/containerd/v2/internal/cri/util"
-
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/errdefs"
 	"google.golang.org/protobuf/proto"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
+
+type restoreReservationKey struct{}
 
 func podOperationNamespace(ctx context.Context) string {
 	namespace, ok := namespaces.Namespace(ctx)
@@ -88,7 +90,37 @@ func (c *criService) runPodOperation(ctx context.Context, kind int32, id string,
 	}
 	fingerprint := sha256.Sum256(payload)
 	ctx = namespaces.WithNamespace(ctx, podOperationNamespace(ctx))
-	response, runErr := m.Run(ctx, kind, id, hex.EncodeToString(fingerprint[:]), func(ctx context.Context) ([]byte, error) {
+	metadata := ""
+	reservation := ""
+	admitted := false
+	if restore, ok := request.(*cri.RestorePodRequest); ok {
+		target := restore.GetConfig().GetMetadata()
+		if target == nil || target.Name == "" || target.Namespace == "" || target.Uid == "" {
+			return nil, fmt.Errorf("restore sandbox metadata requires namespace, name and UID: %w", errdefs.ErrInvalidArgument)
+		}
+		identity, err := json.Marshal([]any{target.Namespace, target.Name, target.Uid, target.Attempt})
+		if err != nil {
+			return nil, err
+		}
+		metadata = string(identity)
+		reservation = util.GenerateID()
+		if err := c.sandboxNameIndex.Reserve(makeSandboxName(target), reservation); err != nil {
+			return nil, fmt.Errorf("restore target sandbox metadata is already owned: %v: %w", err, errdefs.ErrAlreadyExists)
+		}
+		defer func() {
+			if !admitted {
+				c.sandboxNameIndex.ReleaseByKey(reservation)
+			}
+		}()
+	}
+	response, runErr := m.RunWithMetadata(ctx, kind, id, hex.EncodeToString(fingerprint[:]), metadata, func(ctx context.Context) ([]byte, error) {
+		if reservation != "" {
+			if err := podoperation.SetReservation(ctx, reservation); err != nil {
+				return nil, err
+			}
+			admitted = true
+			ctx = context.WithValue(ctx, restoreReservationKey{}, reservation)
+		}
 		response, err := fn(ctx)
 		if err != nil {
 			return nil, err
@@ -129,11 +161,29 @@ func (c *criService) CheckpointPod(ctx context.Context, r *cri.CheckpointPodRequ
 	return result, nil
 }
 
+func (c *criService) RestorePod(ctx context.Context, r *cri.RestorePodRequest) (*cri.RestorePodResponse, error) {
+	if r == nil {
+		return nil, fmt.Errorf("restore request is required: %w", errdefs.ErrInvalidArgument)
+	}
+	if err := requirePodCheckpointDeadline(ctx, "pod restore"); err != nil {
+		return nil, err
+	}
+	payload, err := c.runPodOperation(ctx, podoperation.Restore, util.GenerateID(), r, func(ctx context.Context) (proto.Message, error) { return c.restorePod(ctx, r) })
+	if err != nil {
+		return nil, err
+	}
+	result := new(cri.RestorePodResponse)
+	if err := proto.Unmarshal(payload, result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 func (c *criService) cancelPodOperation(ctx context.Context, kind int32, id string) error {
 	if err := requirePodCheckpointDeadline(ctx, "Pod operation cancellation"); err != nil {
 		return err
 	}
-	if kind != podoperation.Checkpoint {
+	if kind != podoperation.Checkpoint && kind != podoperation.Restore {
 		return fmt.Errorf("unsupported Pod operation type: %w", errdefs.ErrInvalidArgument)
 	}
 	m, err := c.podOperationManager(ctx)
@@ -159,7 +209,36 @@ func (c *criService) cancelPodOperation(ctx context.Context, kind int32, id stri
 		if !ok {
 			return fmt.Errorf("sandbox controller %q does not support Pod operation cancellation: %w", record.Backend, errdefs.ErrNotImplemented)
 		}
-		return controller.CancelCheckpoint(ctx, record.ResourceID, record.ID)
+		if kind == podoperation.Checkpoint {
+			return controller.CancelCheckpoint(ctx, record.ResourceID, record.ID)
+		}
+		if err := controller.CancelRestore(ctx, record.ResourceID, record.ID); err != nil {
+			return err
+		}
+		loaded, err := c.podRestoreCancellationLoaded(ctx, record.ResourceID)
+		if err != nil {
+			return err
+		}
+		if !loaded {
+			if record.ReservationID != "" {
+				c.sandboxNameIndex.ReleaseByKey(record.ReservationID)
+			}
+			return nil
+		}
+		if err := podoperation.Join(ctx, func(joined context.Context) error { return c.rollbackPodRestore(joined, record.ResourceID) }); err != nil {
+			return err
+		}
+		loaded, err = c.podRestoreCancellationLoaded(ctx, record.ResourceID)
+		if err != nil {
+			return err
+		}
+		if loaded {
+			return fmt.Errorf("restore sandbox %q remains loaded: %w", record.ResourceID, errdefs.ErrFailedPrecondition)
+		}
+		if record.ReservationID != "" {
+			c.sandboxNameIndex.ReleaseByKey(record.ReservationID)
+		}
+		return nil
 	})
 }
 
@@ -181,6 +260,34 @@ func (c *criService) podOperationRecoveryAllowed(ctx context.Context, kind int32
 		return err
 	}
 	return podoperation.CanRecover(ctx, podoperation.Directory(filepath.Join(c.config.RootDir, "pod-operations"), podOperationNamespace(ctx)), strings.TrimSpace(string(boot)), kind, id)
+}
+
+// An empty in-memory store does not establish absence after daemon restart.
+func (c *criService) podRestoreCancellationLoaded(ctx context.Context, id string) (bool, error) {
+	if _, err := c.sandboxStore.Get(id); err == nil {
+		return true, nil
+	} else if !errdefs.IsNotFound(err) {
+		return false, err
+	}
+	if _, err := c.client.SandboxStore().Get(ctx, id); err == nil {
+		return false, fmt.Errorf("restore sandbox %q has not been loaded: %w", id, errdefs.ErrFailedPrecondition)
+	} else if !errdefs.IsNotFound(err) {
+		return false, err
+	}
+	containers, err := c.client.Containers(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, container := range containers {
+		info, err := container.Info(ctx)
+		if err != nil {
+			return false, err
+		}
+		if info.SandboxID == id {
+			return false, fmt.Errorf("restore container %q remains without its sandbox: %w", container.ID(), errdefs.ErrFailedPrecondition)
+		}
+	}
+	return false, nil
 }
 
 func (c *criService) podOperationRecoveryContext() context.Context {
