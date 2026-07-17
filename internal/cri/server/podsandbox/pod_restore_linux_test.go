@@ -51,6 +51,7 @@ import (
 	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/specs-go"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
+	ocispec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	bolt "go.etcd.io/bbolt"
@@ -61,7 +62,7 @@ import (
 )
 
 func TestPrepareRestoreContainersUsesOnlyOptionDataAndCheckpointFiles(t *testing.T) {
-	options, _, restoreConfig := writeRestoreFixture(t)
+	options, checkpointConfig, restoreConfig := writeRestoreFixture(t)
 
 	containers, err := prepareRestoreContainers(options)
 	require.NoError(t, err)
@@ -70,6 +71,30 @@ func TestPrepareRestoreContainersUsesOnlyOptionDataAndCheckpointFiles(t *testing
 	assert.Equal(t, "new-container-id", containers[0].id)
 	assert.Equal(t, "app", containers[0].name)
 	assert.Equal(t, filepath.Join(options.CheckpointPath, checkpointArchiveName("old-container-id")), containers[0].archive.Name())
+	assert.Equal(t, digest.FromString("base-image"), containers[0].imageRef)
+
+	t.Run("container config mismatch", func(t *testing.T) {
+		bad := proto.Clone(restoreConfig).(*runtime.ContainerConfig)
+		bad.WorkingDir = "/different"
+		badAny, err := typeurl.MarshalAny(bad)
+		require.NoError(t, err)
+		mismatch := options
+		mismatch.Containers = append([]sandbox.PodRestoreContainer(nil), options.Containers...)
+		mismatch.Containers[0].Config = badAny
+		_, err = prepareRestoreContainers(mismatch)
+		require.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+	})
+
+	t.Run("sandbox config mismatch", func(t *testing.T) {
+		bad := proto.Clone(checkpointConfig).(*runtime.PodSandboxConfig)
+		bad.Linux.Sysctls = map[string]string{"net.ipv4.ip_unprivileged_port_start": "1024"}
+		badAny, err := typeurl.MarshalAny(bad)
+		require.NoError(t, err)
+		mismatch := options
+		mismatch.SandboxConfig = badAny
+		_, err = prepareRestoreContainers(mismatch)
+		require.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+	})
 
 	t.Run("container identity mismatch", func(t *testing.T) {
 		bad := proto.Clone(restoreConfig).(*runtime.ContainerConfig)
@@ -133,6 +158,7 @@ func TestCheckpointRestoreRejectsFIFOArtifacts(t *testing.T) {
 		name string
 		file string
 	}{
+		{name: "pod config", file: podCheckpointConfigFile},
 		{name: "manifest", file: podCheckpointManifestFile},
 		{name: "container archive", file: checkpointArchiveName("old-container-id")},
 	} {
@@ -189,6 +215,37 @@ func TestReadPodCheckpointMetadataIsBoundedAndNoFollow(t *testing.T) {
 		require.NoError(t, os.Symlink(target, filepath.Join(checkpointDir, podCheckpointManifestFile)))
 
 		_, err := readPodCheckpointManifest(checkpointDir)
+		require.Error(t, err)
+	})
+
+	t.Run("oversized config", func(t *testing.T) {
+		checkpointDir := t.TempDir()
+		config := filepath.Join(checkpointDir, podCheckpointConfigFile)
+		file, err := os.OpenFile(config, os.O_CREATE|os.O_WRONLY, 0o600)
+		require.NoError(t, err)
+		require.NoError(t, file.Truncate(maxPodCheckpointConfigSize+1))
+		require.NoError(t, file.Close())
+
+		_, err = readPodCheckpointConfig(checkpointDir)
+		require.ErrorContains(t, err, "exceeds limit")
+	})
+
+	t.Run("config with a field from a newer CRI API", func(t *testing.T) {
+		checkpointDir := t.TempDir()
+		data := []byte(`{"hostname":"pod","fieldFromNewerCRIAPI":true}`)
+		require.NoError(t, os.WriteFile(filepath.Join(checkpointDir, podCheckpointConfigFile), data, 0o600))
+
+		config, err := readPodCheckpointConfig(checkpointDir)
+		require.NoError(t, err)
+		assert.Equal(t, "pod", config.GetHostname())
+	})
+
+	t.Run("config with trailing data", func(t *testing.T) {
+		checkpointDir := t.TempDir()
+		data := []byte(`{"hostname":"pod"}{}`)
+		require.NoError(t, os.WriteFile(filepath.Join(checkpointDir, podCheckpointConfigFile), data, 0o600))
+
+		_, err := readPodCheckpointConfig(checkpointDir)
 		require.Error(t, err)
 	})
 }
@@ -302,6 +359,36 @@ func TestCheckpointArchiveNamesAreNeverImported(t *testing.T) {
 	})
 }
 
+func TestValidateRestoreImageConfigUsesImmutableDigest(t *testing.T) {
+	checkpoint := digest.FromString("checkpoint-image-config")
+	require.NoError(t, validateRestoreImageConfig(checkpoint, checkpoint))
+
+	err := validateRestoreImageConfig(checkpoint, digest.FromString("different-image-config"))
+	require.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+	require.ErrorContains(t, err, "does not match checkpoint digest")
+}
+
+func TestRestoreContainerImageConfigDigestUsesCRIMetadata(t *testing.T) {
+	expected := digest.FromString("resolved-image-config")
+	metadataData, err := json.Marshal(&containerstore.Metadata{
+		ID:       "new-container",
+		ImageRef: expected.String(),
+	})
+	require.NoError(t, err)
+	info := containers.Container{
+		Extensions: map[string]typeurl.Any{
+			crilabels.ContainerMetadataExtension: &anypb.Any{Value: metadataData},
+		},
+	}
+
+	actual, err := restoreContainerImageConfigDigest(info, "new-container")
+	require.NoError(t, err)
+	assert.Equal(t, expected, actual)
+
+	_, err = restoreContainerImageConfigDigest(info, "different-container")
+	require.ErrorContains(t, err, "does not match container ID")
+}
+
 func TestImportContainerCheckpointRetainsContentUntilImageDeletion(t *testing.T) {
 	ctx := namespaces.WithNamespace(t.Context(), "k8s.io")
 	root := t.TempDir()
@@ -321,11 +408,13 @@ func TestImportContainerCheckpointRetainsContentUntilImageDeletion(t *testing.T)
 	})
 	require.NoError(t, err)
 	containerService := metadata.NewContainerStore(db)
+	restoreSpec, err := typeurl.MarshalAny(&ocispec.Spec{Process: &ocispec.Process{}, Linux: &ocispec.Linux{}})
+	require.NoError(t, err)
 	_, err = containerService.Create(ctx, containers.Container{
 		ID:          containerID,
 		SandboxID:   "restored-sandbox",
 		Runtime:     containers.RuntimeInfo{Name: "io.containerd.runc.v2"},
-		Spec:        &anypb.Any{Value: []byte(`{}`)},
+		Spec:        restoreSpec,
 		Snapshotter: "test",
 		SnapshotKey: "restored-rootfs",
 		Extensions: map[string]typeurl.Any{
@@ -380,6 +469,8 @@ func TestImportContainerCheckpointRetainsContentUntilImageDeletion(t *testing.T)
 	_, err = zw.Write(tarData(map[string][]byte{"restored.txt": []byte("restored data")}))
 	require.NoError(t, err)
 	require.NoError(t, zw.Close())
+	configData, err := proto.Marshal(typeurl.MarshalProto(restoreSpec))
+	require.NoError(t, err)
 	index := imagespec.Index{
 		Versioned: specs.Versioned{SchemaVersion: 2},
 		Annotations: map[string]string{
@@ -388,7 +479,7 @@ func TestImportContainerCheckpointRetainsContentUntilImageDeletion(t *testing.T)
 		},
 		Manifests: []imagespec.Descriptor{
 			addBlob(images.MediaTypeContainerd1Checkpoint, tarData(map[string][]byte{"inventory.img": []byte("checkpoint data")})),
-			addBlob(images.MediaTypeContainerd1CheckpointConfig, []byte(`{"ociVersion":"1.0.2"}`)),
+			addBlob(images.MediaTypeContainerd1CheckpointConfig, configData),
 			addBlob(images.MediaTypeContainerd1CheckpointOptions, []byte("checkpoint options")),
 			addBlob(images.MediaTypeContainerd1CheckpointRuntimeOptions, []byte("runtime options")),
 			addBlob(imagespec.MediaTypeImageLayerGzip, compressed.Bytes()),
@@ -410,13 +501,61 @@ func TestImportContainerCheckpointRetainsContentUntilImageDeletion(t *testing.T)
 
 	const imageName = "localhost/checkpoint:restore"
 	service := &CheckpointService{client: c, rootDir: root}
-	input := restoreContainer{id: containerID, name: "app", archive: archive}
+	input := restoreContainer{id: containerID, name: "app", archive: archive, imageRef: baseDigest}
 	err = service.importContainerCheckpoint(ctx, "other-sandbox", input, imageName)
 	require.ErrorIs(t, err, errdefs.ErrInvalidArgument, "the container must belong to the restored sandbox")
 	taskClient.existingID = containerID
 	err = service.importContainerCheckpoint(ctx, "restored-sandbox", input, imageName)
 	require.ErrorIs(t, err, errdefs.ErrFailedPrecondition, "a container with a task must not be overwritten")
 	taskClient.existingID = ""
+	for _, tc := range []struct {
+		name   string
+		change func(*ocispec.Spec)
+		field  string
+	}{
+		{name: "resolved seccomp policy changed", field: "seccomp", change: func(spec *ocispec.Spec) { spec.Linux.Seccomp = &ocispec.LinuxSeccomp{DefaultAction: ocispec.ActErrno} }},
+		{name: "resolved uid changed", field: "credentials", change: func(spec *ocispec.Spec) { spec.Process.User.UID = 1000 }},
+		{name: "resolved gid changed", field: "credentials", change: func(spec *ocispec.Spec) { spec.Process.User.GID = 1000 }},
+		{name: "resolved groups changed", field: "credentials", change: func(spec *ocispec.Spec) { spec.Process.User.AdditionalGids = []uint32{1234} }},
+		{name: "resolved capabilities changed", field: "capabilities", change: func(spec *ocispec.Spec) {
+			spec.Process.Capabilities = &ocispec.LinuxCapabilities{Bounding: []string{"CAP_CHOWN"}}
+		}},
+		{name: "resolved device changed", field: "devices", change: func(spec *ocispec.Spec) {
+			spec.Linux.Devices = []ocispec.LinuxDevice{{Path: "/dev/checkpoint-test", Type: "c", Major: 1, Minor: 3}}
+		}},
+		{name: "resolved device access changed", field: "device access", change: func(spec *ocispec.Spec) {
+			spec.Linux.Resources = &ocispec.LinuxResources{Devices: []ocispec.LinuxDeviceCgroup{{Allow: true, Type: "c", Access: "rw"}}}
+		}},
+		{name: "resolved resource limits changed", field: "resource limits", change: func(spec *ocispec.Spec) {
+			spec.Process.Rlimits = []ocispec.POSIXRlimit{{Type: "RLIMIT_NOFILE", Hard: 4096, Soft: 1024}}
+		}},
+		{name: "resolved no_new_privs changed", field: "no_new_privs", change: func(spec *ocispec.Spec) { spec.Process.NoNewPrivileges = true }},
+		{name: "resolved AppArmor changed", field: "AppArmor", change: func(spec *ocispec.Spec) { spec.Process.ApparmorProfile = "current-profile" }},
+		{name: "resolved SELinux changed", field: "SELinux", change: func(spec *ocispec.Spec) { spec.Process.SelinuxLabel = "system_u:system_r:container_t:s0:c1,c2" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Node defaults and profile contents may change with identical CRI settings.
+			info, err := containerService.Get(ctx, containerID)
+			require.NoError(t, err)
+			originalSpec := info.Spec
+			destinationSpec := &ocispec.Spec{Process: &ocispec.Process{}, Linux: &ocispec.Linux{}}
+			tc.change(destinationSpec)
+			info.Spec, err = typeurl.MarshalAny(destinationSpec)
+			require.NoError(t, err)
+			_, err = containerService.Update(ctx, info, "spec")
+			require.NoError(t, err)
+			defer func() {
+				info.Spec = originalSpec
+				_, err := containerService.Update(ctx, info, "spec")
+				require.NoError(t, err)
+			}()
+			err = service.importContainerCheckpoint(ctx, "restored-sandbox", input, imageName)
+			require.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+			require.ErrorContains(t, err, tc.field)
+			_, err = c.GetImage(ctx, imageName)
+			require.ErrorIs(t, err, errdefs.ErrNotFound, "a rejected restore must not retain its imported image")
+		})
+	}
 	t.Run("cancellation releases import lease", func(t *testing.T) {
 		canceledCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -621,6 +760,155 @@ func TestInvalidRestoreInput(t *testing.T) {
 	require.Equal(t, notFound, invalidRestoreInput(notFound), "classified errors keep their class")
 }
 
+func TestRestoreAllowsPinnedImageAndNewPodName(t *testing.T) {
+	options, sandboxConfig, containerConfig := writeRestoreFixture(t)
+	// Kubelet records the source tag as a digest in the captured Pod template.
+	// The resolved config digest remains the authoritative image identity.
+	containerConfig.Image = &runtime.ImageSpec{
+		Image:              "registry.example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		UserSpecifiedImage: "registry.example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	}
+	config, err := typeurl.MarshalAny(containerConfig)
+	require.NoError(t, err)
+	options.Containers[0].Config = config
+	sandboxConfig.Metadata.Name = "restored-pod"
+	sandboxConfig.Metadata.Uid = "restored-uid"
+	sandboxConfig.Hostname = "restored-pod"
+	options.SandboxConfig, err = typeurl.MarshalAny(sandboxConfig)
+	require.NoError(t, err)
+	containers, err := prepareRestoreContainers(options)
+	require.NoError(t, err)
+	defer closeRestoreContainers(containers)
+	require.Len(t, containers, 1)
+	require.Equal(t, digest.FromString("base-image"), containers[0].imageRef)
+}
+
+func TestRestoreStillRequiresProcessCredentials(t *testing.T) {
+	checkpoint := &runtime.ContainerConfig{Linux: &runtime.LinuxContainerConfig{
+		SecurityContext: &runtime.LinuxContainerSecurityContext{RunAsUser: &runtime.Int64Value{Value: 1000}},
+	}}
+	restore := proto.Clone(checkpoint).(*runtime.ContainerConfig)
+	require.NoError(t, validateRestoreContainerConfig(checkpoint, restore))
+	restore.Linux.SecurityContext.RunAsUser = nil
+	require.ErrorIs(t, validateRestoreContainerConfig(checkpoint, restore), errdefs.ErrFailedPrecondition)
+	restore.Linux.SecurityContext.RunAsUser = &runtime.Int64Value{Value: 0}
+	require.ErrorIs(t, validateRestoreContainerConfig(checkpoint, restore), errdefs.ErrFailedPrecondition)
+}
+
+func TestRestoreRequiresResolvedSeccompPolicy(t *testing.T) {
+	profile := &ocispec.LinuxSeccomp{DefaultAction: ocispec.ActAllow, Syscalls: []ocispec.LinuxSyscall{{
+		Names: []string{"mkdir", "mkdirat"}, Action: ocispec.ActErrno,
+	}}}
+	for _, tc := range []struct {
+		name       string
+		checkpoint *ocispec.Linux
+		restore    *ocispec.Linux
+		allowed    bool
+	}{
+		{name: "unconfined", checkpoint: &ocispec.Linux{}, restore: &ocispec.Linux{}, allowed: true},
+		{name: "same filter", checkpoint: &ocispec.Linux{Seccomp: profile}, restore: &ocispec.Linux{Seccomp: profile}, allowed: true},
+		{name: "new filter", checkpoint: &ocispec.Linux{}, restore: &ocispec.Linux{Seccomp: profile}},
+		{name: "removed filter", checkpoint: &ocispec.Linux{Seccomp: profile}, restore: &ocispec.Linux{}},
+		{name: "changed syscall rules", checkpoint: &ocispec.Linux{Seccomp: &ocispec.LinuxSeccomp{DefaultAction: ocispec.ActAllow}}, restore: &ocispec.Linux{Seccomp: profile}},
+		{name: "changed default action", checkpoint: &ocispec.Linux{Seccomp: profile}, restore: &ocispec.Linux{Seccomp: &ocispec.LinuxSeccomp{DefaultAction: ocispec.ActErrno}}},
+		{name: "missing checkpoint settings", restore: &ocispec.Linux{}},
+		{name: "missing destination settings", checkpoint: &ocispec.Linux{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateRestoreSecuritySpec(&ocispec.Spec{Process: &ocispec.Process{}, Linux: tc.checkpoint}, &ocispec.Spec{Process: &ocispec.Process{}, Linux: tc.restore})
+			if tc.allowed {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+			}
+		})
+	}
+	for _, sourceMissing := range []bool{true, false} {
+		t.Run(fmt.Sprintf("missing process/source=%t", sourceMissing), func(t *testing.T) {
+			checkpoint := &ocispec.Spec{Linux: &ocispec.Linux{}, Process: &ocispec.Process{}}
+			restore := &ocispec.Spec{Linux: &ocispec.Linux{}, Process: &ocispec.Process{}}
+			if sourceMissing {
+				checkpoint.Process = nil
+			} else {
+				restore.Process = nil
+			}
+			beforeCheckpoint, err := json.Marshal(checkpoint)
+			require.NoError(t, err)
+			beforeRestore, err := json.Marshal(restore)
+			require.NoError(t, err)
+			require.ErrorIs(t, validateRestoreSecuritySpec(checkpoint, restore), errdefs.ErrFailedPrecondition)
+			afterCheckpoint, err := json.Marshal(checkpoint)
+			require.NoError(t, err)
+			afterRestore, err := json.Marshal(restore)
+			require.NoError(t, err)
+			require.Equal(t, beforeCheckpoint, afterCheckpoint)
+			require.Equal(t, beforeRestore, afterRestore)
+		})
+	}
+}
+
+func TestRestoreSecuritySpecTreatsGroupsAndCapabilitiesAsSets(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		source *ocispec.LinuxCapabilities
+		target *ocispec.LinuxCapabilities
+	}{
+		{name: "nil and empty", target: &ocispec.LinuxCapabilities{}},
+		{name: "empty and nil", source: &ocispec.LinuxCapabilities{Bounding: []string{}}},
+		{name: "reordered and repeated grants", source: &ocispec.LinuxCapabilities{
+			Bounding: []string{"CAP_KILL", "CAP_CHOWN", "CAP_KILL"}, Effective: []string{"CAP_KILL", "CAP_CHOWN"},
+			Inheritable: []string{"CAP_KILL", "CAP_CHOWN"}, Permitted: []string{"CAP_KILL", "CAP_CHOWN"}, Ambient: []string{"CAP_KILL", "CAP_CHOWN"},
+		}, target: &ocispec.LinuxCapabilities{
+			Bounding: []string{"CAP_CHOWN", "CAP_KILL"}, Effective: []string{"CAP_CHOWN", "CAP_KILL"},
+			Inheritable: []string{"CAP_CHOWN", "CAP_KILL"}, Permitted: []string{"CAP_CHOWN", "CAP_KILL"}, Ambient: []string{"CAP_CHOWN", "CAP_KILL"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkpoint := &ocispec.Spec{Linux: &ocispec.Linux{}, Process: &ocispec.Process{
+				User: ocispec.User{UID: 1000, GID: 1000, AdditionalGids: []uint32{42, 7, 42}}, Capabilities: tc.source,
+			}}
+			restore := &ocispec.Spec{Linux: &ocispec.Linux{}, Process: &ocispec.Process{
+				User: ocispec.User{UID: 1000, GID: 1000, AdditionalGids: []uint32{7, 42}}, Capabilities: tc.target,
+			}}
+			beforeCheckpoint, err := json.Marshal(checkpoint)
+			require.NoError(t, err)
+			beforeRestore, err := json.Marshal(restore)
+			require.NoError(t, err)
+			require.NoError(t, validateRestoreSecuritySpec(checkpoint, restore))
+			afterCheckpoint, err := json.Marshal(checkpoint)
+			require.NoError(t, err)
+			afterRestore, err := json.Marshal(restore)
+			require.NoError(t, err)
+			require.Equal(t, beforeCheckpoint, afterCheckpoint, "validation must not normalize the saved metadata in place")
+			require.Equal(t, beforeRestore, afterRestore, "validation must not normalize the destination metadata in place")
+		})
+	}
+}
+
+func TestRestoreRejectsProcessConfigMismatch(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		change func(*runtime.ContainerConfig)
+	}{
+		{name: "command", change: func(config *runtime.ContainerConfig) { config.Command = []string{"/different"} }},
+		{name: "args", change: func(config *runtime.ContainerConfig) { config.Args = []string{"different"} }},
+		{name: "environment", change: func(config *runtime.ContainerConfig) { config.Envs[0].Value = []byte("different") }},
+		{name: "missing environment", change: func(config *runtime.ContainerConfig) { config.Envs = nil }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			options, _, source := writeRestoreFixture(t)
+			destination := proto.Clone(source).(*runtime.ContainerConfig)
+			test.change(destination)
+			var err error
+			options.Containers[0].Config, err = typeurl.MarshalAny(destination)
+			require.NoError(t, err)
+			containers, err := prepareRestoreContainers(options)
+			defer closeRestoreContainers(containers)
+			require.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+		})
+	}
+}
+
 func TestCheckpointArchiveIndexRejectsActualSizeMismatch(t *testing.T) {
 	store, err := local.NewStore(t.TempDir())
 	require.NoError(t, err)
@@ -803,4 +1091,97 @@ func readPodCheckpointManifest(checkpointDir string) (podCheckpointManifest, err
 	}
 	defer dir.Close()
 	return readPodCheckpointManifestAt(dir)
+}
+
+func readPodCheckpointConfig(checkpointDir string) (*runtime.PodSandboxConfig, error) {
+	dir, err := openCheckpointDirectory(checkpointDir)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	return readPodCheckpointConfigAt(dir)
+}
+
+func TestRestoreSecuritySpecResourceLimits(t *testing.T) {
+	baseline := []ocispec.POSIXRlimit{{Type: "RLIMIT_NOFILE", Hard: 4096, Soft: 1024}, {Type: "RLIMIT_NPROC", Hard: 128, Soft: 64}}
+	for _, tc := range []struct {
+		name    string
+		source  []ocispec.POSIXRlimit
+		target  []ocispec.POSIXRlimit
+		allowed bool
+	}{
+		{name: "same limits", source: baseline, target: baseline, allowed: true},
+		{name: "reordered limits", source: baseline, target: []ocispec.POSIXRlimit{baseline[1], baseline[0]}, allowed: true},
+		{name: "unspecified and empty", target: []ocispec.POSIXRlimit{}, allowed: true},
+		{name: "tightened hard limit", source: baseline, target: []ocispec.POSIXRlimit{{Type: "RLIMIT_NOFILE", Hard: 2048, Soft: 1024}, baseline[1]}},
+		{name: "tightened soft limit", source: baseline, target: []ocispec.POSIXRlimit{{Type: "RLIMIT_NOFILE", Hard: 4096, Soft: 512}, baseline[1]}},
+		{name: "different limit type", source: baseline, target: []ocispec.POSIXRlimit{{Type: "RLIMIT_CORE", Hard: 4096, Soft: 1024}, baseline[1]}},
+		{name: "missing limit", source: baseline, target: baseline[:1]},
+		{name: "ambiguous duplicate types", source: []ocispec.POSIXRlimit{baseline[0], {Type: "RLIMIT_NOFILE", Hard: 2048, Soft: 1024}}, target: []ocispec.POSIXRlimit{{Type: "RLIMIT_NOFILE", Hard: 2048, Soft: 1024}, baseline[0]}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkpoint := &ocispec.Spec{Linux: &ocispec.Linux{}, Process: &ocispec.Process{Rlimits: tc.source}}
+			restore := &ocispec.Spec{Linux: &ocispec.Linux{}, Process: &ocispec.Process{Rlimits: tc.target}}
+			beforeCheckpoint, err := json.Marshal(checkpoint)
+			require.NoError(t, err)
+			beforeRestore, err := json.Marshal(restore)
+			require.NoError(t, err)
+			err = validateRestoreSecuritySpec(checkpoint, restore)
+			if tc.allowed {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+				require.ErrorContains(t, err, "resource limits")
+			}
+			afterCheckpoint, err := json.Marshal(checkpoint)
+			require.NoError(t, err)
+			afterRestore, err := json.Marshal(restore)
+			require.NoError(t, err)
+			require.Equal(t, beforeCheckpoint, afterCheckpoint)
+			require.Equal(t, beforeRestore, afterRestore)
+		})
+	}
+}
+
+func TestRestoreSecuritySpecDeviceConstraints(t *testing.T) {
+	major, minor := int64(1), int64(3)
+	device := ocispec.LinuxDevice{Path: "/dev/checkpoint-test", Type: "c", Major: major, Minor: minor}
+	deny := ocispec.LinuxDeviceCgroup{Allow: false, Type: "a", Access: "rwm"}
+	allow := ocispec.LinuxDeviceCgroup{Allow: true, Type: "c", Major: &major, Minor: &minor, Access: "rw"}
+	for _, tc := range []struct {
+		name    string
+		source  *ocispec.Linux
+		target  *ocispec.Linux
+		allowed bool
+	}{
+		{name: "matching declarations and rules", source: &ocispec.Linux{Devices: []ocispec.LinuxDevice{device}, Resources: &ocispec.LinuxResources{Devices: []ocispec.LinuxDeviceCgroup{deny, allow}}}, target: &ocispec.Linux{Devices: []ocispec.LinuxDevice{device}, Resources: &ocispec.LinuxResources{Devices: []ocispec.LinuxDeviceCgroup{deny, allow}}}, allowed: true},
+		{name: "nil resources and empty rules", source: &ocispec.Linux{}, target: &ocispec.Linux{Resources: &ocispec.LinuxResources{Devices: []ocispec.LinuxDeviceCgroup{}}}, allowed: true},
+		{name: "different CPU allocation", source: &ocispec.Linux{Resources: &ocispec.LinuxResources{Devices: []ocispec.LinuxDeviceCgroup{deny}, CPU: &ocispec.LinuxCPU{Cpus: "0"}}}, target: &ocispec.Linux{Resources: &ocispec.LinuxResources{Devices: []ocispec.LinuxDeviceCgroup{deny}, CPU: &ocispec.LinuxCPU{Cpus: "1"}}}, allowed: true},
+		{name: "device declaration removed", source: &ocispec.Linux{Devices: []ocispec.LinuxDevice{device}}, target: &ocispec.Linux{}},
+		{name: "device identity changed", source: &ocispec.Linux{Devices: []ocispec.LinuxDevice{device}}, target: &ocispec.Linux{Devices: []ocispec.LinuxDevice{{Path: device.Path, Type: device.Type, Major: major, Minor: minor + 1}}}},
+		{name: "device access removed", source: &ocispec.Linux{Resources: &ocispec.LinuxResources{Devices: []ocispec.LinuxDeviceCgroup{deny, allow}}}, target: &ocispec.Linux{Resources: &ocispec.LinuxResources{Devices: []ocispec.LinuxDeviceCgroup{deny}}}},
+		{name: "device access reordered", source: &ocispec.Linux{Resources: &ocispec.LinuxResources{Devices: []ocispec.LinuxDeviceCgroup{deny, allow}}}, target: &ocispec.Linux{Resources: &ocispec.LinuxResources{Devices: []ocispec.LinuxDeviceCgroup{allow, deny}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkpoint := &ocispec.Spec{Linux: tc.source, Process: &ocispec.Process{}}
+			restore := &ocispec.Spec{Linux: tc.target, Process: &ocispec.Process{}}
+			beforeCheckpoint, err := json.Marshal(checkpoint)
+			require.NoError(t, err)
+			beforeRestore, err := json.Marshal(restore)
+			require.NoError(t, err)
+			err = validateRestoreSecuritySpec(checkpoint, restore)
+			if tc.allowed {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+				require.ErrorContains(t, err, "device")
+			}
+			afterCheckpoint, err := json.Marshal(checkpoint)
+			require.NoError(t, err)
+			afterRestore, err := json.Marshal(restore)
+			require.NoError(t, err)
+			require.Equal(t, beforeCheckpoint, afterCheckpoint)
+			require.Equal(t, beforeRestore, afterRestore)
+		})
+	}
 }

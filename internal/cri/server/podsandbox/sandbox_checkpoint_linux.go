@@ -79,6 +79,7 @@ const (
 	checkpointSnapshotterLabel   = "io.containerd.checkpoint.snapshotter"
 
 	maxPodCheckpointManifestSize = 16 << 20
+	maxPodCheckpointConfigSize   = 4 << 20
 	maxCheckpointIndexSize       = 4 << 20
 	maxCheckpointArchiveSize     = 1 << 40
 	maxPodCheckpointContainers   = 1024
@@ -160,9 +161,21 @@ func (c *CheckpointService) CheckpointPod(ctx context.Context, sandboxID string,
 		return err
 	}
 
-	configData, err := json.Marshal(sandboxConfig)
+	configData, err := marshalCheckpointMetadata(podCheckpointConfigFile, sandboxConfig, maxPodCheckpointConfigSize)
 	if err != nil {
-		return fmt.Errorf("failed to marshal sandbox config: %w", err)
+		return err
+	}
+	manifest := podCheckpointManifest{
+		Version:    podCheckpointManifestVersion,
+		SandboxID:  sandboxID,
+		Containers: make([]podCheckpointManifestContainer, 0, len(containers)),
+	}
+	for _, container := range containers {
+		manifest.Containers = append(manifest.Containers, container.manifest)
+	}
+	manifestData, err := marshalCheckpointMetadata(podCheckpointManifestFile, manifest, maxPodCheckpointManifestSize)
+	if err != nil {
+		return err
 	}
 	containerIDs := make([]string, 0, len(containers))
 	tasks := make([]podCheckpointRuntimeTask, 0, len(containers))
@@ -226,11 +239,6 @@ func (c *CheckpointService) CheckpointPod(ctx context.Context, sandboxID string,
 		return err
 	}
 
-	manifest := podCheckpointManifest{
-		Version:    podCheckpointManifestVersion,
-		SandboxID:  sandboxID,
-		Containers: make([]podCheckpointManifestContainer, 0, len(containers)),
-	}
 	checkpointImages := make([]string, 0, len(containers))
 	for _, container := range containers {
 		if err := ctx.Err(); err != nil {
@@ -241,7 +249,6 @@ func (c *CheckpointService) CheckpointPod(ctx context.Context, sandboxID string,
 		if err := c.createContainerCheckpointImage(ctx, container, imageName); err != nil {
 			return fmt.Errorf("failed to checkpoint container %q: %w", container.name, err)
 		}
-		manifest.Containers = append(manifest.Containers, container.manifest)
 	}
 
 	cleanupCtx, cancel := podCheckpointCleanupContext(namespace)
@@ -271,10 +278,6 @@ func (c *CheckpointService) CheckpointPod(ctx context.Context, sandboxID string,
 		}
 	}
 
-	manifestData, err := json.Marshal(manifest)
-	if err != nil {
-		return fmt.Errorf("failed to marshal checkpoint manifest: %w", err)
-	}
 	if err := output.verifyPath(); err != nil {
 		return err
 	}
@@ -282,6 +285,18 @@ func (c *CheckpointService) CheckpointPod(ctx context.Context, sandboxID string,
 		return fmt.Errorf("failed to write checkpoint manifest: %w", err)
 	}
 	return nil
+}
+
+// Apply the restore reader's bounds before freezing any tasks.
+func marshalCheckpointMetadata(name string, value any, limit int) ([]byte, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("marshal %s: %w", name, err)
+	}
+	if len(data) > limit {
+		return nil, fmt.Errorf("%s size %d exceeds limit %d: %w", name, len(data), limit, errdefs.ErrInvalidArgument)
+	}
+	return data, nil
 }
 
 // podCheckpointCleanupContext returns a context for cleanup that must run even
