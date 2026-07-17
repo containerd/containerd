@@ -36,6 +36,7 @@ import (
 	"github.com/containerd/containerd/v2/pkg/oci"
 	google_protobuf "github.com/containerd/containerd/v2/pkg/protobuf/types"
 	"github.com/containerd/containerd/v2/pkg/stdio"
+	"github.com/containerd/errdefs"
 	"github.com/containerd/fifo"
 	runc "github.com/containerd/go-runc"
 	"github.com/containerd/log"
@@ -45,6 +46,11 @@ import (
 )
 
 // Init represents an initial process for a container
+type checkpointRestore struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
 type Init struct {
 	wg        sync.WaitGroup
 	initState initState
@@ -65,6 +71,11 @@ type Init struct {
 	// deleting is non-nil while delete runs with mu released, and is closed
 	// when delete ends. It is only accessed with mu held.
 	deleting chan struct{}
+
+	// checkpointRestore permits deletion to cancel a blocked restore without
+	// waiting for the process mutex held by Start. Protected by mu.
+	checkpointRestore *checkpointRestore
+	restoreUncertain  bool
 
 	waitBlock chan struct{}
 
@@ -415,8 +426,21 @@ func (p *Init) setExited(status int) {
 
 // Delete the init process
 func (p *Init) Delete(ctx context.Context) error {
+	if err := p.cancelCheckpointRestore(ctx); err != nil {
+		return err
+	}
 	p.lock()
 	defer p.mu.Unlock()
+	if p.restoreUncertain {
+		return fmt.Errorf("checkpoint restore backend completion is unconfirmed: %w", errdefs.ErrFailedPrecondition)
+	}
+	if p.Bundle != "" {
+		if _, err := os.Stat(p.restorePendingPath()); err == nil {
+			return fmt.Errorf("checkpoint restore recovery remains pending: %w", errdefs.ErrFailedPrecondition)
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+	}
 
 	if err := p.resumeExited(ctx); err != nil {
 		log.G(ctx).WithError(err).Debug("resuming exited container before deletion")
@@ -430,16 +454,116 @@ func (p *Init) Delete(ctx context.Context) error {
 	return nil
 }
 
-// lock acquires mu, waiting first for a delete that has released it.
+// lock acquires mu, waiting for deletion or checkpoint restore with mu released.
 // It returns with mu held and deleting nil. Release with p.mu.Unlock.
 func (p *Init) lock() {
 	p.mu.Lock()
-	for p.deleting != nil {
-		d := p.deleting
+	for {
+		wait := p.deleting
+		if wait == nil && p.checkpointRestore != nil {
+			wait = p.checkpointRestore.done
+		}
+		if wait == nil {
+			return
+		}
 		p.mu.Unlock()
-		<-d
+		<-wait
 		p.mu.Lock()
 	}
+}
+
+// cancelCheckpointRestore waits only for the runc command owned by this shim.
+// Its completion does not prove that CRIU descendants or their resources have
+// been removed; the caller must still perform runtime teardown.
+func (p *Init) cancelCheckpointRestore(ctx context.Context) error {
+	p.mu.Lock()
+	restore := p.checkpointRestore
+	if restore == nil {
+		p.mu.Unlock()
+		return nil
+	}
+	restore.cancel()
+	p.mu.Unlock()
+	select {
+	case <-restore.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// restoreCheckpoint is called with mu held and returns with it held. Keep
+// state mutation serialized, while allowing Delete to reach cancellation.
+func (p *Init) restoreCheckpoint(ctx context.Context, opts *runc.RestoreOpts) (retErr error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A shim crash or canceled runc command can leave CRIU work alive. Persist
+	// that possibility before dispatch, and retain it when completion is unknown.
+	if err := p.writeRestorePending(); err != nil {
+		return err
+	}
+	restoreCtx, cancel := context.WithCancel(ctx)
+	restore := &checkpointRestore{cancel: cancel, done: make(chan struct{})}
+	p.checkpointRestore = restore
+	completed := false
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.checkpointRestore = nil
+		if !completed || restoreCtx.Err() != nil {
+			p.restoreUncertain = true
+			retErr = errors.Join(retErr, restoreCtx.Err())
+		} else if err := p.clearRestorePending(); err != nil {
+			p.restoreUncertain = true
+			retErr = errors.Join(retErr, err)
+		}
+		close(restore.done)
+		cancel()
+	}()
+	_, retErr = p.runtime.Restore(restoreCtx, p.id, p.Bundle, opts)
+	completed = true
+	return retErr
+}
+
+func (p *Init) restorePendingPath() string { return filepath.Join(p.Bundle, "restore.pending") }
+
+func (p *Init) writeRestorePending() error {
+	if p.Bundle == "" {
+		return errors.New("checkpoint restore requires a bundle directory")
+	}
+	f, err := os.OpenFile(p.restorePendingPath(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return fmt.Errorf("cannot record checkpoint restore dispatch: %w", err)
+	}
+	if _, err = f.WriteString(p.id + "\n"); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	dir, err := os.Open(p.Bundle)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
+func (p *Init) clearRestorePending() error {
+	if err := os.Remove(p.restorePendingPath()); err != nil {
+		return err
+	}
+	dir, err := os.Open(p.Bundle)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 // delete is called with mu held, through lock, and returns with mu held and
