@@ -109,6 +109,89 @@ func WithTimeout(timeout time.Duration) StopOpt {
 	}
 }
 
+// PodCheckpointContainer contains the caller-owned data for one container selected
+// for a sandbox checkpoint.
+//
+// Config and Status are opaque to the generic sandbox API. A CRI caller uses
+// them for ContainerConfig and ContainerStatus, while another caller or
+// controller implementation may use different message types.
+type PodCheckpointContainer struct {
+	ID     string
+	Name   string
+	Config typeurl.Any
+	Status typeurl.Any
+}
+
+// PodCheckpointOptions contains the data needed by a controller implementation to
+// checkpoint a sandbox and its selected containers.
+type PodCheckpointOptions struct {
+	OperationID   string
+	OutputPath    string
+	SandboxConfig typeurl.Any
+	Containers    []PodCheckpointContainer
+	Options       map[string]string
+}
+
+// PodRestoreContainer contains the caller-owned data for one container in a
+// sandbox restore. ID identifies the container that the caller created before
+// invoking Restore.
+type PodRestoreContainer struct {
+	ID     string
+	Name   string
+	Config typeurl.Any
+}
+
+// PodRestoreOptions contains the data needed by a controller implementation to
+// validate and prepare a sandbox restore.
+type PodRestoreOptions struct {
+	OperationID    string
+	CheckpointPath string
+	Options        map[string]string
+	SandboxConfig  typeurl.Any
+	Containers     []PodRestoreContainer
+}
+
+// RestoredContainer contains the optional containerd task checkpoint prepared
+// by Restore. ID and Name identify the matching PodRestoreContainer. A controller
+// owns TaskCheckpointImage until Restore succeeds; after success, the caller
+// owns the image and must consume or delete it.
+// Controllers that restore a container without a containerd task checkpoint
+// leave TaskCheckpointImage empty.
+type RestoredContainer struct {
+	ID                  string
+	Name                string
+	TaskCheckpointImage string
+}
+
+// PodRestoreResult contains data produced while preparing caller-created
+// containers for restore. On success, ownership of every non-empty task
+// checkpoint image transfers to the caller.
+type PodRestoreResult struct {
+	RestoredContainers []RestoredContainer
+}
+
+// CheckpointController is an optional capability implemented by sandbox
+// controllers that support Pod checkpoint and restore.
+//
+// Existing sandbox controllers remain valid without implementing this
+// interface. All inputs and outputs are data, so implementations need no
+// access to caller stores or lifecycle callbacks.
+type CheckpointController interface {
+	CheckpointPod(ctx context.Context, sandboxID string, opts PodCheckpointOptions) error
+	PrepareRestoreContainers(ctx context.Context, sandboxID string, opts PodRestoreOptions) (PodRestoreResult, error)
+}
+
+// CheckpointOperationController implements the completion barrier for caller-identified
+// operations. Before returning success it must join all nested work, recover
+// paused tasks, and remove abandoned restore resources owned by the backend.
+// Errors retain uncertainty; context cancellation alone is not completion.
+// Unsupported controllers must reject caller-identified operations before effects.
+type CheckpointOperationController interface {
+	PodOperationCancellationSupported() bool
+	CancelCheckpoint(ctx context.Context, sandboxID, operationID string) error
+	CancelRestore(ctx context.Context, sandboxID, operationID string) error
+}
+
 // CheckpointContainer selects a container to include in a checkpoint.
 type CheckpointContainer struct {
 	// ID is the ID of the container in the sandbox. IDs are not kept across
