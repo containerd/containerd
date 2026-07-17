@@ -34,6 +34,12 @@ import (
 	"github.com/containerd/errdefs"
 )
 
+// These values are persisted in the operation journal.
+const (
+	Checkpoint int32 = 1
+	Restore    int32 = 2
+)
+
 var (
 	ErrDuplicate = fmt.Errorf("pod operation identity is already reserved: %w", errdefs.ErrAlreadyExists)
 	ErrCanceled  = errors.New("pod operation was cancelled")

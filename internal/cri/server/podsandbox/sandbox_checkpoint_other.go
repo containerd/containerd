@@ -31,8 +31,9 @@ import (
 type CheckpointService struct{}
 
 type CheckpointServiceOptions struct {
-	Client  *client.Client
-	RootDir string
+	Client        *client.Client
+	RootDir       string
+	OperationsDir string
 	// ShimPath is the custom PATH environment variable from the shim manager.
 	ShimPath string
 }
@@ -57,4 +58,11 @@ func (c *CheckpointService) RecoverInBackground() {}
 
 func (c *CheckpointService) cleanupRestoreImages(context.Context, string) error {
 	return nil
+}
+
+func (c *CheckpointService) CancelCheckpoint(context.Context, string, string) error {
+	return errdefs.ErrNotImplemented
+}
+func (c *CheckpointService) CancelRestore(context.Context, string, string) error {
+	return errdefs.ErrNotImplemented
 }

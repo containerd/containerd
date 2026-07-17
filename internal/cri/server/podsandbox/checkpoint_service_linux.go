@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/images"
@@ -33,16 +34,18 @@ import (
 // checkpoint and restore. Its only external inputs are sandbox controller
 // option values. It does not depend on CRI stores or lifecycle callbacks.
 type CheckpointService struct {
-	client   *client.Client
-	rootDir  string
-	shimPath string
+	client        *client.Client
+	rootDir       string
+	shimPath      string
+	operationsDir string
 
 	podCheckpointState
 }
 
 type CheckpointServiceOptions struct {
-	Client  *client.Client
-	RootDir string
+	Client        *client.Client
+	RootDir       string
+	OperationsDir string
 	// ShimPath is the custom PATH environment variable from the shim manager.
 	ShimPath string
 }
@@ -51,7 +54,7 @@ func NewCheckpointService(options CheckpointServiceOptions) (*CheckpointService,
 	if options.Client == nil {
 		return nil, errors.New("checkpoint service requires a containerd client")
 	}
-	if options.RootDir == "" {
+	if !filepath.IsAbs(options.RootDir) {
 		return nil, errors.New("checkpoint service requires a root directory")
 	}
 	if err := os.MkdirAll(options.RootDir, 0o700); err != nil {
@@ -68,9 +71,10 @@ func NewCheckpointService(options CheckpointServiceOptions) (*CheckpointService,
 		return nil, fmt.Errorf("failed to secure checkpoint service root: %w", err)
 	}
 	service := &CheckpointService{
-		client:   options.Client,
-		rootDir:  options.RootDir,
-		shimPath: options.ShimPath,
+		client:        options.Client,
+		rootDir:       options.RootDir,
+		shimPath:      options.ShimPath,
+		operationsDir: options.OperationsDir,
 	}
 	if err := service.removeStaleMarkerTemps(); err != nil {
 		return nil, fmt.Errorf("failed to remove stale checkpoint recovery markers: %w", err)

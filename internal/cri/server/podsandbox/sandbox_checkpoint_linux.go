@@ -38,6 +38,7 @@ import (
 	"github.com/containerd/containerd/v2/core/images"
 	imagearchive "github.com/containerd/containerd/v2/core/images/archive"
 	"github.com/containerd/containerd/v2/core/sandbox"
+	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
 	ctrdutil "github.com/containerd/containerd/v2/internal/cri/util"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/oci"
@@ -117,7 +118,7 @@ func (c *CheckpointService) checkCriu() error {
 	return c.checkCriuErr
 }
 
-func (c *CheckpointService) CheckpointPod(ctx context.Context, sandboxID string, opts sandbox.PodCheckpointOptions) error {
+func (c *CheckpointService) CheckpointPod(ctx context.Context, sandboxID string, opts sandbox.PodCheckpointOptions) (retErr error) {
 	if sandboxID == "" {
 		return fmt.Errorf("sandbox ID is required for checkpoint: %w", errdefs.ErrInvalidArgument)
 	}
@@ -185,6 +186,7 @@ func (c *CheckpointService) CheckpointPod(ctx context.Context, sandboxID string,
 	}
 	marker := podCheckpointRecoveryMarker{
 		Version:      podCheckpointMarkerVersion,
+		OperationID:  podoperation.ID(ctx),
 		Namespace:    namespace,
 		SandboxID:    sandboxID,
 		CgroupParent: sandboxConfig.GetLinux().GetCgroupParent(),
@@ -203,11 +205,16 @@ func (c *CheckpointService) CheckpointPod(ctx context.Context, sandboxID string,
 		if !markerActive {
 			return
 		}
+		if err := podoperation.CheckJoined(ctx); err != nil {
+			retErr = errors.Join(retErr, err)
+			return
+		}
 		cleanupCtx, cancel := podCheckpointCleanupContext(namespace)
+		cleanupCtx = podoperation.WithCleanup(cleanupCtx, ctx)
 		defer cancel()
 		// A remaining marker is recovered by the next checkpoint of this
 		// sandbox, by the background retry, or after a restart.
-		if err := recovery.recover(cleanupCtx); err != nil {
+		if err := podoperation.Join(podoperation.WithCleanup(cleanupCtx, ctx), func(joined context.Context) error { return recovery.recover(joined) }); err != nil {
 			log.G(ctx).WithError(err).Error("failed to recover Pod after checkpoint")
 			c.RecoverInBackground()
 			return
@@ -234,7 +241,11 @@ func (c *CheckpointService) CheckpointPod(ctx context.Context, sandboxID string,
 		return fmt.Errorf("failed to write sandbox config: %w", err)
 	}
 
-	recovery, err = pausePodCheckpointTasks(ctx, freezer, tasks)
+	err = podoperation.Join(ctx, func(joined context.Context) error {
+		var err error
+		recovery, err = pausePodCheckpointTasks(joined, freezer, tasks)
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -246,13 +257,13 @@ func (c *CheckpointService) CheckpointPod(ctx context.Context, sandboxID string,
 		}
 		imageName := checkpointImageName(container.id)
 		checkpointImages = append(checkpointImages, imageName)
-		if err := c.createContainerCheckpointImage(ctx, container, imageName); err != nil {
+		if err := c.createContainerCheckpointImage(ctx, container, imageName, &marker); err != nil {
 			return fmt.Errorf("failed to checkpoint container %q: %w", container.name, err)
 		}
 	}
 
 	cleanupCtx, cancel := podCheckpointCleanupContext(namespace)
-	if err := recovery.recover(cleanupCtx); err != nil {
+	if err := podoperation.Join(podoperation.WithCleanup(cleanupCtx, ctx), func(joined context.Context) error { return recovery.recover(joined) }); err != nil {
 		cancel()
 		return fmt.Errorf("failed to resume pod after checkpoint: %w", err)
 	}
@@ -456,13 +467,24 @@ type podCgroupMember interface {
 	Spec(context.Context) (*oci.Spec, error)
 }
 
-func (c *CheckpointService) createContainerCheckpointImage(ctx context.Context, container checkpointContainer, imageName string) error {
+func (c *CheckpointService) createContainerCheckpointImage(ctx context.Context, container checkpointContainer, imageName string, markers ...*podCheckpointRecoveryMarker) error {
 	workDir, err := os.MkdirTemp(c.rootDir, "checkpoint-work-")
 	if err != nil {
 		return fmt.Errorf("failed to create checkpoint work directory: %w", err)
 	}
-	defer os.RemoveAll(workDir)
+	defer func() {
+		if podoperation.CheckJoined(ctx) == nil {
+			_ = os.RemoveAll(workDir)
+		}
+	}()
 
+	if len(markers) != 0 && markers[0].OperationID != "" {
+		marker := markers[0]
+		marker.WorkDirs = append(marker.WorkDirs, workDir)
+		if err := writePodCheckpointMarkerFile(c.podCheckpointMarkerPath(marker.Namespace, marker.SandboxID), *marker); err != nil {
+			return err
+		}
+	}
 	spec, err := container.container.Spec(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to read checkpoint container spec: %w", err)
@@ -478,15 +500,14 @@ func (c *CheckpointService) createContainerCheckpointImage(ctx context.Context, 
 	if err := c.client.ImageService().Delete(ctx, imageName, images.SynchronousDelete()); err != nil && !errdefs.IsNotFound(err) {
 		return fmt.Errorf("failed to replace temporary checkpoint image %q: %w", imageName, err)
 	}
-	_, err = container.container.Checkpoint(ctx, imageName,
-		withCheckpointWorkPath(workDir),
-		client.WithCheckpointRuntime,
-		client.WithCheckpointTask,
-		// CRIU can finish an interrupted filesystem operation while seizing
-		// tasks. Capture the writable layer after that operation completes.
-		client.WithCheckpointRW,
-	)
-	return err
+	return podoperation.Join(ctx, func(joined context.Context) error {
+		_, err := container.container.Checkpoint(joined, imageName,
+			withCheckpointWorkPath(workDir), client.WithCheckpointRuntime, client.WithCheckpointTask,
+			// Capture the writable layer after CRIU finishes seizing the tasks.
+			client.WithCheckpointRW,
+		)
+		return err
+	})
 }
 
 func withCheckpointWorkPath(path string) client.CheckpointOpts {

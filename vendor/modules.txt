@@ -847,6 +847,7 @@ google.golang.org/grpc/serviceconfig
 google.golang.org/grpc/stats
 google.golang.org/grpc/status
 google.golang.org/grpc/tap
+google.golang.org/grpc/test/bufconn
 # google.golang.org/protobuf v1.36.12
 ## explicit; go 1.23
 google.golang.org/protobuf/compiler/protogen
@@ -974,14 +975,15 @@ k8s.io/client-go/util/workqueue
 # k8s.io/component-base v0.38.0-beta.0
 ## explicit; go 1.27.0
 k8s.io/component-base/logs/logreduction
-# k8s.io/cri-api v0.38.0-beta.0
-## explicit; go 1.27.0
+# k8s.io/cri-api v0.38.0-beta.0 => github.com/checkpoint-restore/kubernetes/staging/src/k8s.io/cri-api v0.0.0-20261123164603-3a3fccd78abc
+## explicit; go 1.26.0
 k8s.io/cri-api/pkg/apis
 k8s.io/cri-api/pkg/apis/runtime/v1
 k8s.io/cri-api/pkg/errors
-# k8s.io/cri-client v0.38.0-beta.0
+# k8s.io/cri-client v0.38.0-beta.0 => github.com/checkpoint-restore/kubernetes/staging/src/k8s.io/cri-client v0.0.0-20261123164603-3a3fccd78abc
 ## explicit; go 1.27.0
 k8s.io/cri-client/pkg
+k8s.io/cri-client/pkg/metrics
 k8s.io/cri-client/pkg/util
 # k8s.io/cri-streaming v0.38.0-beta.0
 ## explicit; go 1.27.0
@@ -1040,3 +1042,5 @@ tags.cncf.io/container-device-interface/pkg/parser
 ## explicit; go 1.19
 tags.cncf.io/container-device-interface/specs-go
 # github.com/containerd/containerd/api => ./api
+# k8s.io/cri-api => github.com/checkpoint-restore/kubernetes/staging/src/k8s.io/cri-api v0.0.0-20261123164603-3a3fccd78abc
+# k8s.io/cri-client => github.com/checkpoint-restore/kubernetes/staging/src/k8s.io/cri-client v0.0.0-20261123164603-3a3fccd78abc
