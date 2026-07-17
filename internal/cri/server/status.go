@@ -27,6 +27,7 @@ import (
 
 	"github.com/containerd/containerd/api/services/introspection/v1"
 	"github.com/containerd/log"
+	"google.golang.org/protobuf/proto"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
@@ -79,6 +80,11 @@ func (c *criService) Status(ctx context.Context, r *runtime.StatusRequest) (*run
 		return resp.RuntimeHandlers[i].Name < resp.RuntimeHandlers[j].Name
 	})
 
+	if resp.Features == nil {
+		resp.Features = &runtime.RuntimeFeatures{}
+	} else {
+		resp.Features = proto.Clone(resp.Features).(*runtime.RuntimeFeatures)
+	}
 	if r.Verbose {
 		configByt, err := c.verboseConfig()
 		if err != nil {

@@ -33,6 +33,7 @@ import (
 
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/images"
+	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
 	"github.com/containerd/containerd/v2/pkg/identifiers"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/errdefs"
@@ -54,7 +55,9 @@ var (
 )
 
 type podCheckpointRecoveryMarker struct {
-	Version int `json:"version"`
+	Version     int      `json:"version"`
+	OperationID string   `json:"operationID,omitempty"`
+	WorkDirs    []string `json:"workDirs,omitempty"`
 	// Namespace is the containerd namespace of the sandbox and its containers.
 	Namespace    string   `json:"namespace"`
 	SandboxID    string   `json:"sandboxId"`
@@ -252,6 +255,14 @@ func (c *CheckpointService) finishPodCheckpointCleanup(ctx context.Context, mark
 func (c *CheckpointService) finishPodCheckpointCleanupAt(ctx context.Context, marker podCheckpointRecoveryMarker, output *podCheckpointOutput) error {
 	if err := c.cleanupInterruptedCheckpointOutputAt(marker, output); err != nil {
 		return err
+	}
+	for _, dir := range marker.WorkDirs {
+		if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || filepath.Dir(dir) != c.rootDir || !strings.HasPrefix(filepath.Base(dir), "checkpoint-work-") {
+			return errors.New("checkpoint recovery work directory is outside the controller root")
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			return err
+		}
 	}
 	if err := c.removeTemporaryCheckpointImages(ctx, marker.ContainerIDs); err != nil {
 		return err
@@ -472,6 +483,10 @@ func (c *CheckpointService) Recover(ctx context.Context) error {
 	markers, err := c.loadPodCheckpointMarkers()
 	recoveryErrors := []error{err}
 	for _, marker := range markers {
+		// Cancellation must own new-protocol recovery before dispatching cleanup RPCs.
+		if marker.OperationID != "" {
+			continue
+		}
 		// A checkpoint in progress owns its marker and recovers it itself.
 		key := podCheckpointKey(marker.Namespace, marker.SandboxID)
 		if _, busy := c.podCheckpointsInProgress.LoadOrStore(key, struct{}{}); busy {
@@ -534,6 +549,13 @@ func (c *CheckpointService) retryRecovery() {
 // recoverPodCheckpointMarker must be called while holding the in-progress
 // reservation for the marker's sandbox.
 func (c *CheckpointService) recoverPodCheckpointMarker(ctx context.Context, marker podCheckpointRecoveryMarker) error {
+	if err := c.operationRecoveryAllowed(ctx, marker.Namespace, 1, marker.OperationID); err != nil {
+		return err
+	}
+	return podoperation.Join(podoperation.WithCleanup(ctx, ctx), func(joined context.Context) error { return c.recoverPodCheckpointMarkerOwned(joined, marker) })
+}
+
+func (c *CheckpointService) recoverPodCheckpointMarkerOwned(ctx context.Context, marker podCheckpointRecoveryMarker) error {
 	ctx = namespaces.WithNamespace(ctx, marker.Namespace)
 	ctx = log.WithLogger(ctx, log.G(ctx).WithField("sandbox", marker.SandboxID))
 	if marker.TasksResumed {

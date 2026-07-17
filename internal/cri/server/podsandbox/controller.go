@@ -90,9 +90,10 @@ func init() {
 				return nil, fmt.Errorf("unable to load shim plugin dependency: %w", err)
 			}
 			checkpointService, err := NewCheckpointService(CheckpointServiceOptions{
-				Client:   client,
-				RootDir:  filepath.Join(ic.Properties[plugins.PropertyRootDir], "checkpoint"),
-				ShimPath: ctrdutil.ShimPath(shimPlugin),
+				Client:        client,
+				RootDir:       filepath.Join(ic.Properties[plugins.PropertyRootDir], "checkpoint"),
+				ShimPath:      ctrdutil.ShimPath(shimPlugin),
+				OperationsDir: filepath.Join(criRuntimePlugin.(interface{ Config() criconfig.Config }).Config().RootDir, "pod-operations"),
 			})
 			if err != nil {
 				return nil, fmt.Errorf("unable to initialize Pod checkpoint controller: %w", err)
@@ -267,6 +268,24 @@ func handleSandboxTaskExit(ctx context.Context, sb *types.PodSandbox, e *eventty
 	}
 	return nil
 }
+
+// Cancellation remains available when admission is disabled by configuration.
+func (c *Controller) CancelCheckpoint(ctx context.Context, sandboxID, operationID string) error {
+	if c.checkpoint == nil {
+		return errdefs.ErrNotImplemented
+	}
+	return c.checkpoint.CancelCheckpoint(ctx, sandboxID, operationID)
+}
+func (c *Controller) CancelRestore(ctx context.Context, sandboxID, operationID string) error {
+	if c.checkpoint == nil {
+		return errdefs.ErrNotImplemented
+	}
+	return c.checkpoint.CancelRestore(ctx, sandboxID, operationID)
+}
+
+// PodOperationCancellationSupported remains false until the selected backend
+// implements durable fencing and joins shim-level restore work.
+func (c *Controller) PodOperationCancellationSupported() bool { return false }
 
 func (c *Controller) Checkpoint(ctx context.Context, sandboxID string, opts sandbox.CheckpointOptions) (sandbox.CheckpointResult, error) {
 	return sandbox.CheckpointResult{}, fmt.Errorf("checkpoint is not supported by the podsandbox controller: %w", errdefs.ErrNotImplemented)
