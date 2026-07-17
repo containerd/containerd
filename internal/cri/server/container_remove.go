@@ -24,6 +24,7 @@ import (
 
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/images"
+	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
 	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
 	"github.com/containerd/containerd/v2/pkg/tracing"
 	"github.com/containerd/errdefs"
@@ -44,6 +45,39 @@ func (c *criService) RemoveContainer(ctx context.Context, r *runtime.RemoveConta
 		// Do not return error if container metadata doesn't exist.
 		log.G(ctx).Tracef("RemoveContainer called for container %q that does not exist", ctrID)
 		return &runtime.RemoveContainerResponse{}, nil
+	}
+	removing := false
+	defer func() {
+		if retErr != nil && removing {
+			if err := resetContainerRemoving(container); err != nil {
+				log.G(ctx).WithError(err).Errorf("failed to reset removing state for container %q", container.ID)
+			}
+		}
+	}()
+	if container.PodRestoreOperationID != "" {
+		if err := container.Status.Update(func(status containerstore.Status) (containerstore.Status, error) {
+			if status.Starting || status.Removing {
+				return status, fmt.Errorf("container %q is being started or removed: %w", container.ID, errdefs.ErrFailedPrecondition)
+			}
+			status.Removing = true
+			return status, nil
+		}); err != nil {
+			return nil, err
+		}
+		removing = true
+		if !podoperation.CleanupOwns(ctx, podoperation.Restore, container.PodRestoreOperationID) {
+			manager, err := c.podOperationManager(ctx)
+			if err != nil {
+				return nil, err
+			}
+			record, err := podoperation.Read(manager.StateDirectory(), podoperation.Restore, container.PodRestoreOperationID)
+			if err != nil {
+				return nil, err
+			}
+			if record.ResourceID != container.SandboxID || !record.Succeeded || record.Canceled || record.Uncertain || record.Active {
+				return nil, fmt.Errorf("restore operation %q has not settled its task work: %w", record.ID, errdefs.ErrFailedPrecondition)
+			}
+		}
 	}
 
 	defer c.nri.BlockPluginSync().Unblock()
@@ -80,17 +114,12 @@ func (c *criService) RemoveContainer(ctx context.Context, r *runtime.RemoveConta
 
 	// Set removing state to prevent other start/remove operations against this container
 	// while it's being removed.
-	if err := setContainerRemoving(container); err != nil {
-		return nil, fmt.Errorf("failed to set removing state for container %q: %w", id, err)
-	}
-	defer func() {
-		if retErr != nil {
-			// Reset removing if remove failed.
-			if err := resetContainerRemoving(container); err != nil {
-				log.G(ctx).WithError(err).Errorf("failed to reset removing state for container %q", id)
-			}
+	if !removing {
+		if err := setContainerRemoving(container); err != nil {
+			return nil, fmt.Errorf("failed to set removing state for container %q: %w", id, err)
 		}
-	}()
+		removing = true
+	}
 
 	sandbox, err := c.sandboxStore.Get(container.SandboxID)
 	if err != nil {

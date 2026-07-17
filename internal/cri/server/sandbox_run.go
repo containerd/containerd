@@ -37,6 +37,7 @@ import (
 	"github.com/containerd/containerd/v2/internal/cri/annotations"
 	"github.com/containerd/containerd/v2/internal/cri/bandwidth"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
+	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
 	"github.com/containerd/containerd/v2/internal/cri/server/podsandbox"
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
 	"github.com/containerd/containerd/v2/internal/cri/util"
@@ -51,7 +52,18 @@ func init() {
 
 // RunPodSandbox creates and starts a pod-level sandbox. Runtimes should ensure
 // the sandbox is in ready state.
-func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandboxRequest) (_ *runtime.RunPodSandboxResponse, retErr error) {
+func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandboxRequest) (*runtime.RunPodSandboxResponse, error) {
+	return c.runPodSandbox(ctx, r, false)
+}
+
+// runPodSandboxForRestore creates a sandbox with an uncommitted restore
+// transaction, which startup recovery removes unless RestorePod commits it.
+func (c *criService) runPodSandboxForRestore(ctx context.Context, r *runtime.RunPodSandboxRequest) (*runtime.RunPodSandboxResponse, error) {
+	return c.runPodSandbox(ctx, r, true)
+}
+
+func (c *criService) runPodSandbox(ctx context.Context, r *runtime.RunPodSandboxRequest, restore bool) (_ *runtime.RunPodSandboxResponse, retErr error) {
+	ownedRestore := restore && podoperation.ID(ctx) != ""
 	ctx, span := tracing.StartSpan(ctx, tracing.Name("cri", "sandbox", "run"),
 		tracing.WithNamespace(ctx),
 	)
@@ -62,6 +74,11 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 
 	// Generate unique id and name for the sandbox and reserve the name.
 	id := util.GenerateID()
+	if restore {
+		if reserved, ok := ctx.Value(restoreReservationKey{}).(string); ok {
+			id = reserved
+		}
+	}
 	metadata := config.GetMetadata()
 	if metadata == nil {
 		return nil, errors.New("sandbox config must include metadata")
@@ -94,23 +111,10 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 		// Release the name if the function returns with an error.
 		// When cleanupErr != nil, the name will be cleaned in sandbox_remove.
 		if retErr != nil && cleanupErr == nil {
-			c.sandboxNameIndex.ReleaseByName(name)
-		}
-	}()
-
-	leaseSvc := c.client.LeasesService()
-	ls, lerr := leaseSvc.Create(ctx, leases.WithID(id))
-	if lerr != nil {
-		return nil, fmt.Errorf("failed to create lease for sandbox name %q: %w", name, lerr)
-	}
-	defer func() {
-		if retErr != nil {
-			deferCtx, deferCancel := util.DeferContext()
-			defer deferCancel()
-
-			if derr := leaseSvc.Delete(deferCtx, ls); derr != nil {
-				log.G(deferCtx).WithError(derr).Error("failed to delete lease during cleanup")
+			if restore && podoperation.ID(ctx) != "" {
+				return
 			}
+			c.sandboxNameIndex.ReleaseByName(name)
 		}
 	}()
 
@@ -184,26 +188,65 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 		},
 	)
 	sandbox.Sandboxer = ociRuntime.Sandboxer
+	if restore {
+		sandbox.PodRestoreOperationID = podoperation.ID(ctx)
+	}
 
 	if err := sandboxInfo.AddExtension(podsandbox.MetadataKey, &sandbox.Metadata); err != nil {
 		return nil, fmt.Errorf("unable to update extensions for sandbox %q: %w", id, err)
 	}
 
+	// Store restore intent atomically with the sandbox, before allocating its
+	// network namespace or invoking the sandbox controller.
+	if restore {
+		if err := podoperation.SetResource(ctx, id, ociRuntime.Sandboxer); err != nil {
+			return nil, err
+		}
+		if err := sandboxInfo.AddExtension(podRestoreTransactionKey, &podRestoreTransaction{Version: 1, OperationID: podoperation.ID(ctx)}); err != nil {
+			return nil, err
+		}
+	}
 	if _, err := c.client.SandboxStore().Create(ctx, sandboxInfo); err != nil {
 		return nil, fmt.Errorf("failed to save sandbox metadata: %w", err)
 	}
 	defer func() {
-		if retErr != nil && cleanupErr == nil {
+		// Put the sandbox into sandbox store when some resources fail to be cleaned.
+		if retErr != nil && (cleanupErr != nil || ownedRestore) {
+			if ownedRestore {
+				cleanupErr = podoperation.ErrUncertain
+				_ = sandbox.Status.Update(func(status sandboxstore.Status) (sandboxstore.Status, error) {
+					status.State = sandboxstore.StateUnknown
+					return status, nil
+				})
+			}
+			log.G(ctx).WithError(cleanupErr).Errorf("encountered an error cleaning up failed sandbox %q, marking sandbox state as SANDBOX_UNKNOWN", id)
+			if err := c.sandboxStore.Add(sandbox); err != nil && !errdefs.IsAlreadyExists(err) {
+				log.G(ctx).WithError(err).Errorf("failed to add sandbox %+v into store", sandbox)
+			}
+		}
+	}()
+	defer func() {
+		if retErr != nil && cleanupErr == nil && !ownedRestore {
 			cleanupErr = c.client.SandboxStore().Delete(ctx, id)
 		}
 	}()
 
+	leaseSvc := c.client.LeasesService()
+	ls, lerr := leaseSvc.Create(ctx, leases.WithID(id))
+	if lerr != nil {
+		return nil, fmt.Errorf("failed to create lease for sandbox name %q: %w", name, lerr)
+	}
 	defer func() {
-		// Put the sandbox into sandbox store when some resources fail to be cleaned.
-		if retErr != nil && cleanupErr != nil {
-			log.G(ctx).WithError(cleanupErr).Errorf("encountered an error cleaning up failed sandbox %q, marking sandbox state as SANDBOX_UNKNOWN", id)
-			if err := c.sandboxStore.Add(sandbox); err != nil {
-				log.G(ctx).WithError(err).Errorf("failed to add sandbox %+v into store", sandbox)
+		if retErr != nil && !ownedRestore {
+			deferCtx, deferCancel := util.DeferContext()
+			defer deferCancel()
+
+			if derr := leaseSvc.Delete(deferCtx, ls); derr != nil {
+				log.G(deferCtx).WithError(derr).Error("failed to delete lease during cleanup")
+				if restore {
+					// Retain restore intent so startup can retry lease cleanup.
+					cleanupErr = errors.Join(cleanupErr, derr)
+				}
 			}
 		}
 	}()
@@ -249,7 +292,7 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 		sandbox.NetNSPath = sandbox.NetNS.GetPath()
 		defer func() {
 			// Remove the network namespace only if all the resource cleanup is done
-			if retErr != nil && cleanupErr == nil {
+			if retErr != nil && cleanupErr == nil && !ownedRestore {
 				if cleanupErr = sandbox.NetNS.Remove(); cleanupErr != nil {
 					log.G(ctx).WithError(cleanupErr).Errorf("Failed to remove network namespace %s for sandbox %q", sandbox.NetNSPath, id)
 					return
@@ -270,7 +313,7 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 		// creation functions.
 		defer func() {
 			// Remove the network namespace only if all the resource cleanup is done.
-			if retErr != nil && cleanupErr == nil {
+			if retErr != nil && cleanupErr == nil && !ownedRestore {
 				deferCtx, deferCancel := util.DeferContext()
 				defer deferCancel()
 				// Teardown network if an error is returned.
@@ -353,7 +396,7 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 	// Shutdown the sandbox if we fail before adding it to store.
 	rollbackSandbox := true
 	defer func() {
-		if retErr != nil && rollbackSandbox {
+		if retErr != nil && rollbackSandbox && !ownedRestore {
 			deferCtx, deferCancel := util.DeferContext()
 			defer deferCancel()
 			cleanupErr = c.sandboxService.ShutdownSandbox(deferCtx, sandbox.Sandboxer, id)
@@ -399,7 +442,7 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 	}
 
 	defer func() {
-		if retErr != nil {
+		if retErr != nil && !ownedRestore {
 			deferCtx, deferCancel := util.DeferContext()
 			defer deferCancel()
 			c.nri.RemovePodSandbox(deferCtx, &sandbox)

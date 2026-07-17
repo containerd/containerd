@@ -43,6 +43,7 @@ import (
 	imagearchive "github.com/containerd/containerd/v2/core/images/archive"
 	"github.com/containerd/containerd/v2/core/sandbox"
 	crilabels "github.com/containerd/containerd/v2/internal/cri/labels"
+	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
 	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
 	"github.com/containerd/containerd/v2/pkg/labels"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
@@ -102,6 +103,10 @@ func (c *CheckpointService) PrepareRestoreContainers(ctx context.Context, sandbo
 	var importedImages []string
 	defer func() {
 		if retErr == nil {
+			return
+		}
+		if err := podoperation.CheckJoined(ctx); err != nil {
+			retErr = errors.Join(retErr, err)
 			return
 		}
 		cleanupCtx, cancel := podCheckpointCleanupContext(namespace)
@@ -431,7 +436,10 @@ func (c *CheckpointService) importContainerCheckpoint(ctx context.Context, sandb
 	if err != nil {
 		return fmt.Errorf("failed to mount restored container snapshot: %w", err)
 	}
-	if _, err := c.client.DiffService().Apply(ctx, *rw, mounts); err != nil {
+	if err := podoperation.Join(ctx, func(joined context.Context) error {
+		_, err := c.client.DiffService().Apply(joined, *rw, mounts)
+		return err
+	}); err != nil {
 		return fmt.Errorf("failed to apply checkpoint writable layer: %w", err)
 	}
 	return nil
