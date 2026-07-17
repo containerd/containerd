@@ -19,6 +19,7 @@ package podsandbox
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/containerd/log"
@@ -53,6 +54,7 @@ func init() {
 			plugins.TransferPlugin,
 			plugins.CRIServicePlugin,
 			plugins.ServicePlugin,
+			plugins.ShimPlugin,
 			plugins.WarningPlugin,
 		},
 		InitFn: func(ic *plugin.InitContext) (any, error) {
@@ -83,6 +85,19 @@ func init() {
 				return nil, fmt.Errorf("unable to load CRI warning service plugin dependency: %w", err)
 			}
 
+			shimPlugin, err := ic.GetSingle(plugins.ShimPlugin)
+			if err != nil {
+				return nil, fmt.Errorf("unable to load shim plugin dependency: %w", err)
+			}
+			checkpointService, err := NewCheckpointService(CheckpointServiceOptions{
+				Client:   client,
+				RootDir:  filepath.Join(ic.Properties[plugins.PropertyRootDir], "checkpoint"),
+				ShimPath: ctrdutil.ShimPath(shimPlugin),
+			})
+			if err != nil {
+				return nil, fmt.Errorf("unable to initialize Pod checkpoint controller: %w", err)
+			}
+
 			c := Controller{
 				client:         client,
 				config:         criRuntimePlugin.(interface{ Config() criconfig.Config }).Config(),
@@ -90,6 +105,7 @@ func init() {
 				os:             osinterface.RealOS{},
 				warningService: warningPlugin.(warning.Service),
 				store:          NewStore(),
+				checkpoint:     checkpointService,
 			}
 
 			// There is no need to subscribe to the exit event for the pause container,
@@ -122,9 +138,44 @@ type Controller struct {
 	eventMonitor *events.EventMonitor
 
 	store *Store
+
+	checkpoint *CheckpointService
 }
 
 var _ sandbox.Controller = (*Controller)(nil)
+var _ sandbox.CheckpointController = (*Controller)(nil)
+
+// Checkpoint delegates a Pod checkpoint to the configured sandbox-owned
+// implementation.
+func (c *Controller) CheckpointPod(ctx context.Context, sandboxID string, opts sandbox.PodCheckpointOptions) error {
+	if c.checkpoint == nil {
+		return errdefs.ErrNotImplemented
+	}
+	if err := c.checkpointRestoreEnabled(); err != nil {
+		return err
+	}
+	return c.checkpoint.CheckpointPod(ctx, sandboxID, opts)
+}
+
+// checkpointRestoreEnabled applies the CRI runtime setting to callers of the
+// sandbox controller API as well as to CRI requests.
+func (c *Controller) checkpointRestoreEnabled() error {
+	if !c.config.CheckpointRestoreEnabled() {
+		return fmt.Errorf("checkpoint/restore support is disabled by configuration: %w", errdefs.ErrFailedPrecondition)
+	}
+	return nil
+}
+
+// Restore delegates a Pod restore to the controller-owned implementation.
+func (c *Controller) PrepareRestoreContainers(ctx context.Context, sandboxID string, opts sandbox.PodRestoreOptions) (sandbox.PodRestoreResult, error) {
+	if c.checkpoint == nil {
+		return sandbox.PodRestoreResult{}, errdefs.ErrNotImplemented
+	}
+	if err := c.checkpointRestoreEnabled(); err != nil {
+		return sandbox.PodRestoreResult{}, err
+	}
+	return c.checkpoint.PrepareRestoreContainers(ctx, sandboxID, opts)
+}
 
 func (c *Controller) Platform(_ctx context.Context, _sandboxID string) (imagespec.Platform, error) {
 	return platforms.DefaultSpec(), nil
@@ -153,14 +204,6 @@ func (c *Controller) Update(
 	sandbox sandbox.Sandbox,
 	fields ...string) error {
 	return nil
-}
-
-func (c *Controller) Checkpoint(ctx context.Context, sandboxID string, opts sandbox.CheckpointOptions) (sandbox.CheckpointResult, error) {
-	return sandbox.CheckpointResult{}, fmt.Errorf("checkpoint is not supported by the podsandbox controller: %w", errdefs.ErrNotImplemented)
-}
-
-func (c *Controller) Restore(ctx context.Context, sandboxID string, opts sandbox.RestoreOptions) (sandbox.RestoreResult, error) {
-	return sandbox.RestoreResult{}, fmt.Errorf("restore is not supported by the podsandbox controller: %w", errdefs.ErrNotImplemented)
 }
 
 func (c *Controller) waitSandboxExit(ctx context.Context, p *types.PodSandbox, exitCh <-chan containerd.ExitStatus) error {
@@ -217,4 +260,12 @@ func handleSandboxTaskExit(ctx context.Context, sb *types.PodSandbox, e *eventty
 		return err
 	}
 	return nil
+}
+
+func (c *Controller) Checkpoint(ctx context.Context, sandboxID string, opts sandbox.CheckpointOptions) (sandbox.CheckpointResult, error) {
+	return sandbox.CheckpointResult{}, fmt.Errorf("checkpoint is not supported by the podsandbox controller: %w", errdefs.ErrNotImplemented)
+}
+
+func (c *Controller) Restore(ctx context.Context, sandboxID string, opts sandbox.RestoreOptions) (sandbox.RestoreResult, error) {
+	return sandbox.RestoreResult{}, fmt.Errorf("restore is not supported by the podsandbox controller: %w", errdefs.ErrNotImplemented)
 }
