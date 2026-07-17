@@ -19,15 +19,19 @@
 package process
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/containerd/containerd/v2/pkg/stdio"
+	"github.com/containerd/errdefs"
 	runc "github.com/containerd/go-runc"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 func TestCheckpointRestorePreservesFileLocks(t *testing.T) {
@@ -232,4 +236,91 @@ esac
 			require.DirExists(t, p.CriuWorkPath)
 		})
 	}
+}
+
+func newCheckpointStartProcess(t *testing.T, blocked bool) (*Init, *os.File, string) {
+	t.Helper()
+	p, dir := newPauseTestProcess(t, "running")
+	p.Bundle = dir
+	p.io = &processIO{}
+	readyPath := filepath.Join(dir, "restore-ready")
+	require.NoError(t, unix.Mkfifo(readyPath, 0600))
+	ready, err := os.OpenFile(readyPath, os.O_RDWR|unix.O_NONBLOCK, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { ready.Close() })
+	require.NoError(t, ready.SetReadDeadline(time.Now().Add(5*time.Second)))
+	if blocked {
+		require.NoError(t, unix.Mkfifo(filepath.Join(dir, "restore-block"), 0600))
+		blocker, err := os.OpenFile(filepath.Join(dir, "restore-block"), os.O_RDWR|unix.O_NONBLOCK, 0)
+		require.NoError(t, err)
+		t.Cleanup(func() { blocker.Close() })
+	}
+	script := `#!/bin/sh
+case "$1" in
+restore)
+ shift
+ while [ "$#" -gt 0 ]; do
+   if [ "$1" = --pid-file ]; then shift; printf '%s' "$$" > "$1"; fi
+   shift
+ done
+ printf x > restore-ready
+ if [ -p restore-block ]; then read -r reply < restore-block; fi
+ exit 0
+ ;;
+delete) printf x > deleted; exit 0 ;;
+*) exit 1 ;;
+esac
+`
+	require.NoError(t, os.WriteFile(p.runtime.Command, []byte(script), 0700))
+	p.initState = &createdCheckpointState{p: p, opts: &runc.RestoreOpts{PidFile: filepath.Join(dir, "pid")}}
+	return p, ready, dir
+}
+
+func TestDeleteRetainsInterruptedCheckpointStart(t *testing.T) {
+	p, ready, dir := newCheckpointStartProcess(t, true)
+	ctx, cancel := context.WithCancel(t.Context())
+	started := make(chan error, 1)
+	startDone := make(chan struct{})
+	go func() { started <- p.Start(ctx); close(startDone) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-startDone:
+		case <-time.After(5 * time.Second):
+			t.Error("restore command did not stop")
+		}
+	})
+	_, err := ready.Read(make([]byte, 1))
+	require.NoError(t, err)
+	deleted := make(chan error, 1)
+	deleteCtx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	go func() { deleted <- p.Delete(deleteCtx) }()
+	select {
+	case err := <-deleted:
+		require.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+	case <-time.After(5 * time.Second):
+		t.Fatal("delete could not reach the in-flight restore")
+	}
+	require.Error(t, <-started)
+	require.IsType(t, &createdCheckpointState{}, p.initState)
+	require.NoFileExists(t, filepath.Join(dir, "deleted"))
+	require.FileExists(t, p.restorePendingPath())
+	require.DirExists(t, p.Rootfs)
+	require.ErrorIs(t, p.Delete(t.Context()), errdefs.ErrFailedPrecondition)
+}
+
+func TestSuccessfulCheckpointStartOutlivesRequestContext(t *testing.T) {
+	p, _, dir := newCheckpointStartProcess(t, false)
+	ctx, cancel := context.WithCancel(t.Context())
+	require.NoError(t, p.Start(ctx))
+	cancel()
+	status, err := p.Status(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "running", status)
+	require.Nil(t, p.checkpointRestore)
+	require.NoFileExists(t, p.restorePendingPath())
+	require.NoFileExists(t, filepath.Join(dir, "deleted"))
+	p.SetExited(0)
+	require.NoError(t, p.Delete(t.Context()))
 }
