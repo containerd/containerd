@@ -48,3 +48,9 @@ func (c *CheckpointService) CheckpointPod(context.Context, string, sandbox.PodCh
 func (c *CheckpointService) PrepareRestoreContainers(context.Context, string, sandbox.PodRestoreOptions) (sandbox.PodRestoreResult, error) {
 	return sandbox.PodRestoreResult{}, errdefs.ErrNotImplemented
 }
+
+func (c *CheckpointService) Recover(context.Context) error {
+	return nil
+}
+
+func (c *CheckpointService) RecoverInBackground() {}
