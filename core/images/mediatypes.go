@@ -59,8 +59,18 @@ const (
 	MediaTypeImageLayerEncrypted     = ocispec.MediaTypeImageLayer + "+encrypted"
 	MediaTypeImageLayerGzipEncrypted = ocispec.MediaTypeImageLayerGzip + "+encrypted"
 
-	// EROFS media type
-	MediaTypeErofsLayer = "application/vnd.erofs.layer.v1"
+	// EROFS media types.
+	//
+	// MediaTypeErofsLayer is containerd's legacy, pre-standard EROFS layer
+	// media type (retained for backwards compatibility with images produced
+	// by earlier releases). MediaTypeErofs and MediaTypeErofsChunkIndex are
+	// defined by the EROFS image layer format specification
+	// (https://github.com/erofs/erofs-image-spec); both MediaTypeErofsLayer
+	// and MediaTypeErofs support an optional "+zstd" suffix for a
+	// zstd-compressed layer.
+	MediaTypeErofsLayer      = "application/vnd.erofs.layer.v1"
+	MediaTypeErofs           = "application/vnd.erofs"
+	MediaTypeErofsChunkIndex = "application/vnd.erofs.chunk-index.v1"
 
 	// In-toto attestation
 	MediaTypeInToto = "application/vnd.in-toto+json"
@@ -147,11 +157,56 @@ func IsLayerType(mt string) bool {
 	case MediaTypeDockerSchema2Layer, MediaTypeDockerSchema2LayerGzip,
 		MediaTypeDockerSchema2LayerForeign, MediaTypeDockerSchema2LayerForeignGzip, MediaTypeDockerSchema2LayerZstd:
 		return true
-	// Allow EROFS native layers for efficient container image distribution.
-	case MediaTypeErofsLayer:
+	// Allow EROFS native layers (and their standalone chunk-index layers, see
+	// the EROFS image layer format specification) for efficient container
+	// image distribution.
+	case MediaTypeErofsLayer, MediaTypeErofs, MediaTypeErofsChunkIndex:
 		return true
 	}
 	return false
+}
+
+// IsRootFSLayer returns true if desc is a layer of an image's root
+// filesystem: a layer media type (see IsLayerType), or any media type
+// carrying the ErofsRoleDevice role defined by the EROFS image layer format
+// specification (§2.4). Each such layer has an entry in rootfs.diff_ids and
+// takes part in the image's ChainID.
+func IsRootFSLayer(desc ocispec.Descriptor) bool {
+	return IsLayerType(desc.MediaType) || desc.Annotations[AnnotationErofsRole] == ErofsRoleDevice
+}
+
+// RootFSLayers returns the layers of a manifest that are part of the image's
+// root filesystem (see IsRootFSLayer), in order.
+func RootFSLayers(layers []ocispec.Descriptor) []ocispec.Descriptor {
+	rootfs := make([]ocispec.Descriptor, 0, len(layers))
+	for _, l := range layers {
+		if IsRootFSLayer(l) {
+			rootfs = append(rootfs, l)
+		}
+	}
+	return rootfs
+}
+
+// isErofsImageType returns true if the media type is a mountable EROFS
+// filesystem image, optionally with a "+suffix".
+func isErofsImageType(mt string) bool {
+	base, _ := parseMediaTypes(mt)
+	return base == MediaTypeErofsLayer || base == MediaTypeErofs
+}
+
+// IsSkippableLayerType returns true if the media type is a layer type (see
+// IsLayerType) that a consumer not implementing it may skip entirely during
+// rootfs composition, contributing no content and requiring no snapshot,
+// while still participating in the DiffID/ChainID recursion like any other
+// layer.
+//
+// Currently this is exactly the standalone chunk-index layer defined by the
+// EROFS image layer format specification
+// (https://github.com/erofs/erofs-image-spec): per §2.2 and §8.2, a consumer
+// that does not implement application/vnd.erofs.chunk-index.v1 MUST
+// silently skip it during composition.
+func IsSkippableLayerType(mt string) bool {
+	return mt == MediaTypeErofsChunkIndex
 }
 
 // IsDockerType returns true if the media type has "application/vnd.docker." prefix
