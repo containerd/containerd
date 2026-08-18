@@ -30,11 +30,13 @@ import (
 
 func WriteByteStream(ctx context.Context, stream streaming.Stream) io.WriteCloser {
 	wbs := &writeByteStream{
-		ctx:     ctx,
-		stream:  stream,
-		updated: make(chan struct{}, 1),
+		ctx:      ctx,
+		stream:   stream,
+		updated:  make(chan struct{}, 1),
+		recvDone: make(chan struct{}),
 	}
 	go func() {
+		defer close(wbs.recvDone)
 		for {
 			select {
 			case <-ctx.Done():
@@ -56,7 +58,12 @@ func WriteByteStream(ctx context.Context, stream streaming.Stream) io.WriteClose
 			}
 			switch v := i.(type) {
 			case *transferapi.WindowUpdate:
-				wbs.remaining.Add(v.Update)
+				// Only positive credit is valid; a negative update would make the [:max] bound negative.
+				if v.Update <= 0 {
+					log.G(ctx).Warnf("ignoring non-positive window update: %d", v.Update)
+					continue
+				}
+				wbs.addWindow(v.Update)
 				select {
 				case <-ctx.Done():
 					return
@@ -76,8 +83,20 @@ func WriteByteStream(ctx context.Context, stream streaming.Stream) io.WriteClose
 type writeByteStream struct {
 	ctx       context.Context
 	stream    streaming.Stream
-	remaining atomic.Int32
+	remaining atomic.Int64
 	updated   chan struct{}
+	// recvDone is closed when the receive goroutine exits; no credit arrives after that.
+	recvDone chan struct{}
+}
+
+// addWindow adds update to remaining with a CAS loop, since Write subtracts concurrently.
+func (wbs *writeByteStream) addWindow(update int32) {
+	for {
+		cur := wbs.remaining.Load()
+		if wbs.remaining.CompareAndSwap(cur, addCredit(cur, update)) {
+			return
+		}
+	}
 }
 
 func (wbs *writeByteStream) Write(p []byte) (n int, err error) {
@@ -92,14 +111,22 @@ func (wbs *writeByteStream) Write(p []byte) (n int, err error) {
 				return
 			case <-wbs.updated:
 				continue
+			case <-wbs.recvDone:
+				// Credit can arrive just before the receive goroutine exits.
+				if wbs.remaining.Load() > 0 {
+					continue
+				}
+				err = io.ErrShortWrite
+				return
 			}
 		}
 		var max int32 = maxRead
-		if max > int32(len(p)) {
+		// Compare as int: int32(len(p)) wraps for a slice longer than MaxInt32.
+		if int(max) > len(p) {
 			max = int32(len(p))
 		}
-		if max > remaining {
-			max = remaining
+		if int64(max) > remaining {
+			max = int32(remaining)
 		}
 		// TODO: continue
 		// remaining = remaining - int32(n)
@@ -120,7 +147,7 @@ func (wbs *writeByteStream) Write(p []byte) (n int, err error) {
 		}
 		n += int(max)
 		p = p[max:]
-		wbs.remaining.Add(-1 * max)
+		wbs.remaining.Add(-int64(max))
 	}
 	return
 }
