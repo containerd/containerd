@@ -230,6 +230,78 @@ func TestWithCapabilitiesNil(t *testing.T) {
 	}
 }
 
+func TestWithCapabilityProfile(t *testing.T) {
+	t.Parallel()
+
+	ctx := namespaces.WithNamespace(context.Background(), "testing")
+
+	for _, tc := range []struct {
+		name        string
+		profile     string
+		wantRemoved bool
+		wantErr     bool
+	}{
+		{name: "unset", profile: "", wantRemoved: false},
+		{name: CapabilityProfileDefault, profile: CapabilityProfileDefault, wantRemoved: false},
+		{name: CapabilityProfileReduced, profile: CapabilityProfileReduced, wantRemoved: true},
+		{name: "bogus", profile: "bogus", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := GenerateSpec(ctx, nil, &containers.Container{ID: t.Name()},
+				WithCapabilityProfile(tc.profile),
+			)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected error for unknown capability profile")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if runtime.GOOS != "linux" {
+				return
+			}
+			for name, caps := range map[string][]string{
+				"bounding":  s.Process.Capabilities.Bounding,
+				"effective": s.Process.Capabilities.Effective,
+				"permitted": s.Process.Capabilities.Permitted,
+			} {
+				for _, cap := range []string{"CAP_NET_RAW", "CAP_MKNOD", "CAP_AUDIT_WRITE", "CAP_SETFCAP"} {
+					removed := !capsContain(caps, cap)
+					if removed != tc.wantRemoved {
+						t.Errorf("%s: %s removed = %v, want %v", name, cap, removed, tc.wantRemoved)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestWithCapabilityProfileAmbient(t *testing.T) {
+	t.Parallel()
+
+	initial := []string{"CAP_CHOWN", "CAP_NET_RAW", "CAP_MKNOD", "CAP_AUDIT_WRITE", "CAP_SETFCAP", "CAP_SYS_ADMIN"}
+	for _, tc := range []struct {
+		name    string
+		profile string
+		initial []string
+		want    []string
+	}{
+		{name: "default", profile: CapabilityProfileDefault, initial: initial, want: initial[:5]},
+		{name: "reduced", profile: CapabilityProfileReduced, initial: initial, want: []string{"CAP_CHOWN"}},
+		{name: "reduced removes all", profile: CapabilityProfileReduced, initial: []string{"CAP_NET_RAW", "CAP_MKNOD"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var s specs.Spec
+			require.NoError(t, WithAmbientCapabilities(tc.initial)(context.Background(), nil, nil, &s))
+			require.NoError(t, WithCapabilityProfile(tc.profile)(context.Background(), nil, nil, &s))
+			assert.Equal(t, tc.want, s.Process.Capabilities.Inheritable)
+			assert.Equal(t, tc.want, s.Process.Capabilities.Ambient)
+		})
+	}
+}
+
 func TestPopulateDefaultWindowsSpec(t *testing.T) {
 	var (
 		c   = containers.Container{ID: "TestWithDefaultSpec"}
@@ -494,8 +566,8 @@ func TestParsePossibleCPUs(t *testing.T) {
 			expected: []int{0, 1, 2, 3},
 		},
 		{
-			name:     "large range",
-			input:    "0-127",
+			name:  "large range",
+			input: "0-127",
 			expected: func() []int {
 				res := make([]int, 128)
 				for i := range res {
