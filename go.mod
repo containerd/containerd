@@ -9,7 +9,7 @@ require (
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/Microsoft/hcsshim v0.15.0
 	github.com/checkpoint-restore/checkpointctl v1.7.0
-	github.com/checkpoint-restore/go-criu/v7 v7.2.0
+	github.com/checkpoint-restore/go-criu/v8 v8.4.0
 	github.com/containerd/btrfs/v2 v2.0.0 //gosocialcheck:trusted
 	github.com/containerd/callscreen v0.1.0 //gosocialcheck:trusted
 	github.com/containerd/cgroups/v3 v3.1.3 //gosocialcheck:trusted
@@ -99,6 +99,7 @@ require (
 	cyphar.com/go-pathrs v0.2.5 // indirect
 	github.com/ProtonMail/go-crypto v1.4.1 // indirect
 	github.com/StackExchange/wmi v1.2.1 // indirect
+	github.com/aperturerobotics/protobuf-go-lite v0.15.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cenkalti/backoff/v7 v7.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
