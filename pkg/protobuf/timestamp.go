@@ -34,3 +34,11 @@ func ToTimestamp(from time.Time) *timestamppb.Timestamp {
 func FromTimestamp(from *timestamppb.Timestamp) time.Time {
 	return from.AsTime()
 }
+
+// FromTimestampOrZero returns the zero time for an unset timestamp.
+func FromTimestampOrZero(t *timestamppb.Timestamp) time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return t.AsTime()
+}
