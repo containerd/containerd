@@ -101,6 +101,14 @@ func init() {
 				},
 			)
 			c.eventMonitor.Start()
+
+			// Recover the pause sandboxes of the previous run before the CRI
+			// server gets the controller and replays the sandbox store
+			// against it. A failed plugin would leave containerd running
+			// without the CRI plugin, so exit as a failed CRI recovery does.
+			if err := c.recover(ctrdutil.WithNamespace(ic.Context)); err != nil {
+				log.G(ic.Context).WithError(err).Fatal("Failed to recover pod sandboxes")
+			}
 			return &c, nil
 		},
 	})
