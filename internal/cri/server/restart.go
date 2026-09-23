@@ -168,10 +168,18 @@ func (c *criService) recover(ctx context.Context) error {
 	return nil
 }
 
+// sandboxRecoveryConcurrency is the number of sandbox controllers queried at
+// a time during recovery.
+const sandboxRecoveryConcurrency = 16
+
 // recoverSandboxes rebuilds the CRI cache and reserves sandbox names.
 // It returns all stored IDs so orphan cleanup preserves even skipped sandboxes.
 func (c *criService) recoverSandboxes(ctx context.Context, records []sandbox.Sandbox) map[string]struct{} {
 	live := make(map[string]struct{}, len(records))
+	// Each query may take the whole recovery timeout. Run them in parallel,
+	// sandboxRecoveryConcurrency at a time.
+	var g errgroup.Group
+	g.SetLimit(sandboxRecoveryConcurrency)
 	for _, record := range records {
 		live[record.ID] = struct{}{}
 		var metadata sandboxstore.Metadata
@@ -180,18 +188,22 @@ func (c *criService) recoverSandboxes(ctx context.Context, records []sandbox.San
 			continue
 		}
 
-		sb := c.loadSandbox(ctx, record, metadata)
-		log.G(ctx).Debugf("Loaded sandbox %+v", sb)
-		if err := c.sandboxStore.Add(sb); err != nil {
-			log.G(ctx).WithError(err).WithField("sandbox", record.ID).Error("Failed to cache the stored sandbox, skipping it")
-			continue
-		}
-		if err := c.sandboxNameIndex.Reserve(sb.Name, sb.ID); err != nil {
-			// Another stored sandbox has the same name. Both are served and
-			// kubelet removes the one it does not want.
-			log.G(ctx).WithError(err).WithField("sandbox", record.ID).Error("Failed to reserve the name of the stored sandbox")
-		}
+		g.Go(func() error {
+			sb := c.loadSandbox(ctx, record, metadata)
+			log.G(ctx).Debugf("Loaded sandbox %+v", sb)
+			if err := c.sandboxStore.Add(sb); err != nil {
+				log.G(ctx).WithError(err).WithField("sandbox", record.ID).Error("Failed to cache the stored sandbox, skipping it")
+				return nil
+			}
+			if err := c.sandboxNameIndex.Reserve(sb.Name, sb.ID); err != nil {
+				// Another stored sandbox has the same name. Both are served and
+				// kubelet removes the one it does not want.
+				log.G(ctx).WithError(err).WithField("sandbox", record.ID).Error("Failed to reserve the name of the stored sandbox")
+			}
+			return nil
+		})
 	}
+	g.Wait()
 	return live
 }
 
