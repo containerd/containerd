@@ -24,13 +24,16 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/containerd/containerd/v2/core/diff"
 	"github.com/containerd/containerd/v2/core/images"
@@ -477,6 +480,153 @@ func TestUnpackDispatchReferenceLimit(t *testing.T) {
 
 	_, err = u.Wait()
 	require.NoError(t, err)
+}
+
+// TestUnpackFetchConcurrencyLimit verifies that the unpacker's concurrent
+// layer fetches stay within its limiter's capacity however many manifests
+// share the config.
+func TestUnpackFetchConcurrencyLimit(t *testing.T) {
+	ctx := context.Background()
+	cs := imagetest.NewContentStore(ctx, t)
+
+	// Together the manifests carry more layers than the default capacity.
+	const manifests, layersPerManifest = 4, 20
+
+	config := configDesc(cs, generateRandomDiffIDs(t, layersPerManifest)...)
+	children, order := sharedConfigImage(config, manifests, layersPerManifest)
+
+	for _, tc := range []struct {
+		name string
+		opts []UnpackerOpt
+		want int64
+	}{
+		{
+			name: "default",
+			want: traversal.DefaultMaxConcurrency,
+		},
+		{
+			name: "nil limiter keeps the default",
+			opts: []UnpackerOpt{WithLimiter(nil)},
+			want: traversal.DefaultMaxConcurrency,
+		},
+		{
+			name: "limiter",
+			opts: []UnpackerOpt{WithLimiter(semaphore.NewWeighted(4))},
+			want: 4,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				inFlight atomic.Int64
+				exceeded atomic.Bool
+				fetched  atomic.Int64
+				release  = make(chan struct{})
+			)
+			// Every layer fetch blocks until released. The fetches in flight
+			// then reach the capacity.
+			h := images.HandlerFunc(func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+				if images.IsLayerType(desc.MediaType) {
+					fetched.Add(1)
+					if inFlight.Add(1) > tc.want {
+						exceeded.Store(true)
+					}
+					defer inFlight.Add(-1)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				return children[desc.Digest], nil
+			})
+
+			u := newSkippingUnpacker(ctx, t, cs, tc.opts...)
+			wrapped := u.Unpack(h)
+			for _, desc := range append(order, config) {
+				_, err := wrapped.Handle(ctx, desc)
+				require.NoError(t, err)
+			}
+
+			require.Eventually(t, func() bool { return inFlight.Load() >= tc.want }, 5*time.Second, time.Millisecond)
+
+			close(release)
+			_, err := u.Wait()
+			require.NoError(t, err)
+			assert.False(t, exceeded.Load(), "fetches in flight exceeded the capacity")
+			assert.Equal(t, int64(manifests*layersPerManifest), fetched.Load())
+		})
+	}
+}
+
+// acquireOverlapLimiter records whether two callers were ever in Acquire at
+// once.
+type acquireOverlapLimiter struct {
+	*semaphore.Weighted
+	acquiring  atomic.Int64
+	overlapped atomic.Bool
+}
+
+func (l *acquireOverlapLimiter) Acquire(ctx context.Context, n int64) error {
+	if l.acquiring.Add(1) > 1 {
+		l.overlapped.Store(true)
+	}
+	defer l.acquiring.Add(-1)
+	return l.Weighted.Acquire(ctx, n)
+}
+
+// TestUnpackFetchesConfigSharingLayersTogether verifies that the layers of
+// every manifest sharing a config are fetched from one call, the unpacked
+// manifest's layers first.
+func TestUnpackFetchesConfigSharingLayersTogether(t *testing.T) {
+	ctx := context.Background()
+	cs := imagetest.NewContentStore(ctx, t)
+
+	const manifests = 100
+
+	config := configDesc(cs, digest.FromString("diff"))
+	children, order := sharedConfigImage(config, manifests, 1)
+
+	var (
+		release = make(chan struct{})
+		mu      sync.Mutex
+		fetched []digest.Digest
+	)
+	// The limiter has capacity 1. The first layer fetch holds it until
+	// released. Every later fetch waits in Acquire.
+	h := images.HandlerFunc(func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+		if images.IsLayerType(desc.MediaType) {
+			mu.Lock()
+			fetched = append(fetched, desc.Digest)
+			mu.Unlock()
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return children[desc.Digest], nil
+	})
+
+	limiter := &acquireOverlapLimiter{Weighted: semaphore.NewWeighted(1)}
+	u := newSkippingUnpacker(ctx, t, cs, WithLimiter(limiter))
+	wrapped := u.Unpack(h)
+	for _, desc := range append(order, config) {
+		_, err := wrapped.Handle(ctx, desc)
+		require.NoError(t, err)
+	}
+
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(fetched) == 1
+	}, 5*time.Second, time.Millisecond)
+
+	close(release)
+	_, err := u.Wait()
+	require.NoError(t, err)
+	assert.False(t, limiter.overlapped.Load(), "two callers waited on the limiter at once")
+	require.Len(t, fetched, manifests)
+	assert.Equal(t, layerDesc("layer-0-0").Digest, fetched[0], "unpacked manifest's layer fetched first")
 }
 
 // TestPullFetchesLayersOfEveryConfigSharingManifest verifies that a pull
