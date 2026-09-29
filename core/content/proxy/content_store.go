@@ -345,6 +345,10 @@ func (c convertClient) Abort(ctx context.Context, req *contentapi.AbortRequest) 
 	return c.ContentClient.Abort(ctx, req)
 }
 
+func (c convertClient) Cleanup(ctx context.Context, req *contentapi.CleanupRequest) (*emptypb.Empty, error) {
+	return c.ContentClient.Cleanup(ctx, req)
+}
+
 func infoToGRPC(info *content.Info) *contentapi.Info {
 	return &contentapi.Info{
 		Digest:    info.Digest.String(),

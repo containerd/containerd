@@ -18,6 +18,7 @@ type TTRPCContentService interface {
 	ListStatuses(context.Context, *ListStatusesRequest) (*ListStatusesResponse, error)
 	Write(context.Context, TTRPCContent_WriteServer) error
 	Abort(context.Context, *AbortRequest) (*emptypb.Empty, error)
+	Cleanup(context.Context, *CleanupRequest) (*emptypb.Empty, error)
 }
 
 type TTRPCContent_ListServer interface {
@@ -113,6 +114,13 @@ func RegisterTTRPCContentService(srv *ttrpc.Server, svc TTRPCContentService) {
 				}
 				return svc.Abort(ctx, &req)
 			},
+			"Cleanup": func(ctx context.Context, unmarshal func(interface{}) error) (interface{}, error) {
+				var req CleanupRequest
+				if err := unmarshal(&req); err != nil {
+					return nil, err
+				}
+				return svc.Cleanup(ctx, &req)
+			},
 		},
 		Streams: map[string]ttrpc.Stream{
 			"List": {
@@ -158,6 +166,7 @@ type TTRPCContentClient interface {
 	ListStatuses(context.Context, *ListStatusesRequest) (*ListStatusesResponse, error)
 	Write(context.Context) (TTRPCContent_WriteClient, error)
 	Abort(context.Context, *AbortRequest) (*emptypb.Empty, error)
+	Cleanup(context.Context, *CleanupRequest) (*emptypb.Empty, error)
 }
 
 type ttrpccontentClient struct {
@@ -305,6 +314,14 @@ func (x *ttrpccontentWriteClient) Recv() (*WriteContentResponse, error) {
 func (c *ttrpccontentClient) Abort(ctx context.Context, req *AbortRequest) (*emptypb.Empty, error) {
 	var resp emptypb.Empty
 	if err := c.client.Call(ctx, "containerd.services.content.v1.Content", "Abort", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *ttrpccontentClient) Cleanup(ctx context.Context, req *CleanupRequest) (*emptypb.Empty, error) {
+	var resp emptypb.Empty
+	if err := c.client.Call(ctx, "containerd.services.content.v1.Content", "Cleanup", req, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
