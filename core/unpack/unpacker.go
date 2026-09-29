@@ -31,6 +31,7 @@ import (
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/diff"
 	"github.com/containerd/containerd/v2/core/images"
+	"github.com/containerd/containerd/v2/core/internal/traversal"
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/internal/cleanup"
@@ -172,7 +173,18 @@ func (u *Unpacker) Unpack(h images.Handler) images.Handler {
 		// Once these layers are queued for fetch, the value is set to nil. The key
 		// remains to prevent scheduling another unpack.
 		unpackedLayers = map[digest.Digest][]ocispec.Descriptor{}
+		// Counts every reference the handler sees, queued layers included,
+		// against the reference cap. Dispatch does not see the queued layers.
+		referenceCount atomic.Int64
 	)
+
+	admit := func(n int) error {
+		if referenceCount.Add(int64(n)) > traversal.MaxReferences {
+			return fmt.Errorf("too many descriptors (limit %d): %w", traversal.MaxReferences, errdefs.ErrResourceExhausted)
+		}
+		return nil
+	}
+
 	return images.HandlerFunc(func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
 		ctx, span := tracing.StartSpan(ctx, tracing.Name(unpackSpanPrefix, "UnpackHandler"))
 		defer span.End()
@@ -189,9 +201,14 @@ func (u *Unpacker) Unpack(h images.Handler) images.Handler {
 			return children, err
 		}
 
+		if err := admit(len(children)); err != nil {
+			return nil, err
+		}
+
 		if images.IsManifestType(desc.MediaType) {
 			var nonLayers []ocispec.Descriptor
 			var manifestLayers []ocispec.Descriptor
+			var configs []digest.Digest
 			// Split layers from non-layers, layers will be handled after
 			// the config
 			for i, child := range children {
@@ -200,8 +217,11 @@ func (u *Unpacker) Unpack(h images.Handler) images.Handler {
 				)
 				if images.IsLayerType(child.MediaType) {
 					manifestLayers = append(manifestLayers, child)
-				} else {
-					nonLayers = append(nonLayers, child)
+					continue
+				}
+				nonLayers = append(nonLayers, child)
+				if images.IsConfigType(child.MediaType) {
+					configs = append(configs, child.Digest)
 				}
 			}
 
@@ -209,11 +229,15 @@ func (u *Unpacker) Unpack(h images.Handler) images.Handler {
 				return nonLayers, nil
 			}
 
+			// admit(len(children)) counted one copy of the layers. Every
+			// further config queues another copy.
+			if err := admit(max(len(configs)-1, 0) * len(manifestLayers)); err != nil {
+				return nil, err
+			}
+
 			lock.Lock()
-			for _, nl := range nonLayers {
-				if images.IsConfigType(nl.MediaType) {
-					queuedLayers[nl.Digest] = append(queuedLayers[nl.Digest], manifestLayers)
-				}
+			for _, config := range configs {
+				queuedLayers[config] = append(queuedLayers[config], manifestLayers)
 			}
 			lock.Unlock()
 
