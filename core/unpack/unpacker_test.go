@@ -37,6 +37,7 @@ import (
 	"github.com/containerd/containerd/v2/core/diff"
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/images/imagetest"
+	"github.com/containerd/containerd/v2/core/internal/traversal"
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/remotes"
 	"github.com/containerd/containerd/v2/core/remotes/docker"
@@ -449,6 +450,39 @@ func manifestDesc(id string) ocispec.Descriptor {
 	return ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest.FromString(id), Size: 1}
 }
 
+func configDesc(cs imagetest.ContentStore, diffIDs ...digest.Digest) ocispec.Descriptor {
+	return cs.JSONObject(ocispec.MediaTypeImageConfig, ocispec.Image{
+		Platform: ocispec.Platform{OS: "linux", Architecture: "amd64"},
+		RootFS:   ocispec.RootFS{Type: "layers", DiffIDs: diffIDs},
+	}).Descriptor
+}
+
+// sharedConfigImage returns the children of manifests that all name config,
+// each with layersPerManifest distinct layers, and the manifests in order.
+func sharedConfigImage(config ocispec.Descriptor, manifests, layersPerManifest int) (children map[digest.Digest][]ocispec.Descriptor, order []ocispec.Descriptor) {
+	children = map[digest.Digest][]ocispec.Descriptor{}
+	for m := range manifests {
+		manifest := manifestDesc(fmt.Sprintf("manifest-%d", m))
+		layers := []ocispec.Descriptor{config}
+		for i := range layersPerManifest {
+			layers = append(layers, layerDesc(fmt.Sprintf("layer-%d-%d", m, i)))
+		}
+		children[manifest.Digest] = layers
+		order = append(order, manifest)
+	}
+	return children, order
+}
+
+func newSkippingUnpacker(ctx context.Context, t *testing.T, cs imagetest.ContentStore, opts ...UnpackerOpt) *Unpacker {
+	t.Helper()
+	u, err := NewUnpacker(ctx, cs.Store, append(opts, WithUnpackPlatform(Platform{
+		Snapshotter: alreadyExistsSnapshotter{},
+		Applier:     failApplier{t},
+	}))...)
+	require.NoError(t, err)
+	return u
+}
+
 // alreadyExistsSnapshotter answers every Prepare with AlreadyExists and finds
 // the chain in Stat, so unpack skips each layer without fetching it.
 type alreadyExistsSnapshotter struct{ snapshots.Snapshotter }
@@ -549,6 +583,113 @@ func TestUnpackConfigSharingManifests(t *testing.T) {
 			assert.Equal(t, tc.wantUnpacks, res.Unpacks)
 		})
 	}
+}
+
+// TestUnpackReferenceLimit verifies that the unpack handler counts every
+// child the wrapped handler returns, queued layers included, and every
+// extra copy of the layers queued under a second config.
+func TestUnpackReferenceLimit(t *testing.T) {
+	ctx := context.Background()
+	cs := imagetest.NewContentStore(ctx, t)
+
+	manifest := manifestDesc("manifest")
+
+	for _, tc := range []struct {
+		name            string
+		configs, layers int
+		visits          int
+		wantErr         error
+	}{
+		{
+			name:    "one manifest at the limit",
+			configs: 1,
+			layers:  traversal.MaxReferences - 1,
+			visits:  1,
+		},
+		{
+			name:    "one manifest over the limit",
+			configs: 1,
+			layers:  traversal.MaxReferences,
+			visits:  1,
+			wantErr: errdefs.ErrResourceExhausted,
+		},
+		{
+			name:    "visits accumulate",
+			configs: 1,
+			layers:  traversal.MaxReferences/2 - 1,
+			visits:  3,
+			wantErr: errdefs.ErrResourceExhausted,
+		},
+		{
+			// The children are within the cap. The layers queued a second
+			// time exceed it.
+			name:    "layers queued under each config",
+			configs: 2,
+			layers:  traversal.MaxReferences / 2,
+			visits:  1,
+			wantErr: errdefs.ErrResourceExhausted,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var children []ocispec.Descriptor
+			for i := range tc.configs {
+				children = append(children, ocispec.Descriptor{MediaType: ocispec.MediaTypeImageConfig, Digest: digest.FromString(fmt.Sprintf("config-%d", i)), Size: 1})
+			}
+			for i := range tc.layers {
+				children = append(children, layerDesc(fmt.Sprintf("layer-%d", i)))
+			}
+			h := images.HandlerFunc(func(context.Context, ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+				return children, nil
+			})
+
+			u := newSkippingUnpacker(ctx, t, cs)
+			wrapped := u.Unpack(h)
+			for range tc.visits - 1 {
+				_, err := wrapped.Handle(ctx, manifest)
+				require.NoError(t, err)
+			}
+			_, err := wrapped.Handle(ctx, manifest)
+			if tc.wantErr == nil {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, tc.wantErr)
+			}
+
+			_, err = u.Wait()
+			require.NoError(t, err)
+		})
+	}
+}
+
+// TestUnpackDispatchReferenceLimit verifies that Dispatch with the unpack
+// handler reaches the reference cap on the same image as Dispatch without
+// it, although the unpack handler queues the layers instead of returning
+// them.
+func TestUnpackDispatchReferenceLimit(t *testing.T) {
+	ctx := context.Background()
+	cs := imagetest.NewContentStore(ctx, t)
+
+	// Without unpack, Dispatch admits 1 index, 4,000 manifests, and 8,000
+	// configs and layers: 12,001 references. With the layers queued, it
+	// admits only 8,001.
+	const manifests = 4_000
+
+	config := configDesc(cs, digest.FromString("diff"))
+	index := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageIndex, Digest: digest.FromString("index"), Size: 1}
+	children, order := sharedConfigImage(config, manifests, 1)
+	children[index.Digest] = order
+	h := images.HandlerFunc(func(_ context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+		return children[desc.Digest], nil
+	})
+
+	require.ErrorIs(t, images.Dispatch(ctx, h, nil, index), errdefs.ErrResourceExhausted)
+
+	u := newSkippingUnpacker(ctx, t, cs)
+	err := images.Dispatch(ctx, u.Unpack(h), nil, index)
+	require.ErrorIs(t, err, errdefs.ErrResourceExhausted)
+
+	_, err = u.Wait()
+	require.NoError(t, err)
 }
 
 // TestPullFetchesLayersOfEveryConfigSharingManifest verifies that a pull
