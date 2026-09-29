@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -150,6 +151,9 @@ func NewUnpacker(ctx context.Context, cs content.Store, opts ...UnpackerOpt) (*U
 			return nil, err
 		}
 	}
+	if u.limiter == nil {
+		u.limiter = semaphore.NewWeighted(traversal.DefaultMaxConcurrency)
+	}
 	if len(u.platforms) == 0 {
 		return nil, fmt.Errorf("no unpack platforms defined: %w", errdefs.ErrInvalidArgument)
 	}
@@ -262,9 +266,10 @@ func (u *Unpacker) Unpack(h images.Handler) images.Handler {
 			// If another manifest shares this config, explicitly fetch the first
 			// manifest's layers too so every manifest's blobs reach the content
 			// store. For a config used by only one manifest, leave fetching to
-			// unpack.
+			// unpack. The unpacked manifest's layers go first. When unpack
+			// fetches them itself, it shares this limiter and waits for each.
 			if len(queued) > 0 && len(unpacked) > 0 {
-				queued = append(queued, unpacked)
+				queued = slices.Insert(queued, 0, unpacked)
 				unpackedLayers[desc.Digest] = nil
 			}
 			lock.Unlock()
@@ -273,7 +278,8 @@ func (u *Unpacker) Unpack(h images.Handler) images.Handler {
 					return u.unpack(h, desc, first)
 				})
 			}
-			for _, layers := range queued {
+			if len(queued) > 0 {
+				layers := slices.Concat(queued...)
 				u.eg.Go(func() error {
 					return u.fetch(u.ctx, h, layers, nil)
 				})
@@ -523,8 +529,13 @@ func (u *Unpacker) unpack(
 
 func (u *Unpacker) fetch(ctx context.Context, h images.Handler, layers []ocispec.Descriptor, done []chan struct{}) error {
 	eg, ctx2 := errgroup.WithContext(ctx)
+	var acquireErr error
 	for i, desc := range layers {
-		ctx2, layerSpan := tracing.StartSpan(ctx2, tracing.Name(unpackSpanPrefix, "fetchLayer"))
+		if acquireErr = u.acquire(ctx2); acquireErr != nil {
+			break
+		}
+
+		layerCtx, layerSpan := tracing.StartSpan(ctx2, tracing.Name(unpackSpanPrefix, "fetchLayer"))
 		layerSpan.SetAttributes(
 			tracing.Attribute("layer.media.type", desc.MediaType),
 			tracing.Attribute("layer.media.size", desc.Size),
@@ -536,20 +547,16 @@ func (u *Unpacker) fetch(ctx context.Context, h images.Handler, layers []ocispec
 			ch = done[i]
 		}
 
-		if err := u.acquire(ctx); err != nil {
-			return err
-		}
-
 		eg.Go(func() error {
 			defer layerSpan.End()
 
-			unlock, err := u.lockBlobDescriptor(ctx2, desc)
+			unlock, err := u.lockBlobDescriptor(layerCtx, desc)
 			if err != nil {
 				u.release()
 				return err
 			}
 
-			_, err = h.Handle(ctx2, desc)
+			_, err = h.Handle(layerCtx, desc)
 
 			unlock()
 			u.release()
@@ -565,7 +572,11 @@ func (u *Unpacker) fetch(ctx context.Context, h images.Handler, layers []ocispec
 		})
 	}
 
-	return eg.Wait()
+	if err := eg.Wait(); err != nil {
+		return err
+	}
+	// eg.Wait covers only the fetches that started.
+	return acquireErr
 }
 
 func (u *Unpacker) acquire(ctx context.Context) error {
