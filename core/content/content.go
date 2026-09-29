@@ -142,6 +142,36 @@ type Manager interface {
 	Delete(ctx context.Context, dgst digest.Digest) error
 }
 
+// Cleaner defines a type capable of releasing resources held by content
+// which has been deleted.
+//
+// A store implementing Cleaner may return from Delete before the resources
+// are released, keeping the call fast while callers hold locks, such as
+// during garbage collection. Cleanup releases the resources of all content
+// deleted before the call, and returns once they have been released.
+// Resources of content deleted during the call may be left for a later call.
+//
+// Delete still removes the content: a store may, for example, rename the
+// blob to a path which only Cleanup uses and remove the renamed file there.
+// Deleted content is never restored, and resources a failed Cleanup did not
+// release are left for a later call.
+//
+// Garbage collection calls Cleanup only when it has removed unreferenced
+// content. A store should itself release resources left from before it
+// restarted, for example when it starts.
+//
+// Until the resources are released, the store must behave as though they
+// were:
+//   - Deleted content is not returned by Info, ReaderAt or Walk.
+//   - Content with a deleted digest may be written and committed again, as
+//     new content. Writer and Commit must not report it as already existing,
+//     and Cleanup must not release the new content.
+//   - Deleted content does not become available again, including after the
+//     store restarts or Cleanup fails.
+type Cleaner interface {
+	Cleanup(ctx context.Context) error
+}
+
 // Writer handles writing of content into a content store
 type Writer interface {
 	// Close closes the writer, if the writer has not been

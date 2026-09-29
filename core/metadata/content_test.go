@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -467,4 +468,162 @@ func checkIngestLeased(ctx context.Context, db *DB, ref string) error {
 
 		return nil
 	})
+}
+
+// cleanerStore records calls to Delete and Cleanup on a backend store.
+type cleanerStore struct {
+	content.Store
+	mu      sync.Mutex
+	calls   []string
+	cleanup func() error
+	// deleteErr, when set, is returned by the second call to Delete.
+	deleteErr error
+	deletes   int
+}
+
+func (s *cleanerStore) Delete(ctx context.Context, dgst digest.Digest) error {
+	s.mu.Lock()
+	s.calls = append(s.calls, "delete")
+	s.deletes++
+	fail := s.deleteErr != nil && s.deletes == 2
+	s.mu.Unlock()
+	if fail {
+		return s.deleteErr
+	}
+	return s.Store.Delete(ctx, dgst)
+}
+
+func (s *cleanerStore) Cleanup(ctx context.Context) error {
+	s.mu.Lock()
+	s.calls = append(s.calls, "cleanup")
+	s.mu.Unlock()
+	return s.cleanup()
+}
+
+func (s *cleanerStore) record() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.calls...)
+}
+
+func TestContentCleanup(t *testing.T) {
+	cleanupErr := errors.New("cleanup failed")
+	deleteErr := errors.New("delete failed")
+	for _, tc := range []struct {
+		name      string
+		deleteErr error
+		cleanup   error
+		expected  []error
+	}{
+		{name: "Success"},
+		{name: "NotImplemented", cleanup: errdefs.ErrNotImplemented},
+		{name: "Error", cleanup: cleanupErr, expected: []error{cleanupErr}},
+		// Cleanup releases the content deleted before the sweep failed.
+		{name: "PartialSweep", deleteErr: deleteErr, expected: []error{deleteErr}},
+		{name: "PartialSweepError", deleteErr: deleteErr, cleanup: cleanupErr, expected: []error{deleteErr, cleanupErr}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := namespaces.WithNamespace(context.Background(), "testing")
+			td := t.TempDir()
+
+			lcs, err := local.NewStore(filepath.Join(td, "content"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			bdb, err := bolt.Open(filepath.Join(td, "metadata.db"), 0660, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer bdb.Close()
+
+			backend := &cleanerStore{Store: lcs, deleteErr: tc.deleteErr}
+			db := NewDB(bdb, backend, nil)
+			if err := db.Init(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			var locked bool
+			backend.cleanup = func() error {
+				// Cleanup must run after the content lock is released.
+				if db.cs.l.TryLock() {
+					db.cs.l.Unlock()
+				} else {
+					locked = true
+				}
+				return tc.cleanup
+			}
+
+			for _, blob := range [][]byte{[]byte("unreferenced 1"), []byte("unreferenced 2")} {
+				desc := ocispec.Descriptor{Digest: digest.FromBytes(blob), Size: int64(len(blob))}
+				if err := content.WriteBlob(ctx, db.ContentStore(), desc.Digest.String(), bytes.NewReader(blob), desc); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.ContentStore().Delete(ctx, desc.Digest); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			_, err = db.cs.garbageCollect(ctx)
+			if tc.expected == nil && err != nil {
+				t.Fatalf("garbageCollect() = %v, want nil", err)
+			}
+			for _, expected := range tc.expected {
+				if !errors.Is(err, expected) {
+					t.Errorf("garbageCollect() = %v, want error matching %v", err, expected)
+				}
+			}
+			if locked {
+				t.Fatal("cleanup called while holding the content lock")
+			}
+			if calls := backend.record(); !slices.Equal(calls, []string{"delete", "delete", "cleanup"}) {
+				t.Fatalf("backend calls = %v, want [delete delete cleanup]", calls)
+			}
+		})
+	}
+}
+
+// TestContentCleanupGarbageCollect checks that a synchronous garbage
+// collection waits for the backend to clean up deleted content.
+func TestContentCleanupGarbageCollect(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "testing")
+	td := t.TempDir()
+
+	lcs, err := local.NewStore(filepath.Join(td, "content"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bdb, err := bolt.Open(filepath.Join(td, "metadata.db"), 0660, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bdb.Close()
+
+	var cleaned atomic.Bool
+	backend := &cleanerStore{Store: lcs, cleanup: func() error {
+		cleaned.Store(true)
+		return nil
+	}}
+	db := NewDB(bdb, backend, nil)
+	if err := db.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	blob := []byte("unreferenced")
+	desc := ocispec.Descriptor{Digest: digest.FromBytes(blob), Size: int64(len(blob))}
+	if err := content.WriteBlob(ctx, db.ContentStore(), "blob", bytes.NewReader(blob), desc); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ContentStore().Delete(ctx, desc.Digest); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := db.GarbageCollect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !cleaned.Load() {
+		t.Fatal("garbage collection returned before cleanup")
+	}
+	if _, err := lcs.Info(ctx, desc.Digest); !errdefs.IsNotFound(err) {
+		t.Fatalf("expected deleted content in backend, got %v", err)
+	}
 }
