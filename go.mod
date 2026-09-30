@@ -86,7 +86,7 @@ require (
 	google.golang.org/protobuf v1.36.12
 	k8s.io/apimachinery v0.38.0-beta.0
 	k8s.io/client-go v0.38.0-beta.0
-	k8s.io/cri-api v0.38.0-beta.0
+	k8s.io/cri-api v0.38.0-rc.0
 	k8s.io/cri-client v0.38.0-beta.0
 	k8s.io/cri-streaming v0.38.0-beta.0
 	k8s.io/klog/v2 v2.140.0
