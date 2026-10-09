@@ -15,7 +15,7 @@
 
 # Go command to use for build
 GO ?= go
-INSTALL ?= install
+INSTALL ?= install -C
 
 # Root directory of the project (absolute path).
 ROOTDIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
@@ -84,7 +84,7 @@ CRICNIRELEASE=cri-containerd-cni-$(VERSION:v%=%)-${GOOS}-${GOARCH}
 PKG=github.com/containerd/containerd/v2
 
 # Project binaries.
-COMMANDS=ctr containerd containerd-stress
+COMMANDS=ctr containerd containerd-stress containerd-shim-runc-v2
 MANPAGES=ctr.8 containerd.8 containerd-config.8 containerd-config.toml.5
 
 ifdef BUILDTAGS
@@ -374,7 +374,6 @@ define pack_release
 	@$(INSTALL) -d releases/$(1)/bin
 	@$(INSTALL) $(BINARIES) releases/$(1)/bin
 	@tar -czf releases/$(1).tar.gz -C releases/$(1) bin
-	@rm -rf releases/$(1)
 endef
 
 
