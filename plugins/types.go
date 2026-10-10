@@ -35,6 +35,8 @@ const (
 	GRPCPlugin plugin.Type = "io.containerd.grpc.v1"
 	// TTRPCPlugin implements a ttrpc shim service
 	TTRPCPlugin plugin.Type = "io.containerd.ttrpc.v1"
+	// ShimLessPlugin implements an in-process shimless task service
+	ShimLessPlugin plugin.Type = "io.containerd.shimless.v2"
 	// SnapshotPlugin implements a snapshotter
 	SnapshotPlugin plugin.Type = "io.containerd.snapshotter.v1"
 	// TaskMonitorPlugin implements a task monitor

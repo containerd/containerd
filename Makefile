@@ -16,6 +16,9 @@
 # Go command to use for build
 GO ?= go
 INSTALL ?= install -C
+CLANG ?= clang
+LLVM_STRIP ?= llvm-strip
+ARCH := $(shell uname -m | sed 's/x86_64/x86/' | sed 's/aarch64/arm64/')
 
 # Root directory of the project (absolute path).
 ROOTDIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
@@ -84,7 +87,7 @@ CRICNIRELEASE=cri-containerd-cni-$(VERSION:v%=%)-${GOOS}-${GOARCH}
 PKG=github.com/containerd/containerd/v2
 
 # Project binaries.
-COMMANDS=ctr containerd containerd-stress containerd-shim-runc-v2
+COMMANDS=ctr containerd containerd-stress containerd-shim-runc-v2 containerd-shim-shimless-v2
 MANPAGES=ctr.8 containerd.8 containerd-config.8 containerd-config.toml.5
 
 ifdef BUILDTAGS
@@ -97,7 +100,7 @@ ifneq ($(STATIC),)
 	GO_BUILDTAGS += osusergo netgo static_build
 endif
 
-SHIM_GO_BUILDTAGS := $(GO_BUILDTAGS) no_grpc
+SHIM_GO_BUILDTAGS := $(GO_BUILDTAGS)
 
 GO_TAGS=$(if $(GO_BUILDTAGS),-tags "$(strip $(GO_BUILDTAGS))",)
 SHIM_GO_TAGS=$(if $(SHIM_GO_BUILDTAGS),-tags "$(strip $(SHIM_GO_BUILDTAGS))",)
@@ -273,6 +276,12 @@ bin/gen-manpages: cmd/gen-manpages FORCE
 bin/containerd-shim-runc-v2: cmd/containerd-shim-runc-v2 FORCE # set !cgo and omit pie for a static shim build: https://github.com/golang/go/issues/17789#issuecomment-258542220
 	@echo "$(WHALE) $@"
 	CGO_ENABLED=${SHIM_CGO_ENABLED} $(GO) build ${GO_BUILD_FLAGS} -o $@ ${SHIM_GO_LDFLAGS} ${SHIM_GO_TAGS} ./cmd/containerd-shim-runc-v2
+
+bin/containerd-shim-shimless-v2: cmd/containerd-shimless-runc-v2 FORCE
+	@echo "$(WHALE) $@"
+	$(CLANG) -g -O2 -target bpf -D__TARGET_ARCH_$(ARCH) "-Icmd/containerd-shimless-runc-v2/bpf/vmlinux" -c "cmd/containerd-shimless-runc-v2/bpf/exitsnoop.bpf.c" -o "bin/exitsnoop.bpf.o"
+	$(LLVM_STRIP) -g "bin/exitsnoop.bpf.o"
+	CGO_ENABLED=${SHIM_CGO_ENABLED} $(GO) build ${GO_BUILD_FLAGS} -o $@ ${SHIM_GO_LDFLAGS} ${SHIM_GO_TAGS} ./cmd/containerd-shimless-runc-v2
 
 binaries: $(BINARIES) ## build binaries
 	@echo "$(WHALE) $@"
