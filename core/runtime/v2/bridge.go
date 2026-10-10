@@ -80,6 +80,8 @@ func NewTaskClient(client any, version int) (TaskServiceClient, error) {
 		}
 
 		return &grpcV3Bridge{api.NewTaskClient(c)}, nil
+	case TaskServiceClient:
+		return c, nil
 	default:
 		return nil, fmt.Errorf("unsupported shim client type %T", c)
 	}
