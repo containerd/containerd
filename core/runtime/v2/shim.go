@@ -367,6 +367,10 @@ func makeConnection(ctx context.Context, id string, params *bootapi.BootstrapRes
 		}
 		return grpcDialContext(params.Address, onClose, gopts...)
 	default:
+		shimPlugin, exist := GetShimPlugin(params.Protocol)
+		if exist {
+			return shimPlugin, nil
+		}
 		return nil, fmt.Errorf("unexpected protocol: %q", params.Protocol)
 	}
 }

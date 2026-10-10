@@ -65,6 +65,7 @@ func init() {
 		ID:   "task",
 		Requires: []plugin.Type{
 			plugins.ShimPlugin,
+			plugins.ShimLessPlugin,
 			plugins.MountManagerPlugin,
 			plugins.WarningPlugin,
 		},
