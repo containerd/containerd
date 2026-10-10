@@ -61,7 +61,8 @@ var (
 )
 
 // NewTaskService creates a new instance of a task service
-func NewTaskService(ctx context.Context, publisher shim.Publisher, sd shutdown.Service) (taskAPI.TTRPCTaskService, error) {
+func NewTaskService(ctx context.Context, publisher shim.Publisher,
+	sd shutdown.Service) (taskAPI.TTRPCTaskService, error) {
 	var (
 		ep  oom.Watcher
 		err error
@@ -226,6 +227,7 @@ func (s *service) Create(ctx context.Context, r *taskAPI.CreateTaskRequest) (_ *
 	s.lifecycleMu.Unlock()
 	defer cleanup()
 
+	log.G(ctx).Debugf("service Create, id: %s, r.Checkpoint:%s", r.ID, r.Checkpoint)
 	container, err := runc.NewContainer(ctx, s.platform, r)
 	if err != nil {
 		return nil, err
@@ -276,6 +278,7 @@ func (s *service) Create(ctx context.Context, r *taskAPI.CreateTaskRequest) (_ *
 		}
 	}
 
+	log.G(ctx).Debugf("service Create, id: %s, r.Checkpoint:%s", r.ID, r.Checkpoint)
 	// The following line cannot return an error as the only state in which that
 	// could happen would also cause the container.Pid() call above to
 	// nil-deference panic.
@@ -550,6 +553,7 @@ func (s *service) CloseIO(ctx context.Context, r *taskAPI.CloseIORequest) (*ptyp
 
 // Checkpoint the container
 func (s *service) Checkpoint(ctx context.Context, r *taskAPI.CheckpointTaskRequest) (*ptypes.Empty, error) {
+	log.G(ctx).Debugf("service checkpoint, id: %s", r.ID)
 	container, err := s.getContainer(r.ID)
 	if err != nil {
 		return nil, err
@@ -574,6 +578,7 @@ func (s *service) Update(ctx context.Context, r *taskAPI.UpdateTaskRequest) (*pt
 
 // Wait for a process to exit
 func (s *service) Wait(ctx context.Context, r *taskAPI.WaitRequest) (*taskAPI.WaitResponse, error) {
+	log.G(ctx).Debugf("service checkpoint, id: %s", r.ID)
 	container, err := s.getContainer(r.ID)
 	if err != nil {
 		return nil, err

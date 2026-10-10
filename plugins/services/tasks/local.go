@@ -180,6 +180,8 @@ func (l *local) Create(ctx context.Context, r *api.CreateTaskRequest, _ ...grpc.
 		taskAPIVersion = r.TaskApiVersion
 	)
 
+	restoreFromPath := false
+
 	if r.Options != nil {
 		taskOptions, err := formatOptions(container.Runtime.Name, r.Options)
 		if err != nil {
@@ -199,13 +201,15 @@ func (l *local) Create(ctx context.Context, r *api.CreateTaskRequest, _ ...grpc.
 			l.warnings.Emit(ctx, deprecation.RuncOptionsTaskAPIVersion)
 			taskAPIVersion = deprecatedVer
 		}
+		restoreFromPath = true
+		log.G(ctx).Infof("local Create, checkpointPath: %s", checkpointPath)
 	}
 
-	restoreFromPath := false
 	// For a restore via CRI.
 	if r.Checkpoint != nil && r.Checkpoint.Annotations != nil {
 		ann, ok := r.Checkpoint.Annotations["RestoreFromPath"]
 		if ok {
+			log.G(ctx).Infof("local Create, id: %s, Annotations: %v", r.ContainerID, r.Checkpoint.Annotations)
 			checkpointPath = ann
 			restoreFromPath = true
 		}
@@ -213,6 +217,7 @@ func (l *local) Create(ctx context.Context, r *api.CreateTaskRequest, _ ...grpc.
 
 	// jump get checkpointPath from checkpoint image
 	if checkpointPath == "" && r.Checkpoint != nil {
+		log.G(ctx).Infof("local Create, r.Checkpoint: %s", r.Checkpoint)
 		checkpointPath, err = os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), "ctrd-checkpoint")
 		if err != nil {
 			return nil, err
@@ -274,6 +279,7 @@ func (l *local) Create(ctx context.Context, r *api.CreateTaskRequest, _ ...grpc.
 	if err == nil {
 		return nil, errgrpc.ToGRPC(fmt.Errorf("task %s: %w", r.ContainerID, errdefs.ErrAlreadyExists))
 	}
+	// 调用task_manager.go中的(m *TaskManager) Create
 	c, err := rtime.Create(ctx, r.ContainerID, opts)
 	if err != nil {
 		return nil, errgrpc.ToGRPC(err)
@@ -585,10 +591,15 @@ func (l *local) Checkpoint(ctx context.Context, r *api.CheckpointTaskRequest, _ 
 	if err != nil {
 		return nil, err
 	}
-	image, err := getCheckpointPath(container.Runtime.Name, r.Options)
+	image, err := getCheckpointPath(ctx, container.Runtime.Name, r.Options)
 	if err != nil {
 		return nil, err
 	}
+	err = setContainerExitValue(ctx, r.GetCriuState(), r.Options)
+	if err != nil {
+		return nil, err
+	}
+	log.G(ctx).Infof("local checkpoint, id: %s, image: %s", r.ContainerID, image)
 	checkpointImageExists := false
 	if image == "" {
 		checkpointImageExists = true
@@ -601,11 +612,12 @@ func (l *local) Checkpoint(ctx context.Context, r *api.CheckpointTaskRequest, _ 
 	if err := t.Checkpoint(ctx, image, r.Options); err != nil {
 		return nil, errgrpc.ToGRPC(err)
 	}
-	// do not commit checkpoint image if checkpoint ImagePath is passed,
-	// return if checkpointImageExists is false
-	if !checkpointImageExists {
+
+	log.G(ctx).Infof("local checkpoint image: %s, checkpointImageExists: %v, criuState: %s", image, checkpointImageExists, r.GetCriuState())
+	if r.GetCriuState() != "FIRST_CKPT" {
 		return &api.CheckpointTaskResponse{}, nil
 	}
+
 	// write checkpoint to the content store
 	tar := archive.Diff(ctx, "", image)
 	cp, err := l.writeContent(ctx, images.MediaTypeContainerd1Checkpoint, image, tar)
@@ -760,7 +772,7 @@ func (l *local) getTaskFromContainer(ctx context.Context, container *containers.
 }
 
 // getCheckpointPath only suitable for runc runtime now
-func getCheckpointPath(runtime string, option *ptypes.Any) (string, error) {
+func getCheckpointPath(ctx context.Context, runtime string, option *ptypes.Any) (string, error) {
 	if option == nil {
 		return "", nil
 	}
@@ -774,6 +786,7 @@ func getCheckpointPath(runtime string, option *ptypes.Any) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("invalid task checkpoint option for %s", runtime)
 	}
+	log.G(ctx).Infof("local getCheckpointPath , opts: %+v", opts)
 	checkpointPath = opts.ImagePath
 
 	return checkpointPath, nil
@@ -789,4 +802,24 @@ func formatOptions(runtime string, option *ptypes.Any) (*options.Options, error)
 		return nil, fmt.Errorf("invalid task create option for %s", runtime)
 	}
 	return opts, nil
+}
+
+func setContainerExitValue(ctx context.Context, criuState string, option *ptypes.Any) error {
+	if option == nil {
+		return nil
+	}
+	v, err := typeurl.UnmarshalAny(option)
+	if err != nil {
+		return err
+	}
+	opts, ok := v.(*options.CheckpointOptions)
+	if !ok {
+		return fmt.Errorf("invalid task checkpoint option")
+	}
+	opts.Exit = false
+	if criuState == "LAST_CKPT" {
+		opts.Exit = true
+	}
+	log.G(ctx).Infof("local setContainerExit, opts: %+v", opts)
+	return nil
 }

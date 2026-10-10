@@ -25,45 +25,47 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/ioutil"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	crmetadata "github.com/checkpoint-restore/checkpointctl/lib"
 	criu "github.com/checkpoint-restore/go-criu/v7"
+	_ "github.com/checkpoint-restore/go-criu/v7/stats"
 	"github.com/checkpoint-restore/go-criu/v7/utils"
-	"github.com/containerd/containerd/api/types/runc/options"
-	"github.com/containerd/containerd/v2/client"
-	"github.com/containerd/containerd/v2/core/content"
-	"github.com/containerd/containerd/v2/core/images"
-	"github.com/containerd/containerd/v2/core/mount"
-	"github.com/containerd/containerd/v2/internal/cri/annotations"
 	crilabels "github.com/containerd/containerd/v2/internal/cri/labels"
-	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
-	imagestore "github.com/containerd/containerd/v2/internal/cri/store/image"
-	"github.com/containerd/containerd/v2/internal/cri/store/sandbox"
-	"github.com/containerd/containerd/v2/pkg/archive"
-	"github.com/containerd/containerd/v2/pkg/protobuf/proto"
-	ptypes "github.com/containerd/containerd/v2/pkg/protobuf/types"
-	"github.com/containerd/containerd/v2/plugins"
 	"github.com/containerd/continuity/fs"
-	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
-	"github.com/containerd/platforms"
-
-	"github.com/distribution/reference"
-	"github.com/opencontainers/image-spec/identity"
+	"github.com/opencontainers/go-digest"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 	spec "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
+	"tags.cncf.io/container-device-interface/specs-go"
 
-	// TODO: This package import is kept to prevent merge conflicts while integrating multiple
-	// branches, specifically because this changes vendoring.
-	_ "github.com/checkpoint-restore/go-criu/v7/stats"
+	"github.com/containerd/containerd/api/types/runc/options"
+	"github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/content"
+	"github.com/containerd/containerd/v2/core/images"
+	"github.com/containerd/containerd/v2/internal/cri/annotations"
+	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
+	"github.com/containerd/containerd/v2/internal/cri/store/sandbox"
+	"github.com/containerd/containerd/v2/pkg/protobuf/proto"
+	ptypes "github.com/containerd/containerd/v2/pkg/protobuf/types"
+	"github.com/containerd/containerd/v2/plugins"
 )
+
+// containerLogFilePerm is the file permission used when restoring the
+// container log file from a checkpoint.
+const containerLogFilePerm os.FileMode = 0600
+
+// checkpointDirPerm is the directory permission for checkpoint working
+// directories created during checkpointing.
+const checkpointDirPerm os.FileMode = 0o700
 
 // copyNoFollow copies the regular file at src to dst without following a symlink
 // at the final path component of src.
@@ -192,10 +194,12 @@ func resolveCriuPath(customPath string) string {
 // checkIfCheckpointOCIImage returns checks if the input refers to a checkpoint image.
 // It returns the StorageImageID of the image the input resolves to, nil otherwise.
 func (c *criService) checkIfCheckpointOCIImage(ctx context.Context, input string) (string, error) {
+	log.G(ctx).Infof("checkIfCheckpointOCIImage input: %v", input)
 	if input == "" {
 		return "", nil
 	}
 	if _, err := os.Stat(input); err == nil {
+		log.G(ctx).Errorf("checkIfCheckpointOCIImage Stat image %q: %v", input, err)
 		return "", nil
 	}
 
@@ -224,11 +228,13 @@ func (c *criService) checkIfCheckpointOCIImage(ctx context.Context, input string
 	}
 
 	if index.Annotations == nil {
+		log.G(ctx).Infof("checkIfCheckpointOCIImage index.Annotations is nil")
 		return "", nil
 	}
 
 	ann, ok := index.Annotations[crmetadata.CheckpointAnnotationName]
 	if !ok {
+		log.G(ctx).Errorf("checkIfCheckpointOCIImage failed to get ann: %v", index.Annotations)
 		return "", nil
 	}
 
@@ -261,123 +267,27 @@ func (c *criService) CRImportCheckpoint(
 	createAnnotations := meta.Config.Annotations
 	createLabels := meta.Config.Labels
 
-	restoreStorageImageID, err := c.checkIfCheckpointOCIImage(ctx, inputImage)
-	if err != nil {
-		return "", err
-	}
+	mountPoint = inputImage
+	log.G(ctx).Infof("CRImportCheckpoint mountPoint: %v", mountPoint)
 
-	mountPoint, err = os.MkdirTemp("", "checkpoint")
-	if err != nil {
-		return "", err
-	}
-	defer func() {
-		if err := os.RemoveAll(mountPoint); err != nil {
-			log.G(ctx).Errorf("Could not recursively remove %s: %q", mountPoint, err)
-		}
-	}()
-	var archiveFile *os.File
-	if restoreStorageImageID != "" {
-		log.G(ctx).Debugf("Restoring from oci image %s", inputImage)
-		platform, err := c.sandboxService.SandboxPlatform(ctx, sandbox.Sandboxer, sandbox.ID)
-		if err != nil {
-			return "", fmt.Errorf("failed to query sandbox platform: %w", err)
-		}
-		img, err := c.client.ImageService().Get(ctx, restoreStorageImageID)
-		if err != nil {
-			return "", err
-		}
-
-		i := client.NewImageWithPlatform(c.client, img, platforms.Only(platform))
-		diffIDs, err := i.RootFS(ctx)
-		if err != nil {
-			return "", err
-		}
-		chainID := identity.ChainID(diffIDs).String()
-		ociRuntime, err := c.config.GetSandboxRuntime(sandboxConfig, sandbox.Metadata.RuntimeHandler)
-		if err != nil {
-			return "", fmt.Errorf("failed to get sandbox runtime: %w", err)
-		}
-		s := c.client.SnapshotService(c.RuntimeSnapshotter(ctx, ociRuntime))
-
-		mounts, err := s.View(ctx, mountPoint, chainID)
-		if err != nil {
-			if errdefs.IsAlreadyExists(err) {
-				mounts, err = s.Mounts(ctx, mountPoint)
-			}
-			if err != nil {
-				return "", err
-			}
-		}
-		if err := mount.All(mounts, mountPoint); err != nil {
-			return "", err
-		}
-	} else {
-
-		archiveFile, err = os.Open(inputImage)
-		if err != nil {
-			return "", fmt.Errorf("failed to open checkpoint archive %s for import: %w", inputImage, err)
-		}
-		defer func(f *os.File) {
-			if err := f.Close(); err != nil {
-				log.G(ctx).Errorf("Unable to close file %s: %q", f.Name(), err)
-			}
-		}(archiveFile)
-
-		filter := archive.WithFilter(func(hdr *tar.Header) (bool, error) {
-			// Reject entry types the checkpoint code never produces (symlinks,
-			// hardlinks, device/fifo nodes) so they are not recreated on disk.
-			if !checkpointArchiveEntryAllowed(hdr) {
-				log.G(ctx).Warnf("Skipping unexpected checkpoint archive entry %q (type %d)", hdr.Name, hdr.Typeflag)
-				return false, nil
-			}
-			// The checkpoint archive is unpacked twice if using a tar file directly.
-			// The first time only the metadata files are relevant to prepare the
-			// restore operation. This filter function ignores the large parts of
-			// the checkpoint archive. This is usually the actual checkpoint
-			// coming from CRIU as well as the rootfs diff tar file.
-			excludePatterns := []string{
-				"artifacts",
-				"ctr.log",
-				crmetadata.RootFsDiffTar,
-				crmetadata.NetworkStatusFile,
-				crmetadata.DeletedFilesFile,
-				crmetadata.CheckpointDirectory,
-			}
-			for _, pattern := range excludePatterns {
-				if strings.HasPrefix(hdr.Name, pattern) {
-					return false, nil
-				}
-			}
-			return true, nil
-		})
-
-		_, err = archive.Apply(
-			ctx,
-			mountPoint,
-			archiveFile,
-			[]archive.ApplyOpt{filter}...,
-		)
-
-		if err != nil {
-			return "", fmt.Errorf("unpacking of checkpoint archive %s failed: %w", mountPoint, err)
-		}
-		log.G(ctx).Debugf("Unpacked checkpoint in %s", mountPoint)
-	}
 	// Load spec.dump from temporary directory
 	dumpSpec := new(spec.Spec)
 	if _, err := crmetadata.ReadJSONFile(dumpSpec, mountPoint, crmetadata.SpecDumpFile); err != nil {
+		log.G(ctx).Errorf("CRImportCheckpoint failed to read %q: %v", crmetadata.SpecDumpFile, err)
 		return "", fmt.Errorf("failed to read %q: %w", crmetadata.SpecDumpFile, err)
 	}
 
 	// Load config.dump from temporary directory
 	config := new(crmetadata.ContainerConfig)
 	if _, err := crmetadata.ReadJSONFile(config, mountPoint, crmetadata.ConfigDumpFile); err != nil {
+		log.G(ctx).Errorf("CRImportCheckpoint failed to read %q: %v", crmetadata.SpecDumpFile, err)
 		return "", fmt.Errorf("failed to read %q: %w", crmetadata.ConfigDumpFile, err)
 	}
 
 	// Load status.dump from temporary directory
 	containerStatus := new(runtime.ContainerStatus)
 	if _, err := crmetadata.ReadJSONFile(containerStatus, mountPoint, crmetadata.StatusDumpFile); err != nil {
+		log.G(ctx).Errorf("CRImportCheckpoint failed to read %q: %v", crmetadata.SpecDumpFile, err)
 		return "", fmt.Errorf("failed to read %q: %w", crmetadata.StatusDumpFile, err)
 	}
 
@@ -442,44 +352,17 @@ func (c *criService) CRImportCheckpoint(
 		createAnnotations,
 	)
 
-	var containerdImage client.Image
-
-	containerdImage, err = c.client.GetImage(ctx, config.RootfsImageRef)
+	image, err := c.LocalResolve(config.RootfsImageRef)
 	if err != nil {
-		if !errdefs.IsNotFound(err) {
-			return "", fmt.Errorf("failed to get checkpoint base image %s: %w", config.RootfsImageRef, err)
-		}
-		// Pulling the image the checkpoint is based on. This is a bit different
-		// than automatic image pulling. The checkpoint image is not automatically
-		// pulled, but the image the checkpoint is based on.
-		// During checkpointing the base image of the checkpoint is stored in the
-		// checkpoint archive as NAME@DIGEST. The checkpoint archive also contains
-		// the tag with which it was initially pulled.
-		// First step is to pull NAME@DIGEST
-		containerdImage, err = c.client.Pull(ctx, config.RootfsImageRef)
-		if err != nil {
-			return "", fmt.Errorf("failed to pull checkpoint base image %s: %w", config.RootfsImageRef, err)
-		}
+		log.G(ctx).Errorf("CRImportCheckpoint failed to LocalResolve err: %v", err)
+		return "", fmt.Errorf("failed to LocalResolve err : %w", err)
 	}
-
-	if _, err := reference.ParseAnyReference(config.RootfsImageName); err != nil {
-		return "", fmt.Errorf("error parsing reference: %q is not a valid repository/tag %v", config.RootfsImageName, err)
-	}
-
-	var image imagestore.Image
-	for i := 1; i < 500; i++ {
-		// This is probably wrong. Not sure how to wait for an image to appear in
-		// the image (or content) store.
-		log.G(ctx).Debugf("Trying to resolve %s:%d", containerdImage.Name(), i)
-		image, err = c.LocalResolve(containerdImage.Name())
-		if err == nil {
-			break
-		}
-		time.Sleep(time.Microsecond * time.Duration(i))
-	}
+	containerdImage, err := c.toContainerdImage(ctx, image)
 	if err != nil {
-		return "", fmt.Errorf("failed to resolve image %q during checkpoint import: %w", config.RootfsImageName, err)
+		log.G(ctx).Errorf("CRImportCheckpoint failed to toContainerdImage err: %v", err)
+		return "", fmt.Errorf("failed to toContainerdImage err : %w", err)
 	}
+
 	imageConfig := image.ImageSpec.Config
 	env := append([]string{}, imageConfig.Env...)
 	for _, e := range meta.Config.GetEnvs() {
@@ -500,6 +383,7 @@ func (c *criService) CRImportCheckpoint(
 
 	cstatus, err := c.sandboxService.SandboxStatus(ctx, sandbox.Sandboxer, sandbox.ID, false)
 	if err != nil {
+		log.G(ctx).Errorf("CRImportCheckpoint createContainer failed to get controller status: %v", err)
 		return "", fmt.Errorf("failed to get controller status: %w", err)
 	}
 
@@ -524,78 +408,147 @@ func (c *criService) CRImportCheckpoint(
 		},
 	)
 	if err != nil {
+		log.G(ctx).Errorf("CRImportCheckpoint createContainer failed: %v", err)
 		return "", err
 	}
 
-	// Confine all checkpoint content to a dedicated subdirectory of the container
-	// state dir instead of unpacking it directly into the state dir, so it cannot
-	// collide with containerd's own files there. Create it fresh; RemoveAll unlinks
-	// any pre-existing entry without following it.
-	restoreDir := filepath.Join(containerRootDir, checkpointRestoreDir)
-	if err := os.RemoveAll(restoreDir); err != nil {
-		return "", err
-	}
-	if err := os.Mkdir(restoreDir, 0o700); err != nil {
+	if err := fs.CopyDir(containerRootDir, mountPoint, fs.WithXAttrExclude("system.nfs4_acl")); err != nil {
+		log.G(ctx).Errorf("CRImportCheckpoint CopyDir containerRootDir: %s failed: %v", containerRootDir, err)
 		return "", err
 	}
 
-	if restoreStorageImageID != "" {
-		if err := fs.CopyDir(restoreDir, mountPoint); err != nil {
-			return "", err
-		}
-		if err := mount.UnmountAll(mountPoint, 0); err != nil {
-			return "", err
-		}
-		// fs.CopyDir recreates any symlinks/special files from the image; reject
-		// them here so restore-time consumers only ever open regular files.
-		if err := assertCheckpointDirSafe(restoreDir); err != nil {
-			return "", err
-		}
-	} else {
-		// unpack the checkpoint archive
-		filter := archive.WithFilter(func(hdr *tar.Header) (bool, error) {
-			// Reject entry types the checkpoint code never produces (symlinks,
-			// hardlinks, device/fifo nodes) so they are not recreated on disk.
-			if !checkpointArchiveEntryAllowed(hdr) {
-				log.G(ctx).Warnf("Skipping unexpected checkpoint archive entry %q (type %d)", hdr.Name, hdr.Typeflag)
-				return false, nil
-			}
-			excludePatterns := []string{
-				crmetadata.ConfigDumpFile,
-				crmetadata.SpecDumpFile,
-				crmetadata.StatusDumpFile,
-			}
+	log.G(ctx).Infof("Unpacked checkpoint in %s", containerRootDir)
 
-			for _, pattern := range excludePatterns {
-				if strings.HasPrefix(hdr.Name, pattern) {
-					return false, nil
-				}
-			}
-
-			return true, nil
-		})
-
-		// Start from the beginning of the checkpoint archive
-		archiveFile.Seek(0, 0)
-		_, err = archive.Apply(ctx, restoreDir, archiveFile, []archive.ApplyOpt{filter}...)
-
-		if err != nil {
-			return "", fmt.Errorf("unpacking of checkpoint archive %s failed: %w", restoreDir, err)
-		}
-	}
-	log.G(ctx).Debugf("Unpacked checkpoint in %s", restoreDir)
-
-	// Restore container log file (if it exists).
-	//
-	// container.log was unpacked from a checkpoint archive/OCI image, so it is
-	// copied without following a final-component symlink.
-	containerLog := filepath.Join(restoreDir, "container.log")
-	if err := copyNoFollow(containerLog, meta.LogPath, 0600); err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
+	// Restore container log file (if it exists)
+	containerLog := filepath.Join(containerRootDir, "container.log")
+	_, err = c.os.Stat(containerLog)
+	if err == nil {
+		if err := c.os.CopyFile(containerLog, meta.LogPath, containerLogFilePerm); err != nil {
 			return "", fmt.Errorf("restoring container log file %s failed: %w", containerLog, err)
 		}
 	}
 	return meta.ID, nil
+}
+
+func ParseLocation(location string) (string, int, string, string, error) {
+	targetParams := strings.Split(location, ";")
+	maxTargetParamsLen := 3
+	if len(targetParams) < maxTargetParamsLen {
+		return "", 0, "", "", fmt.Errorf("invalid target path format")
+	}
+
+	targetPath := targetParams[0]
+	var round int
+	if _, err := fmt.Sscanf(targetParams[1], "index=%d", &round); err != nil {
+		return targetPath, 0, "", "", fmt.Errorf("invalid index: %w", err)
+	}
+
+	var pageServer string
+	if _, err := fmt.Sscanf(targetParams[2], "pageServer=%d", &pageServer); err != nil {
+		return targetPath, round, "", "", fmt.Errorf("invalid page server: %w", err)
+	}
+
+	checkpointImagePath := filepath.Join(targetPath, "checkpoint", strconv.Itoa(round))
+	var correctMode os.FileMode = 0755
+	if err := os.MkdirAll(checkpointImagePath, correctMode); err != nil {
+		return targetPath, round, pageServer, "", fmt.Errorf("failed to create checkpoint dir: %w", err)
+	}
+
+	return targetPath, round, checkpointImagePath, pageServer, nil
+}
+
+const (
+	criuStateKey         = "io.isulad.cri.criu-state"
+	criuStateFirstCheck  = "FIRST_CKPT"
+	criuStateIncremental = "INC_CKPT"
+	criuStateLastCheck   = "LAST_CKPT"
+)
+
+func GetSpecCriuState(ctx context.Context, annotations map[string]string, checkpointIndex int) (string, int) {
+	if annotations == nil {
+		log.G(ctx).Warnf("GetCriuState annotations is nil")
+		return "", -1
+	}
+
+	value, exists := annotations[criuStateKey]
+	var criuStatePos int
+	if !exists {
+		criuStatePos = -1
+	} else {
+		criuStatePos = 0
+	}
+
+	log.G(ctx).Infof("GetCriuState value: %s, checkpointIndex:%d criuStatePos: %d", value, checkpointIndex, criuStatePos)
+
+	if checkpointIndex == 1 {
+		return criuStateFirstCheck, 0
+	} else if criuStatePos == -1 && checkpointIndex != 1 {
+		log.G(ctx).Infof("GetCriuState Invalid criu index:%d in checkpoint operation", checkpointIndex)
+		return "", -1
+	} else {
+		if value == criuStateIncremental || value == criuStateFirstCheck {
+			return criuStateIncremental, 0
+		} else if value == criuStateLastCheck {
+			return criuStateLastCheck, 0
+		} else {
+			log.G(ctx).Errorf(" GetCriuState Invalid criu state:%s in checkpoint operation", value)
+			return "", -1
+		}
+	}
+}
+
+type Spec = specs.Spec
+
+func ReadSpec(configPath string) (*Spec, error) {
+	data, err := ioutil.ReadFile(configPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read file %s: %w", configPath, err)
+	}
+	var spec Spec
+	if err := json.Unmarshal(data, &spec); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal spec: %w", err)
+	}
+	return &spec, nil
+}
+
+func WriteSpec(configPath string, spec *Spec) error {
+	data, err := json.MarshalIndent(spec, "", "  ")
+	if err != nil {
+		return fmt.Errorf("failed to marshal spec: %w", err)
+	}
+	var confFileMode os.FileMode = 0644
+	if err := ioutil.WriteFile(configPath, data, confFileMode); err != nil {
+		return fmt.Errorf("failed to write file %s: %w", configPath, err)
+	}
+	return nil
+}
+
+func SetCriuState(ctx context.Context, configPath, criuState string) error {
+	log.G(ctx).Infof("SetCriuState enter, configPath: %s", configPath)
+	spec, err := ReadSpec(configPath)
+	if err != nil {
+		log.G(ctx).Errorf("SetCriuState Error read spec: %v", err)
+		return fmt.Errorf("error reading spec: %w", err)
+	}
+
+	if spec.Annotations == nil {
+		spec.Annotations = make(map[string]string)
+	}
+
+	if existing, ok := spec.Annotations[criuStateKey]; ok {
+		log.G(ctx).Infof("SetCriuState criu-state exist with value %s, update to %s", existing, criuState)
+	} else {
+		log.G(ctx).Infof("SetCriuState criu-state does not exist, adding it with value %s", criuState)
+	}
+	spec.Annotations[criuStateKey] = criuState
+
+	if err := WriteSpec(configPath, spec); err != nil {
+		log.G(ctx).Errorf("SetCriuState Error updated spec: %v", err)
+		return fmt.Errorf("SetCriuState Error updated spec: %w", err)
+	}
+
+	log.G(ctx).Infof("SetCriuState successfully")
+	return nil
 }
 
 func (c *criService) CheckpointContainer(ctx context.Context, r *runtime.CheckpointContainerRequest) (*runtime.CheckpointContainerResponse, error) {
@@ -646,29 +599,42 @@ func (c *criService) CheckpointContainer(ctx context.Context, r *runtime.Checkpo
 		return nil, fmt.Errorf("generating container config JSON failed: %w", err)
 	}
 
+	log.G(ctx).Infof("criService Checkpointcontainer, id: %s, Location: %s", r.GetContainerId(), r.GetLocation())
+	targetPath, checkpointIndex, checkpointImagePath, pageServer, parseErr := ParseLocation(r.GetLocation())
+	if parseErr != nil {
+		log.G(ctx).Debugf("failed to parse location %q: %v", r.GetLocation(), parseErr)
+	}
+	log.G(ctx).Infof("criService Checkpointcontainer, target_path: %s, checkpoint_index: %d, checkpointImagePath: %s, pageServer: %s", targetPath, checkpointIndex, checkpointImagePath, pageServer)
+
 	task, err := container.Container.Task(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get task for container %q: %w", container.ID, err)
 	}
 
-	cpPath := filepath.Join(c.getContainerRootDir(container.ID), "ctrd-checkpoint")
-	// ctrd-checkpoint may already exist from a prior checkpoint operation. RemoveAll
-	// unlinks any existing entry (including a symlink) itself rather than its target,
-	// so creating the directory afterwards cannot write through a link.
-	if err := os.RemoveAll(cpPath); err != nil {
-		return nil, err
-	}
-	if err := os.Mkdir(cpPath, 0o700); err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(cpPath)
+	// 首次checkpoint时，目录checkpointPath下还没有spec文件，不需要读取
+	criuState := criuStateFirstCheck
+	specFile := filepath.Join(c.getContainerRootDir(r.GetContainerId()), "config.json")
+	parentPath := ""
+	if checkpointIndex > 1 {
+		parentPath = fmt.Sprintf("../%d/", checkpointIndex-1)
 
-	// Point CRIU's work directory (where it writes dump.log and stats-dump) at the
-	// dedicated, freshly-created checkpoint dir instead of the persistent container
-	// state dir. Otherwise checkpoint creation litters those files into the state
-	// dir where they are never cleaned up; here they land directly where they are
-	// archived from and are removed with cpPath.
-	img, err := task.Checkpoint(ctx, []client.CheckpointTaskOpts{withCheckpointOpts(i.Runtime.Name, cpPath)}...)
+		var pos int
+		spec, err := ReadSpec(specFile)
+		if err != nil {
+			log.G(ctx).Errorf("checkpoint container ReadSpec failed: %v", err)
+			return nil, fmt.Errorf("ReadSpec failed: %w", err)
+		}
+
+		criuState, pos = GetSpecCriuState(ctx, spec.Annotations, checkpointIndex)
+		if pos == -1 {
+			log.G(ctx).Errorf("checkpoint container GetCriuState failed")
+			return nil, fmt.Errorf("GetCriuState failed: %w", err)
+		}
+	}
+
+	log.G(ctx).Infof("criService Checkpointcontainer, checkpointIndex: %d, criuState: %s, specFile: %s", checkpointIndex, criuState, specFile)
+
+	img, err := task.Checkpoint(ctx, []client.CheckpointTaskOpts{withCheckpointOpts(i.Runtime.Name, c.getContainerRootDir(r.GetContainerId()), checkpointImagePath, parentPath, criuState)}...)
 	if err != nil {
 		return nil, fmt.Errorf("checkpointing container %q failed: %w", container.ID, err)
 	}
@@ -685,6 +651,16 @@ func (c *criService) CheckpointContainer(ctx context.Context, r *runtime.Checkpo
 	// checkpoint image can be remove from the local image store.
 	defer c.client.ImageService().Delete(ctx, img.Metadata().Name)
 
+	if criuState != criuStateFirstCheck {
+		log.G(ctx).Infof("criService Checkpointcontainer, checkpointIndex: %d, criuState: %s, specFile: %s", checkpointIndex, criuState, specFile)
+		err = SetCriuState(ctx, specFile, criuState)
+		if err != nil {
+			log.G(ctx).Errorf("checkpoint container SetCriuState err: %v", err)
+			return nil, err
+		}
+		return &runtime.CheckpointContainerResponse{}, nil
+	}
+
 	rawIndex, err = content.ReadBlob(ctx, contentStore, targetDesc)
 	if err != nil {
 		return nil, fmt.Errorf("failed to retrieve checkpoint index blob from content store: %w", err)
@@ -693,32 +669,12 @@ func (c *criService) CheckpointContainer(ctx context.Context, r *runtime.Checkpo
 		return nil, fmt.Errorf("failed to unmarshall blob into checkpoint data OCI index: %w", err)
 	}
 
-	// This internal containerd file is used by checkpointctl for checkpoint archive
-	// analysis. It lives in the container state dir, which can hold files from a
-	// prior checkpoint operation, so it is read without following symlinks.
-	if err := copyNoFollow(
-		filepath.Join(c.getContainerRootDir(container.ID), crmetadata.StatusFile),
-		filepath.Join(cpPath, crmetadata.StatusFile),
-		0o600,
-	); err != nil {
+	cpPath := targetPath
+	if err := os.MkdirAll(cpPath, checkpointDirPerm); err != nil {
 		return nil, err
 	}
 
-	// dump.log and stats-dump are written directly into cpPath by CRIU via its
-	// work directory (see withCheckpointOpts above), so they are already present
-	// for archiving and do not need to be copied out of the container state dir.
-
-	// Save the existing container log file
-	_, err = c.os.Stat(criContainerStatus.GetStatus().GetLogPath())
-	if err == nil {
-		if err := c.os.CopyFile(
-			criContainerStatus.GetStatus().GetLogPath(),
-			filepath.Join(cpPath, "container.log"),
-			0o600,
-		); err != nil {
-			return nil, err
-		}
-	}
+	log.G(ctx).Infof("criService Checkpointcontainer4, cpPath: %s", cpPath)
 
 	if err := os.WriteFile(filepath.Join(cpPath, crmetadata.ConfigDumpFile), configJSON, 0o600); err != nil {
 		return nil, err
@@ -755,35 +711,36 @@ func (c *criService) CheckpointContainer(ctx context.Context, r *runtime.Checkpo
 		}
 	}
 
-	// write final tarball of all content
-	tar := archive.Diff(ctx, "", cpPath)
-
-	outFile, err := os.OpenFile(r.Location, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	defer outFile.Close()
-	_, err = io.Copy(outFile, tar)
-	if err != nil {
-		return nil, err
-	}
-	if err := tar.Close(); err != nil {
-		return nil, err
-	}
-
 	containerCheckpointTimer.WithValues(i.Runtime.Name).UpdateSince(start)
 
-	log.G(ctx).Infof("Wrote checkpoint archive to %s for %s", outFile.Name(), container.ID)
+	var targetFileMode os.FileMode = 0644
+	if err = c.os.CopyFile(filepath.Join(targetPath, crmetadata.StatusDumpFile), filepath.Join(c.getContainerRootDir(r.GetContainerId()), "config.json"), targetFileMode); err != nil {
+		log.G(ctx).Errorf("checkpoint container CopyFile err: %v", err)
+		return nil, err
+	}
+	err = SetCriuState(ctx, specFile, criuState)
+	if err != nil {
+		log.G(ctx).Errorf("checkpoint container SetCriuState err: %v", err)
+		return nil, err
+	}
+
+	log.G(ctx).Infof("checkpoint container successful for %s", r.GetContainerId())
 
 	return &runtime.CheckpointContainerResponse{}, nil
 }
 
-func withCheckpointOpts(rt, rootDir string) client.CheckpointTaskOpts {
+func withCheckpointOpts(rt, rootDir, imagePath, parentPath, criuState string) client.CheckpointTaskOpts {
 	return func(r *client.CheckpointTaskInfo) error {
 		// Kubernetes currently supports checkpointing of container
 		// as part of the Forensic Container Checkpointing KEP.
 		// This implies that the container is never stopped
 		leaveRunning := true
+		r.ParentCheckpoint = digest.Digest(parentPath)
+		r.CritState = criuState
+
+		if criuState == criuStateFirstCheck {
+			leaveRunning = false
+		}
 
 		switch rt {
 		case plugins.RuntimeRuncV2:
@@ -794,6 +751,8 @@ func withCheckpointOpts(rt, rootDir string) client.CheckpointTaskOpts {
 
 			opts.Exit = !leaveRunning
 			opts.WorkPath = rootDir
+			opts.ImagePath = imagePath
+			opts.ParentPath = parentPath
 		}
 		return nil
 	}
