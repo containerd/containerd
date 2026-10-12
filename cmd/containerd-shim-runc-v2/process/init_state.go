@@ -144,25 +144,7 @@ func (s *createdCheckpointState) Checkpoint(ctx context.Context, r *CheckpointCo
 	return errors.New("cannot checkpoint a task in created state")
 }
 
-func (s *createdCheckpointState) asyncRestore(ctx context.Context) {
-	log.G(ctx).Infof("asyncRestore started")
-	p := s.p
-
-	// CRIU restore
-	restoreCtx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	if _, err := p.runtime.Restore(restoreCtx, p.id, p.Bundle, s.opts); err != nil {
-		log.G(ctx).Errorf("asyncRestore failed, OCI runtime restore failed: %v", err)
-		p.runtimeError(err, "OCI runtime restore failed")
-		return
-	}
-
-	log.G(ctx).Infof("asyncRestore starte successfully")
-}
-
 func (s *createdCheckpointState) Start(ctx context.Context) error {
-	log.G(ctx).Infof("createdCheckpointState Start enter")
 	p := s.p
 	sio := p.stdio
 
@@ -178,10 +160,9 @@ func (s *createdCheckpointState) Start(ctx context.Context) error {
 		s.opts.ConsoleSocket = socket
 	}
 
-	go s.asyncRestore(ctx)
-
-	log.G(ctx).Infof("createdCheckpointState Start returning while restore in progress")
-
+	if _, err := s.p.runtime.Restore(ctx, p.id, p.Bundle, s.opts); err != nil {
+		return p.runtimeError(err, "OCI runtime restore failed")
+	}
 	if sio.Stdin != "" {
 		if err := p.openStdin(sio.Stdin); err != nil {
 			return fmt.Errorf("failed to open stdin fifo %s: %w", sio.Stdin, err)
@@ -202,15 +183,11 @@ func (s *createdCheckpointState) Start(ctx context.Context) error {
 			return fmt.Errorf("failed to start io pipe copy: %w", err)
 		}
 	}
-
 	pid, err := runc.ReadPidFile(s.opts.PidFile)
 	if err != nil {
-		log.G(ctx).Errorf("Failed to get container PID: %v", err)
-	} else {
-		p.pid = pid
+		return fmt.Errorf("failed to retrieve OCI runtime container pid: %w", err)
 	}
-
-	log.G(ctx).Infof("createdCheckpointState Start finish")
+	p.pid = pid
 	return s.transition("running")
 }
 

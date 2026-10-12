@@ -1244,8 +1244,7 @@ type CheckpointTaskRequest struct {
 
 	ContainerID      string     `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
 	ParentCheckpoint string     `protobuf:"bytes,2,opt,name=parent_checkpoint,json=parentCheckpoint,proto3" json:"parent_checkpoint,omitempty"`
-	CriuState		 string		`protobuf:"bytes,3,opt,name=criu_state,json=criuState,proto3" json:"criu_state,omitempty"`
-	Options          *anypb.Any `protobuf:"bytes,4,opt,name=options,proto3" json:"options,omitempty"`
+	Options          *anypb.Any `protobuf:"bytes,3,opt,name=options,proto3" json:"options,omitempty"`
 }
 
 func (x *CheckpointTaskRequest) Reset() {
@@ -1290,13 +1289,6 @@ func (x *CheckpointTaskRequest) GetContainerID() string {
 func (x *CheckpointTaskRequest) GetParentCheckpoint() string {
 	if x != nil {
 		return x.ParentCheckpoint
-	}
-	return ""
-}
-
-func (x *CheckpointTaskRequest) GetCriuState() string {
-	if x != nil {
-		return x.CriuState
 	}
 	return ""
 }

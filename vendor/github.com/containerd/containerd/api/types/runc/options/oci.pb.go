@@ -197,10 +197,6 @@ type CheckpointOptions struct {
 	ImagePath string `protobuf:"bytes,8,opt,name=image_path,json=imagePath,proto3" json:"image_path,omitempty"`
 	// checkpoint work path
 	WorkPath string `protobuf:"bytes,9,opt,name=work_path,json=workPath,proto3" json:"work_path,omitempty"`
-	// checkpoint parent path
-	ParentPath string `protobuf:"bytes,10,opt,name=parent_path,json=parentPath,proto3" json:"parent_path,omitempty"`
-	// checkpoint page server
-	PageServer string `protobuf:"bytes,11,opt,name=page_server,json=pageServer,proto3" json:"page_server,omitempty"`
 }
 
 func (x *CheckpointOptions) Reset() {
@@ -294,20 +290,6 @@ func (x *CheckpointOptions) GetImagePath() string {
 func (x *CheckpointOptions) GetWorkPath() string {
 	if x != nil {
 		return x.WorkPath
-	}
-	return ""
-}
-
-func (x *CheckpointOptions) GetParentPath() string {
-	if x != nil {
-		return x.ParentPath
-	}
-	return ""
-}
-
-func (x *CheckpointOptions) GetPageServer() string {
-	if x != nil {
-		return x.PageServer
 	}
 	return ""
 }

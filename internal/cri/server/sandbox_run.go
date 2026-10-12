@@ -49,16 +49,6 @@ func init() {
 		"github.com/containerd/cri/pkg/store/sandbox", "Metadata")
 }
 
-type CheckpointAndRestoreInfo struct {
-	Type           string `json:"type"`
-	Transport      string `json:"transport"`
-	Round          int    `json:"round"`
-	Location       string `json:"location"`
-	DstNode        string `json:"dstNode"`
-	DataPath       string `json:"dataPath"`
-	PageServerPort int    `json:"pageServerPort"`
-}
-
 // RunPodSandbox creates and starts a pod-level sandbox. Runtimes should ensure
 // the sandbox is in ready state.
 func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandboxRequest) (_ *runtime.RunPodSandboxResponse, retErr error) {
@@ -69,17 +59,6 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 
 	config := r.GetConfig()
 	log.G(ctx).Debugf("Sandbox config %+v", config)
-	var crInfo CheckpointAndRestoreInfo
-	parseErr := json.Unmarshal([]byte(r.GetConfig().Annotations["dhac.livemigrate"]), &crInfo)
-	if parseErr != nil {
-		log.G(ctx).Debugf("parse crInfo failed:%v", parseErr)
-	}
-	log.G(ctx).Debugf("Sandbox crInfo %+v", crInfo)
-	locationPath := ""
-	if crInfo.Type == "inc-restore" {
-		locationPath = filepath.Join(crInfo.Location)
-		log.G(ctx).Debugf("Sandbox locationPath %s", locationPath)
-	}
 
 	// Generate unique id and name for the sandbox and reserve the name.
 	id := util.GenerateID()
@@ -317,10 +296,8 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 		return nil, err
 	}
 
-	log.G(ctx).Debugf("RunPodSandbox StartSandbox locationPath: %s", locationPath)
 	ctrl, err := c.sandboxService.StartSandbox(ctx, sandbox.Sandboxer, id)
 	if err != nil {
-		log.G(ctx).Debugf("RunPodSandbox StartSandbox err: %v", err)
 		var cerr podsandbox.CleanupErr
 		if errors.As(err, &cerr) {
 			cleanupErr = fmt.Errorf("failed to cleanup sandbox: %w", cerr)

@@ -204,8 +204,7 @@ message ListPidsResponse {
 message CheckpointTaskRequest {
   string container_id = 1;
   string parent_checkpoint = 2;
-  string criu_state = 3;
-  google.protobuf.Any options = 4;
+  google.protobuf.Any options = 3;
 }
 
 message CheckpointTaskResponse {
