@@ -55,6 +55,16 @@ type CleanupErr struct {
 	error
 }
 
+type CheckpointAndRestoreInfo struct {
+	Type           string `json:"type"`
+	Transport      string `json:"transport"`
+	Round          int    `json:"round"`
+	Location       string `json:"location"`
+	DstNode        string `json:"dstNode"`
+	DataPath       string `json:"dataPath"`
+	PageServerPort int    `json:"pageServerPort"`
+}
+
 // Start creates resources required for the sandbox and starts the sandbox.  If an error occurs, Start attempts to tear
 // down the created resources.  If an error occurs while tearing down resources, a zero-valued response is returned
 // alongside the error.  If the teardown was successful, a nil response is returned with the error.
@@ -108,6 +118,8 @@ func (c *Controller) Start(ctx context.Context, id string) (cin sandbox.Controll
 		return cin, fmt.Errorf("failed to create sandbox root directory %q: %w",
 			sandboxRootDir, err)
 	}
+
+	log.G(ctx).Debugf("Controller Start sandboxRootDir:%s", sandboxRootDir)
 	defer func() {
 		if retErr != nil && cleanupErr == nil {
 			// Cleanup the sandbox root directory.
@@ -242,7 +254,7 @@ func (c *Controller) Start(ctx context.Context, id string) (cin sandbox.Controll
 	}
 
 	// Create sandbox task in containerd.
-	log.G(ctx).Tracef("Create sandbox container (id=%q, name=%q).", id, metadata.Name)
+	log.G(ctx).Tracef("controller Create sandbox container (id=%q, name=%q).", id, metadata.Name)
 
 	var taskOpts []containerd.NewTaskOpts
 	if ociRuntime.Path != "" {
@@ -252,6 +264,7 @@ func (c *Controller) Start(ctx context.Context, id string) (cin sandbox.Controll
 	// We don't need stdio for sandbox container.
 	task, err := container.NewTask(ctx, containerdio.NullIO, taskOpts...)
 	if err != nil {
+		log.G(ctx).Errorf("controller failed to create containerd task: %v", err)
 		return cin, fmt.Errorf("failed to create containerd task: %w", err)
 	}
 	defer func() {

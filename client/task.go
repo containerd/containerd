@@ -29,14 +29,6 @@ import (
 	"github.com/containerd/containerd/api/services/tasks/v1"
 	"github.com/containerd/containerd/api/types"
 	"github.com/containerd/containerd/api/types/runc/options"
-	"github.com/containerd/errdefs"
-	"github.com/containerd/errdefs/pkg/errgrpc"
-	"github.com/containerd/typeurl/v2"
-	digest "github.com/opencontainers/go-digest"
-	is "github.com/opencontainers/image-spec/specs-go"
-	v1 "github.com/opencontainers/image-spec/specs-go/v1"
-	specs "github.com/opencontainers/runtime-spec/specs-go"
-
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/diff"
 	"github.com/containerd/containerd/v2/core/images"
@@ -48,6 +40,14 @@ import (
 	"github.com/containerd/containerd/v2/pkg/rootfs"
 	"github.com/containerd/containerd/v2/pkg/tracing"
 	"github.com/containerd/containerd/v2/plugins"
+	"github.com/containerd/errdefs"
+	"github.com/containerd/errdefs/pkg/errgrpc"
+	"github.com/containerd/log"
+	"github.com/containerd/typeurl/v2"
+	digest "github.com/opencontainers/go-digest"
+	is "github.com/opencontainers/image-spec/specs-go"
+	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
 // UnknownExitStatus is returned when containerd is unable to
@@ -121,6 +121,8 @@ type CheckpointTaskInfo struct {
 	Options any
 
 	runtime string
+
+	CritState string
 }
 
 // Runtime name for the container
@@ -574,7 +576,9 @@ func (t *task) Checkpoint(ctx context.Context, opts ...CheckpointTaskOpts) (Imag
 	if i.Name == "" {
 		i.Name = fmt.Sprintf(checkpointNameFormat, t.id, time.Now().Format(checkpointDateFormat))
 	}
+	request.CriuState = i.CritState
 	request.ParentCheckpoint = i.ParentCheckpoint.String()
+	log.G(ctx).Infof("task checkpoint, id: %s, runtime: %s, parent: %s", t.id, cr.Runtime.Name, request.ParentCheckpoint)
 	if i.Options != nil {
 		o, err := typeurl.MarshalAnyToProto(i.Options)
 		if err != nil {
@@ -605,12 +609,10 @@ func (t *task) Checkpoint(ctx context.Context, opts ...CheckpointTaskOpts) (Imag
 	if err := t.checkpointTask(ctx, &index, request); err != nil {
 		return nil, err
 	}
-	// if checkpoint image path passed, jump checkpoint image,
-	// return an empty image
-	if isCheckpointPathExist(cr.Runtime.Name, i.Options) {
+	log.G(ctx).Infof("task Checkpoint get criuState: %s", request.GetCriuState())
+	if request.GetCriuState() != "FIRST_CKPT" {
 		return NewImage(t.client, images.Image{}), nil
 	}
-
 	if cr.Image != "" {
 		if err := t.checkpointImage(ctx, &index, cr.Image); err != nil {
 			return nil, err

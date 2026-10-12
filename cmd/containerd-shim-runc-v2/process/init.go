@@ -25,9 +25,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/containerd/console"
@@ -117,11 +119,13 @@ func (p *Init) Create(ctx context.Context, r *CreateConfig) (retError error) {
 
 	if r.Terminal {
 		if socket, err = runc.NewTempConsoleSocket(); err != nil {
+			log.G(ctx).Errorf("Init create, failed to create OCI runtime console socket: %v", err)
 			return fmt.Errorf("failed to create OCI runtime console socket: %w", err)
 		}
 		defer socket.Close()
 	} else {
 		if pio, err = createIO(ctx, p.id, p.IoUID, p.IoGID, p.stdio); err != nil {
+			log.G(ctx).Errorf("Init create, failed to create init process I/O: %v", err)
 			return fmt.Errorf("failed to create init process I/O: %w", err)
 		}
 		p.io = pio
@@ -132,7 +136,7 @@ func (p *Init) Create(ctx context.Context, r *CreateConfig) (retError error) {
 		}()
 	}
 	if r.Checkpoint != "" {
-		return p.createCheckpointedState(r, pidFile)
+		return p.createCheckpointedState(ctx, r, pidFile)
 	}
 	opts := &runc.CreateOpts{
 		PidFile:      pidFile.Path(),
@@ -147,6 +151,7 @@ func (p *Init) Create(ctx context.Context, r *CreateConfig) (retError error) {
 	}
 
 	if err := p.runtime.Create(ctx, r.ID, r.Bundle, opts); err != nil {
+		log.G(ctx).Errorf("Init create, OCI runtime create failed, err: %v", err)
 		return p.runtimeError(err, "OCI runtime create failed")
 	}
 	if r.Stdin != "" {
@@ -159,15 +164,18 @@ func (p *Init) Create(ctx context.Context, r *CreateConfig) (retError error) {
 	if socket != nil {
 		console, err := socket.ReceiveMaster()
 		if err != nil {
+			log.G(ctx).Errorf("Init create, failed to retrieve console master: %v", err)
 			return fmt.Errorf("failed to retrieve console master: %w", err)
 		}
 		console, err = p.Platform.CopyConsole(ctx, console, p.id, r.Stdin, r.Stdout, r.Stderr, &p.wg)
 		if err != nil {
+			log.G(ctx).Errorf("Init create, failed to start console copy: %v", err)
 			return fmt.Errorf("failed to start console copy: %w", err)
 		}
 		p.console = console
 	} else {
 		if err := pio.Copy(ctx, &p.wg); err != nil {
+			log.G(ctx).Errorf("Init create, failed to start io pipe copy: %v", err)
 			return fmt.Errorf("failed to start io pipe copy: %w", err)
 		}
 	}
@@ -189,7 +197,8 @@ func (p *Init) openStdin(path string) error {
 	return nil
 }
 
-func (p *Init) createCheckpointedState(r *CreateConfig, pidFile *pidFile) error {
+func (p *Init) createCheckpointedState(ctx context.Context, r *CreateConfig, pidFile *pidFile) error {
+	log.G(ctx).Infof("createCheckpointedState enter, r.Checkpoint：%s, pidFile.Path:%s,CriuWorkPath:%s", r.Checkpoint, pidFile.Path(), p.CriuWorkPath)
 	opts := &runc.RestoreOpts{
 		CheckpointOpts: runc.CheckpointOpts{
 			ImagePath:  r.Checkpoint,
@@ -426,6 +435,23 @@ func (p *Init) exec(ctx context.Context, path string, r *ExecConfig) (Process, e
 	return e, nil
 }
 
+func parseCheckpointNumberAlt(imagePath string) int {
+	target := "checkpoint" + string(filepath.Separator)
+	idx := strings.LastIndex(imagePath, target)
+	if idx == -1 {
+		return -1
+	}
+	numStr := imagePath[idx+len(target):]
+	numStr = strings.TrimSuffix(numStr, string(filepath.Separator))
+
+	num, err := strconv.Atoi(numStr)
+	if err != nil {
+		return -1
+	}
+
+	return num
+}
+
 // Checkpoint the init process
 func (p *Init) Checkpoint(ctx context.Context, r *CheckpointConfig) error {
 	p.mu.Lock()
@@ -436,6 +462,7 @@ func (p *Init) Checkpoint(ctx context.Context, r *CheckpointConfig) error {
 
 func (p *Init) checkpoint(ctx context.Context, r *CheckpointConfig) error {
 	var actions []runc.CheckpointAction
+	log.G(ctx).Infof("Init checkpoint, r.Exit:%v", r.Exit)
 	if !r.Exit {
 		actions = append(actions, runc.LeaveRunning)
 	}
@@ -445,6 +472,17 @@ func (p *Init) checkpoint(ctx context.Context, r *CheckpointConfig) error {
 		work = filepath.Join(p.WorkDir, "criu-work")
 		defer os.RemoveAll(work)
 	}
+
+	parentPath := ""
+	checkpointIndex := parseCheckpointNumberAlt(r.Path)
+	if checkpointIndex > 1 {
+		parentPath = fmt.Sprintf("../%d/", checkpointIndex-1)
+	}
+
+	r.FileLocks = true
+	r.AllowExternalUnixSockets = true
+
+	log.G(ctx).Infof("Init checkpoint, r.WorkDir: %s, p.WorkDir: %s, Bundle: %s, parentPath:%s", r.WorkDir, p.WorkDir, p.Bundle, parentPath)
 	if err := p.runtime.Checkpoint(ctx, p.id, &runc.CheckpointOpts{
 		WorkDir:                  work,
 		ImagePath:                r.Path,
@@ -453,12 +491,50 @@ func (p *Init) checkpoint(ctx context.Context, r *CheckpointConfig) error {
 		AllowTerminal:            r.AllowTerminal,
 		FileLocks:                r.FileLocks,
 		EmptyNamespaces:          r.EmptyNamespaces,
+		ParentPath:               parentPath,
 	}, actions...); err != nil {
 		dumpLog := filepath.Join(p.Bundle, "criu-dump.log")
+		log.G(ctx).Infof("Init checkpoint, work: %s, dumpLog: %s, Bundle: %s", work, dumpLog, p.Bundle)
 		if cerr := copyFile(dumpLog, filepath.Join(work, "dump.log")); cerr != nil {
 			log.G(ctx).WithError(cerr).Error("failed to copy dump.log to criu-dump.log")
 		}
 		return fmt.Errorf("%s path= %s", criuError(err), dumpLog)
+	}
+
+	if err := initCheckpointPipes(r.Path); err != nil {
+		log.G(ctx).Errorf("Init checkpoint, Error creating pipes: %v", err)
+	}
+
+	return nil
+}
+
+var checkpointPipes = []string{"okpipe", "inc-rst-okpipe"}
+
+// 创建检查点管道
+func initCheckpointPipes(imagePath string) error {
+	if imagePath == "" {
+		return fmt.Errorf("invalid image path")
+	}
+
+	var imageFileMode os.FileMode = 0755
+	if err := os.MkdirAll(imagePath, imageFileMode); err != nil {
+		return fmt.Errorf("failed to create checkpoint dir: %w", err)
+	}
+
+	for _, pipeName := range checkpointPipes {
+		pipePath := filepath.Join(imagePath, pipeName)
+
+		// 创建 FIFO（命名管道）
+		var pipeFileMode uint32 = 0644
+		err := syscall.Mkfifo(pipePath, pipeFileMode)
+		if err != nil {
+			if pathErr, ok := err.(*os.PathError); ok {
+				if pathErr.Err == syscall.EEXIST {
+					continue
+				}
+			}
+			return fmt.Errorf("failed to create FIFO %q: %w", pipePath, err)
+		}
 	}
 	return nil
 }

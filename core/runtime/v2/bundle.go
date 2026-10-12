@@ -70,6 +70,7 @@ func NewBundle(ctx context.Context, root, state, id string, spec typeurl.Any) (b
 			}
 		}
 	}()
+
 	// create state directory for the bundle
 	if err := os.MkdirAll(filepath.Dir(b.Path), 0711); err != nil {
 		return nil, err
