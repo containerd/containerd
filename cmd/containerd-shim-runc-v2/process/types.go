@@ -63,6 +63,4 @@ type CheckpointConfig struct {
 	AllowTerminal            bool
 	FileLocks                bool
 	EmptyNamespaces          []string
-	ParentPath               string
-	PageServer               string
 }

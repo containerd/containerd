@@ -18,7 +18,6 @@ package archive
 
 import (
 	"archive/tar"
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -92,14 +91,8 @@ func WriteDiff(ctx context.Context, w io.Writer, a, b string, opts ...WriteDiffO
 		options.writeDiffFunc = writeDiffNaive
 	}
 
-	var ctxSTimeout time.Duration = 30
-	ctx, cancel := context.WithTimeout(ctx, ctxSTimeout*time.Second)
-	defer cancel()
-
 	return options.writeDiffFunc(ctx, w, a, b, options)
 }
-
-const writerBuffSize = 50 * 1024 * 1024
 
 // writeDiffNaive writes a tar stream of the computed difference between the
 // provided directories on disk.
@@ -109,8 +102,6 @@ const writerBuffSize = 50 * 1024 * 1024
 // based off AUFS whiteouts.
 // See https://github.com/opencontainers/image-spec/blob/main/layer.md
 func writeDiffNaive(ctx context.Context, w io.Writer, a, b string, o WriteDiffOptions) error {
-	bufw := bufio.NewWriterSize(w, writerBuffSize)
-	defer bufw.Flush()
 	var opts []ChangeWriterOpt
 	if o.SourceDateEpoch != nil {
 		opts = append(opts, WithModTimeUpperBound(*o.SourceDateEpoch))

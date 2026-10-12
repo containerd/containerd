@@ -31,7 +31,6 @@ import (
 	"github.com/containerd/errdefs"
 	"github.com/containerd/errdefs/pkg/errgrpc"
 	"github.com/containerd/fifo"
-	"github.com/containerd/log"
 	"github.com/containerd/typeurl/v2"
 	ver "github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -287,7 +286,6 @@ func (c *container) NewTask(ctx context.Context, ioCreate cio.Creator, opts ...N
 		c:      c,
 	}
 	if info.Checkpoint != nil {
-		log.G(ctx).Debugf("NewTask Create, checkpoint: %+x, id: %s", info.Checkpoint, c.id)
 		request.Checkpoint = info.Checkpoint
 	}
 
@@ -369,7 +367,6 @@ func (c *container) handleMounts(ctx context.Context, request *tasks.CreateTaskR
 }
 
 func (c *container) Restore(ctx context.Context, ioCreate cio.Creator, rootDir string) (_ int, retErr error) {
-	log.G(ctx).Debugf("container Restore rootDir: %s", rootDir)
 	errorPid := -1
 	i, err := ioCreate(c.id)
 	if err != nil {

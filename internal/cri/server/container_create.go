@@ -250,7 +250,6 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
 	span := tracing.SpanFromContext(r.ctx)
 	// Create container root directory.
 	containerRootDir := c.getContainerRootDir(r.containerID)
-	log.G(r.ctx).Debugf("criService creatingContainer enter! containerRootDir:%s", containerRootDir)
 	if err := c.os.MkdirAll(containerRootDir, 0755); err != nil {
 		return "", fmt.Errorf(
 			"failed to create container root directory %q: %w",
@@ -402,7 +401,7 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
 		log.G(r.ctx).Debugf("Composed container full log path %q using sandbox log dir %q and container log path %q",
 			r.meta.LogPath, r.podSandboxConfig.GetLogDirectory(), r.containerConfig.GetLogPath())
 	} else {
-		log.G(r.ctx).Debugf("Logging will be disabled due to empty log paths for sandbox (%q) or container (%q)",
+		log.G(r.ctx).Infof("Logging will be disabled due to empty log paths for sandbox (%q) or container (%q)",
 			r.podSandboxConfig.GetLogDirectory(), r.containerConfig.GetLogPath())
 	}
 
@@ -473,7 +472,6 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
 		}
 	}()
 
-	log.G(r.ctx).Infof("criService createContainer Restore: %v", r.restore)
 	status := containerstore.Status{CreatedAt: time.Now().UnixNano(), Restore: r.restore}
 	status = copyResourcesToStatus(spec, status)
 	container, err := containerstore.NewContainer(*r.meta,
@@ -510,8 +508,6 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
 	span.AddEvent("container created",
 		tracing.Attribute("container.create.duration", time.Since(r.start).String()),
 	)
-
-	log.G(r.ctx).Infof("criService createContainer successfully")
 
 	return containerRootDir, nil
 }
