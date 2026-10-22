@@ -181,10 +181,9 @@ a call to a method the shim does not register with gRPC `codes.Unimplemented`,
 which containerd returns to the client as
 `github.com/containerd/errdefs.ErrNotImplemented`. A shim that registers the
 methods and does not support checkpoints MUST return the same status, for
-example `errgrpc.ToGRPC(errdefs.ErrNotImplemented)`. The `podsandbox` controller
-returns `ErrNotImplemented` as well.
+example `errgrpc.ToGRPC(errdefs.ErrNotImplemented)`. The built-in `podsandbox` controller requires the CRI checkpoint extension for capture and uses CRI-managed containers for restore.
 
-When `RestoreSandbox` fails, the `shim` controller shuts the shim down, as it
+When a generic `RestoreSandbox` request fails, the `shim` controller shuts the shim down, as it
 does when `StartSandbox` fails. A shim that returns `ErrNotImplemented` keeps
 running, and the client can call `SandboxController.Start`.
 
@@ -207,6 +206,38 @@ containerd 1.7, and improves with every release.
 ### Minimal teaching example
 
 - [Minimal in-memory Runtime v2 shim that also implements the Sandbox API](../core/runtime/v2/example/sandbox/)
+
+## Pod checkpoint and restore
+
+CRI sends capture requests through the controller's `Checkpoint` method and
+the shim's `CheckpointSandbox` RPC. The request carries the output path,
+selected IDs and stable names. The `io.containerd.cri.pod-checkpoint`
+extension adds the operation ID, Pod configuration, and the configuration
+and status of each selected container.
+
+For a native sandbox, CRI supplies restore intent to `CreateSandbox`, then
+calls `RestoreSandbox` in place of `StartSandbox`. It reserves destination
+container IDs before restore and uses those same IDs during CRI container
+creation. The `io.containerd.cri.pod-restore` extension contains the
+operation ID, destination CRI configurations and resolved image identities.
+The final OCI specs depend on the restored sandbox and reach the shim
+during task creation. A native CRI backend must support this deferred
+preparation and keep each application stopped until its own `StartContainer`.
+
+The built-in pause controller starts the infrastructure container first.
+Once CRI creates the destination containers, `PrepareRestoreContainers`
+applies their writable layers and returns task checkpoint images. CRI owns
+these images after preparation succeeds and releases them after use or
+rollback. See the [pause-controller walkthrough](cri/pod-checkpoint-restore.md).
+
+The supplementary `Checkpoint` service supplies capability discovery and
+operation cleanup. CRI checks the selected runtime options and the running
+shim. `QuiesceCheckpoint` and `QuiesceRestore` fence and join native work
+while preserving applications for graceful stop. `CancelCheckpoint` and
+`CancelRestore` confirm that backend cleanup has finished. If a native
+restore fails after dispatch, the controller retains the shim so it can
+complete cancellation. A missing shim or an interrupted RPC cannot
+acknowledge cleanup.
 
 ## Status
 
