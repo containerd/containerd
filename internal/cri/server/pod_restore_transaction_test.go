@@ -25,11 +25,11 @@ import (
 	"time"
 
 	"github.com/containerd/containerd/v2/client"
-
+	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/leases"
 	"github.com/containerd/containerd/v2/core/metadata"
 	"github.com/containerd/containerd/v2/core/sandbox"
-
+	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	"github.com/containerd/containerd/v2/internal/cri/server/podsandbox"
 	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
@@ -39,7 +39,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	bolt "go.etcd.io/bbolt"
-
+	"google.golang.org/protobuf/types/known/anypb"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
@@ -106,6 +106,56 @@ func addRestoreTransactionSandbox(t *testing.T, ctx context.Context, c *criServi
 	return record
 }
 
+func TestPodRestoreTransactionCommit(t *testing.T) {
+	c, ctx := newRestoreTransactionTestService(t)
+	addRestoreTransactionSandbox(t, ctx, c, "restored", restoreTransactionRequest(t))
+
+	require.NoError(t, c.commitPodRestore(ctx, "restored"))
+	require.NoError(t, c.recoverPodRestores(ctx), "committed restores survive startup recovery")
+	record, err := c.client.SandboxStore().Get(ctx, "restored")
+	require.NoError(t, err)
+	transaction, err := loadPodRestoreTransaction(record)
+	require.NoError(t, err)
+	assert.True(t, transaction.Committed)
+	assert.Empty(t, c.sandboxService.(*restoreRemovalSandboxService).removed)
+}
+
+func TestPodRestoreRecoveryRetriesRemoval(t *testing.T) {
+	c, ctx := newRestoreTransactionTestService(t)
+	request := restoreTransactionRequest(t)
+	addRestoreTransactionSandbox(t, ctx, c, "interrupted", request)
+	service := c.sandboxService.(*restoreRemovalSandboxService)
+	service.shutdownErr = errors.New("injected shutdown failure")
+	require.NoError(t, c.recoverPodRestores(ctx), "one interrupted restore must not block startup")
+	_, err := c.client.SandboxStore().Get(ctx, "interrupted")
+	require.NoError(t, err, "failed removal must retain durable restore intent")
+	service.shutdownErr = nil
+	require.NoError(t, c.recoverPodRestores(ctx))
+	require.NoError(t, c.recoverPodRestores(ctx), "repeated recovery must be harmless")
+	_, err = c.client.SandboxStore().Get(ctx, "interrupted")
+	require.ErrorIs(t, err, errdefs.ErrNotFound)
+	assert.Equal(t, []string{"interrupted"}, service.removed)
+}
+
+func TestPodRestoreRecoveryKeepsUnloadedResources(t *testing.T) {
+	for _, unloaded := range []string{"sandbox", "container"} {
+		t.Run(unloaded, func(t *testing.T) {
+			c, ctx := newRestoreTransactionTestService(t)
+			request := restoreTransactionRequest(t)
+			addRestoreTransactionSandbox(t, ctx, c, "interrupted", request)
+			if unloaded == "sandbox" {
+				c.sandboxStore.Delete("interrupted")
+			} else {
+				_, err := c.client.ContainerService().Create(ctx, containers.Container{ID: "unloaded", SandboxID: "interrupted", Spec: &anypb.Any{Value: []byte(`{}`)}, Runtime: containers.RuntimeInfo{Name: "io.containerd.runc.v2"}})
+				require.NoError(t, err)
+			}
+			require.NoError(t, c.recoverPodRestores(ctx), "unloaded restore resources must not block startup")
+			_, err := c.client.SandboxStore().Get(ctx, "interrupted")
+			require.NoError(t, err, "do not drop ownership of resources missing from the CRI stores")
+		})
+	}
+}
+
 func TestSaveContainerTaskCheckpointCompletesPreparation(t *testing.T) {
 	for _, test := range []struct {
 		name    string
@@ -151,6 +201,21 @@ func TestSaveContainerTaskCheckpointCompletesPreparation(t *testing.T) {
 	}
 }
 
+func TestPodRestoreRecoveryKeepsUnknownTransactionVersion(t *testing.T) {
+	c, ctx := newRestoreTransactionTestService(t)
+	record := addRestoreTransactionSandbox(t, ctx, c, "restored", restoreTransactionRequest(t))
+	require.NoError(t, record.AddExtension(podRestoreTransactionKey, &podRestoreTransaction{Version: 2}))
+	_, err := c.client.SandboxStore().Update(ctx, record, "extensions."+podRestoreTransactionKey)
+	require.NoError(t, err)
+
+	require.NoError(t, c.recoverPodRestores(ctx), "an unsupported restore transaction must not block startup")
+	record, err = c.client.SandboxStore().Get(ctx, record.ID)
+	require.NoError(t, err)
+	_, err = loadPodRestoreTransaction(record)
+	require.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+	assert.Empty(t, c.sandboxService.(*restoreRemovalSandboxService).removed)
+}
+
 type restoreCleanupLeaseManager struct {
 	leases.Manager
 	deleteErr error
@@ -173,4 +238,90 @@ func (s *restoreCreateFailureSandboxService) CreateSandbox(context.Context, sand
 
 func (s *restoreCreateFailureSandboxService) StopSandbox(context.Context, string, string, ...sandbox.StopOpt) error {
 	return errdefs.ErrNotFound
+}
+
+func TestPodRestoreRetainsSandboxAfterLeaseCleanupFailure(t *testing.T) {
+	c, ctx := newRestoreTransactionTestService(t)
+	leaseManager := &restoreCleanupLeaseManager{Manager: c.client.LeasesService(), deleteErr: errors.New("injected lease cleanup failure")}
+	testClient, err := client.New("", client.WithServices(
+		client.WithSandboxStore(c.client.SandboxStore()),
+		client.WithContainerStore(c.client.ContainerService()),
+		client.WithLeasesService(leaseManager),
+	))
+	require.NoError(t, err)
+	originalClient := c.client
+	t.Cleanup(func() { assert.NoError(t, originalClient.Close()) })
+	c.client = testClient
+	c.sandboxService = &restoreCreateFailureSandboxService{}
+	c.config.Runtimes = map[string]criconfig.Runtime{"restore": {Type: "io.containerd.runc.v2", Sandboxer: "podsandbox"}}
+	config := &runtime.PodSandboxConfig{
+		Metadata: &runtime.PodSandboxMetadata{Name: "restore", Namespace: "default", Uid: "restore-uid"},
+		Linux:    &runtime.LinuxPodSandboxConfig{SecurityContext: &runtime.LinuxSandboxSecurityContext{NamespaceOptions: &runtime.NamespaceOption{Network: runtime.NamespaceMode_NODE}}},
+		Windows:  &runtime.WindowsPodSandboxConfig{SecurityContext: &runtime.WindowsSandboxSecurityContext{HostProcess: true}},
+	}
+	_, err = c.runPodSandboxForRestore(ctx, &runtime.RunPodSandboxRequest{Config: config, RuntimeHandler: "restore"})
+	require.ErrorContains(t, err, "injected sandbox creation failure")
+	records, err := c.client.SandboxStore().List(ctx)
+	require.NoError(t, err)
+	require.Len(t, records, 1, "retain the restore transaction while lease cleanup needs retry")
+	id := records[0].ID
+	_, err = c.sandboxStore.Get(id)
+	require.NoError(t, err, "retained restore must remain reachable through CRI for cleanup")
+	require.Error(t, c.sandboxNameIndex.Reserve(makeSandboxName(config.Metadata), "other"), "the retained sandbox must continue to own its name")
+
+	leaseManager.deleteErr = nil
+	require.NoError(t, c.recoverPodRestores(ctx))
+	_, err = c.client.SandboxStore().Get(ctx, id)
+	require.ErrorIs(t, err, errdefs.ErrNotFound)
+	retainedLeases, err := leaseManager.List(ctx)
+	require.NoError(t, err)
+	require.Empty(t, retainedLeases)
+}
+
+func TestPodRestoreRecoveryContinuesAfterUnloadedSandbox(t *testing.T) {
+	c, ctx := newRestoreTransactionTestService(t)
+	addRestoreTransactionSandbox(t, ctx, c, "first-unloaded", restoreTransactionRequest(t))
+	c.sandboxStore.Delete("first-unloaded")
+	addRestoreTransactionSandbox(t, ctx, c, "second-interrupted", restoreTransactionRequest(t))
+
+	require.NoError(t, c.recoverPodRestores(ctx))
+	_, err := c.client.SandboxStore().Get(ctx, "first-unloaded")
+	require.NoError(t, err, "retain the failed transaction for a later cleanup attempt")
+	_, err = c.client.SandboxStore().Get(ctx, "second-interrupted")
+	require.ErrorIs(t, err, errdefs.ErrNotFound, "failure of one restore must not prevent cleanup of another")
+}
+
+func TestPodRestoreRecoveryKeepsStartBlocked(t *testing.T) {
+	for _, transaction := range []struct {
+		name      string
+		version   int
+		committed bool
+	}{
+		{name: "uncommitted", version: 1},
+		{name: "unknown version", version: 2},
+		{name: "committed", version: 1, committed: true},
+	} {
+		t.Run(transaction.name, func(t *testing.T) {
+			c, ctx := newRestoreTransactionTestService(t)
+			record := addRestoreTransactionSandbox(t, ctx, c, "restored", restoreTransactionRequest(t))
+			require.NoError(t, record.AddExtension(podRestoreTransactionKey, &podRestoreTransaction{Version: transaction.version, Committed: transaction.committed}))
+			_, err := c.client.SandboxStore().Update(ctx, record, "extensions."+podRestoreTransactionKey)
+			require.NoError(t, err)
+			container, err := containerstore.NewContainer(containerstore.Metadata{ID: "prepared", SandboxID: record.ID},
+				containerstore.WithStatus(containerstore.Status{CreatedAt: 1, TaskCheckpointImage: "prepared-checkpoint"}, t.TempDir()))
+			require.NoError(t, err)
+			require.NoError(t, c.containerStore.Add(container))
+			_, err = c.client.ContainerService().Create(ctx, containers.Container{ID: "unloaded", SandboxID: record.ID, Spec: &anypb.Any{Value: []byte(`{}`)}, Runtime: containers.RuntimeInfo{Name: "io.containerd.runc.v2"}})
+			require.NoError(t, err)
+
+			require.NoError(t, c.recoverPodRestores(ctx))
+			if transaction.committed {
+				require.NoError(t, setContainerStarting(container))
+			} else {
+				require.ErrorIs(t, setContainerStarting(container), errdefs.ErrFailedPrecondition)
+			}
+			_, err = c.client.SandboxStore().Get(ctx, record.ID)
+			require.NoError(t, err)
+		})
+	}
 }

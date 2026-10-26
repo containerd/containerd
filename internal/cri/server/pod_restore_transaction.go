@@ -22,11 +22,11 @@ import (
 
 	"github.com/containerd/containerd/v2/core/sandbox"
 	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
-
+	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
 	ctrdutil "github.com/containerd/containerd/v2/internal/cri/util"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/errdefs"
-
+	"github.com/containerd/log"
 	"github.com/containerd/typeurl/v2"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
@@ -106,4 +106,50 @@ func (c *criService) rollbackPodRestore(ctx context.Context, sandboxID string) e
 	}
 	_, err = c.removePodSandbox(cleanupCtx, &runtime.RemovePodSandboxRequest{PodSandboxId: sandboxID})
 	return err
+}
+
+// recoverPodRestores removes the sandboxes of restores interrupted before they
+// were committed. Failed transactions retain their metadata for later cleanup
+// without preventing unrelated Pods from using the runtime.
+func (c *criService) recoverPodRestores(ctx context.Context) error {
+	records, err := c.client.SandboxStore().List(ctx)
+	if err != nil {
+		return err
+	}
+	for _, record := range records {
+		if _, ok := record.Extensions[podRestoreTransactionKey]; !ok {
+			continue
+		}
+		transaction, transactionErr := loadPodRestoreTransaction(record)
+		if transactionErr == nil && transaction.Committed {
+			continue
+		}
+		// A crash may follow saving some task checkpoints but precede the
+		// transaction commit. Keep those containers from being started if
+		// cleanup fails and CRI continues serving unrelated Pods.
+		for _, container := range c.containerStore.List() {
+			if container.SandboxID != record.ID {
+				continue
+			}
+			if err := container.Status.Update(func(status containerstore.Status) (containerstore.Status, error) {
+				status.RestorePending = true
+				return status, nil
+			}); err != nil {
+				log.G(ctx).WithError(err).WithField("container", container.ID).Error("Failed to retain pending Pod restore state")
+			}
+		}
+		if transactionErr != nil {
+			log.G(ctx).WithError(transactionErr).WithField("sandbox", record.ID).Error("Failed to load Pod restore transaction")
+			continue
+		}
+		// Serve the completion barrier before recovering its resources; it
+		// persists ownership and any cleanup RPC uncertainty.
+		if transaction.OperationID != "" {
+			continue
+		}
+		if err := c.rollbackPodRestore(ctx, record.ID); err != nil {
+			log.G(ctx).WithError(err).WithField("sandbox", record.ID).Error("Failed to roll back interrupted Pod restore")
+		}
+	}
+	return nil
 }

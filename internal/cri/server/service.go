@@ -374,6 +374,11 @@ func (c *criService) Run(ready func()) error {
 		return fmt.Errorf("failed to set up NRI for CRI service: %w", err)
 	}
 
+	// Restore rollback needs recovered stores, CNI and NRI, but must finish
+	// before CRI accepts requests. Run it even when checkpointing is disabled.
+	if err := c.recoverPodRestores(ctrdutil.NamespacedContext()); err != nil {
+		return fmt.Errorf("failed to recover Pod restores: %w", err)
+	}
 	if goruntime.GOOS == "linux" {
 		if err := c.recoverPodOperations(ctrdutil.NamespacedContext()); err != nil {
 			return fmt.Errorf("failed to recover Pod operation ownership: %w", err)
