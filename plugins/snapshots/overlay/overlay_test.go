@@ -20,21 +20,44 @@ package overlay
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
 	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/content"
+	"github.com/containerd/containerd/v2/core/diff"
+	"github.com/containerd/containerd/v2/core/images"
+	"github.com/containerd/containerd/v2/core/metadata"
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/core/snapshots/storage"
 	"github.com/containerd/containerd/v2/core/snapshots/testsuite"
+	"github.com/containerd/containerd/v2/core/unpack"
 	"github.com/containerd/containerd/v2/internal/userns"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/testutil"
+	"github.com/containerd/containerd/v2/plugins/content/local"
 	"github.com/containerd/containerd/v2/plugins/snapshots/overlay/overlayutils"
+	"github.com/containerd/continuity/fs"
+	"github.com/containerd/errdefs"
+	"github.com/containerd/platforms"
+	"github.com/opencontainers/go-digest"
+	"github.com/opencontainers/image-spec/identity"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/opencontainers/runtime-spec/specs-go"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	bolt "go.etcd.io/bbolt"
+	"golang.org/x/sync/semaphore"
 )
 
 func newSnapshotterWithOpts(opts ...Opt) testsuite.SnapshotterFunc {
@@ -828,4 +851,1514 @@ func testOverlayView(t *testing.T, newSnapshotter testsuite.SnapshotterFunc) {
 	if m.Options[1] != "volatile" {
 		t.Error("expected option first option to be provided option \"volatile\"")
 	}
+}
+
+const (
+	cacheTestDiffID  = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+	cacheTestChainID = "sha256:0000000000000000000000000000000000000000000000000000000000000002"
+)
+
+func extractionOpt(target string, diffID digest.Digest) snapshots.Opt {
+	return snapshots.WithLabels(map[string]string{
+		snapshots.LabelSnapshotRef:    target,
+		snapshots.LabelSnapshotDiffID: diffID.String(),
+	})
+}
+
+// writeCacheLayer populates a committed layer in cacheDir's overlayfs
+// snapshotter with the given chainID, diffID, parent, and a marker file, closes
+// the cache snapshotter so its metadata.db lock is released, and returns the
+// absolute path of the committed snapshot's fs directory.
+func writeCacheLayer(t *testing.T, cacheDir, parent, chainID string, diffID digest.Digest, filename string, data []byte) string {
+	t.Helper()
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+	sn, err := NewSnapshotter(cacheDir)
+	require.NoError(t, err)
+	defer sn.Close()
+
+	o := sn.(*snapshotter)
+	key := "populate-" + chainID
+	opt := extractionOpt(chainID, diffID)
+	_, err = o.Prepare(ctx, key, parent, opt)
+	require.NoError(t, err)
+
+	id := snapshotID(t, ctx, o, key)
+	fsDir := filepath.Join(o.root, "snapshots", id, "fs")
+	require.NoError(t, os.WriteFile(filepath.Join(fsDir, filename), data, 0644))
+	require.NoError(t, o.Commit(ctx, chainID, key, opt))
+	return fsDir
+}
+
+func snapshotID(t *testing.T, ctx context.Context, o *snapshotter, key string) string {
+	t.Helper()
+	id, _ := snapshotIDInfo(t, ctx, o, key)
+	return id
+}
+
+func snapshotIDInfo(t *testing.T, ctx context.Context, o *snapshotter, key string) (string, snapshots.Info) {
+	t.Helper()
+	var (
+		id   string
+		info snapshots.Info
+	)
+	require.NoError(t, o.ms.WithTransaction(ctx, false, func(ctx context.Context) error {
+		var err error
+		id, info, _, err = storage.GetInfo(ctx, key)
+		return err
+	}))
+	return id, info
+}
+
+func newCacheSnapshotter(t *testing.T, opts ...Opt) *snapshotter {
+	t.Helper()
+	sn, err := NewSnapshotter(t.TempDir(), opts...)
+	require.NoError(t, err)
+	t.Cleanup(func() { sn.Close() })
+	return sn.(*snapshotter)
+}
+
+func requireCachedLayerSource(t *testing.T, ctx context.Context, o *snapshotter, key, cachedDir string) {
+	t.Helper()
+	id, info := snapshotIDInfo(t, ctx, o, key)
+
+	assert.Equal(t, map[string]string{
+		layerSourceKindLabel: string(layerSourceCache),
+		layerSourceRefLabel:  cachedDir,
+	}, privateLabels(info.Labels), "private labels must record only layer.source and layer.ref")
+
+	src, err := layerSourceFromInfo(info)
+	require.NoError(t, err, "the cache hit must be recorded as a layer source")
+	assert.Equal(t, layerSourceCache, src.Kind)
+	assert.True(t, filepath.IsAbs(src.Ref), "the recorded ref should be absolute")
+	assert.Equal(t, cachedDir, src.Ref)
+
+	_, err = os.Lstat(filepath.Join(o.root, "snapshots", id))
+	assert.ErrorIs(t, err, os.ErrNotExist, "a cached layer must not create a local snapshot directory")
+
+	path, resolved, err := o.resolveLayerDir(id, info)
+	require.NoError(t, err)
+	assert.Equal(t, cachedDir, path)
+	assert.False(t, resolved.owned(), "a cached directory is not this snapshot's to write")
+	assert.True(t, resolved.populated(), "a cached directory needs nothing applied into it")
+}
+
+func stageCacheHit(t *testing.T, ctx context.Context, o *snapshotter, target string, diffID digest.Digest) string {
+	t.Helper()
+	return stageCacheHitFrom(t, ctx, o, "", target, diffID)
+}
+
+func stageCacheHitFrom(t *testing.T, ctx context.Context, o *snapshotter, parent, target string, diffID digest.Digest) string {
+	t.Helper()
+	key := "extract-1 " + target
+	mounts, err := o.Prepare(ctx, key, parent, extractionOpt(target, diffID))
+	require.NoError(t, err, "cache hit must stage without an error")
+	require.NotEmpty(t, mounts, "a staged cache hit returns mounts")
+	for _, m := range mounts {
+		assert.True(t, m.ReadOnly(), "a staged cache hit returns read-only mounts")
+	}
+	return key
+}
+
+func TestCacheHit(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+
+	cacheDir := t.TempDir()
+	diffID := digest.Digest(cacheTestDiffID)
+	target := cacheTestChainID
+	payload := []byte("cached layer")
+	cachedDir := writeCacheLayer(t, cacheDir, "", target, diffID, "hello.txt", payload)
+
+	var wantUsage snapshots.Usage
+	func() {
+		cacheSn, err := NewSnapshotter(cacheDir)
+		require.NoError(t, err)
+		defer cacheSn.Close()
+		wantUsage, err = cacheSn.Usage(ctx, target)
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, wantUsage.Size, int64(len(payload)))
+		assert.GreaterOrEqual(t, wantUsage.Inodes, int64(2))
+	}()
+
+	o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+
+	key := stageCacheHit(t, ctx, o, target, diffID)
+
+	_, err := o.Stat(ctx, target)
+	assert.Error(t, err, "target chainID must not be committed before Commit")
+
+	requireCachedLayerSource(t, ctx, o, key, cachedDir)
+
+	activeUsage, err := o.Usage(ctx, key)
+	require.NoError(t, err)
+	assert.Equal(t, wantUsage, activeUsage)
+
+	require.NoError(t, o.Commit(ctx, target, key))
+	info, err := o.Stat(ctx, target)
+	require.NoError(t, err, "committed snapshot must exist under the target chainID")
+	assert.Equal(t, snapshots.KindCommitted, info.Kind)
+	assert.Equal(t, "", info.Parent)
+	requireCachedLayerSource(t, ctx, o, target, cachedDir)
+
+	committedUsage, err := o.Usage(ctx, target)
+	require.NoError(t, err)
+	assert.Equal(t, wantUsage, committedUsage)
+}
+
+func TestCacheUsageFromIndexAndDiskFallback(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+	diffID := digest.Digest(cacheTestDiffID)
+	target := cacheTestChainID
+
+	cacheDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(cacheDir, "snapshots"), 0755))
+
+	precomputedUsage := snapshots.Usage{Size: 123456, Inodes: 789}
+	ms, err := storage.NewMetaStore(filepath.Join(cacheDir, "metadata.db"))
+	require.NoError(t, err)
+	var committedID string
+	require.NoError(t, ms.WithTransaction(ctx, true, func(ctx context.Context) error {
+		labels := map[string]string{
+			snapshots.LabelSnapshotRef:    target,
+			snapshots.LabelSnapshotDiffID: diffID.String(),
+		}
+		if _, err := storage.CreateSnapshot(ctx, snapshots.KindActive, "prep", "", snapshots.WithLabels(labels)); err != nil {
+			return err
+		}
+		var err error
+		committedID, err = storage.CommitActive(ctx, "prep", target, precomputedUsage, snapshots.WithLabels(labels))
+		return err
+	}))
+	require.NoError(t, ms.Close())
+
+	cachedDir := filepath.Join(cacheDir, "snapshots", committedID, "fs")
+	require.NoError(t, os.MkdirAll(cachedDir, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(cachedDir, "hello.txt"), []byte("hello"), 0644))
+
+	du, err := fs.DiskUsage(ctx, cachedDir)
+	require.NoError(t, err)
+	wantDiskUsage := snapshots.Usage(du)
+	require.NotEqual(t, precomputedUsage, wantDiskUsage)
+
+	t.Run("from_loaded_cache_index", func(t *testing.T) {
+		o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+		key := stageCacheHit(t, ctx, o, target, diffID)
+		requireCachedLayerSource(t, ctx, o, key, cachedDir)
+
+		activeUsage, err := o.Usage(ctx, key)
+		require.NoError(t, err)
+		assert.Equal(t, precomputedUsage, activeUsage)
+
+		require.NoError(t, o.Commit(ctx, target, key))
+		requireCachedLayerSource(t, ctx, o, target, cachedDir)
+
+		committedUsage, err := o.Usage(ctx, target)
+		require.NoError(t, err)
+		assert.Equal(t, precomputedUsage, committedUsage)
+	})
+
+	t.Run("fallback_to_disk_usage_without_loaded_index", func(t *testing.T) {
+		primaryRoot := t.TempDir()
+
+		sn1, err := NewSnapshotter(primaryRoot, WithLayerContentCaches(cacheDir))
+		require.NoError(t, err)
+		key := stageCacheHit(t, ctx, sn1.(*snapshotter), target, diffID)
+		require.NoError(t, sn1.Close())
+
+		sn2, err := NewSnapshotter(primaryRoot, WithLayerContentCaches(cacheDir))
+		require.NoError(t, err)
+		defer sn2.Close()
+		fresh := sn2.(*snapshotter)
+		require.Nil(t, fresh.cacheIndices[0].Load())
+
+		activeUsage, err := fresh.Usage(ctx, key)
+		require.NoError(t, err)
+		assert.Equal(t, wantDiskUsage, activeUsage)
+		assert.Nil(t, fresh.cacheIndices[0].Load())
+
+		require.NoError(t, fresh.Commit(ctx, target, key))
+		assert.Nil(t, fresh.cacheIndices[0].Load())
+		requireCachedLayerSource(t, ctx, fresh, target, cachedDir)
+
+		committedUsage, err := fresh.Usage(ctx, target)
+		require.NoError(t, err)
+		assert.Equal(t, wantDiskUsage, committedUsage)
+	})
+}
+
+func TestCacheMiss(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+	diffID := digest.Digest(cacheTestDiffID)
+	target := cacheTestChainID
+
+	assertFellThrough := func(t *testing.T, o *snapshotter, mounts []mount.Mount, err error, wantRO bool) {
+		t.Helper()
+		require.NoError(t, err)
+		assert.NotEmpty(t, mounts, "a miss must return normal active-snapshot mounts")
+		for _, m := range mounts {
+			assert.Equal(t, wantRO, m.ReadOnly())
+		}
+		_, err = o.Stat(ctx, target)
+		assert.Error(t, err, "target chainID must not be committed on a miss")
+	}
+
+	t.Run("cache disabled", func(t *testing.T) {
+		o := newCacheSnapshotter(t)
+		mounts, err := o.Prepare(ctx, "extract-1 "+target, "", extractionOpt(target, diffID))
+		assertFellThrough(t, o, mounts, err, false)
+	})
+
+	t.Run("layer absent", func(t *testing.T) {
+		o := newCacheSnapshotter(t, WithLayerContentCaches(t.TempDir()))
+		mounts, err := o.Prepare(ctx, "extract-1 "+target, "", extractionOpt(target, diffID))
+		assertFellThrough(t, o, mounts, err, false)
+	})
+
+	t.Run("no extraction labels", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		writeCacheLayer(t, cacheDir, "", target, diffID, "hello.txt", []byte("cached"))
+		o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+		mounts, err := o.Prepare(ctx, "container-rootfs", "")
+		require.NoError(t, err)
+		assert.NotEmpty(t, mounts)
+		assert.False(t, mounts[0].ReadOnly())
+	})
+
+	t.Run("no extraction labels parented", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		parentChain := "sha256:0000000000000000000000000000000000000000000000000000000000000005"
+		parentDir := writeCacheLayer(t, cacheDir, "", parentChain, diffID, "hello.txt", []byte("cached"))
+		o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+
+		require.NoError(t, o.Commit(ctx, parentChain, stageCacheHit(t, ctx, o, parentChain, diffID)))
+
+		key := "container-rootfs"
+		mounts, err := o.Prepare(ctx, key, parentChain)
+		require.NoError(t, err)
+		require.Len(t, mounts, 1)
+		assert.False(t, mounts[0].ReadOnly(), "a Prepare without extraction labels must expose a writable overlay")
+		assert.Contains(t, mounts[0].Options, "lowerdir="+parentDir, "parent lowerdir must resolve to the cache entry")
+	})
+
+	t.Run("view is never short-circuited", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		writeCacheLayer(t, cacheDir, "", target, diffID, "hello.txt", []byte("cached"))
+		o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+		mounts, err := o.View(ctx, "view-1", "", extractionOpt(target, diffID))
+		assertFellThrough(t, o, mounts, err, true)
+	})
+}
+
+func TestCacheParentedStage(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+
+	var (
+		cacheDir     = t.TempDir()
+		parentDiffID = digest.Digest(cacheTestDiffID)
+		parentChain  = cacheTestChainID
+		childDiffID  = digest.Digest("sha256:0000000000000000000000000000000000000000000000000000000000000003")
+		childChain   = "sha256:0000000000000000000000000000000000000000000000000000000000000004"
+		childData    = []byte("fake child layer")
+	)
+	parentDir := writeCacheLayer(t, cacheDir, "", parentChain, parentDiffID, "base.txt", []byte("fake parent layer"))
+	childDir := writeCacheLayer(t, cacheDir, parentChain, childChain, childDiffID, "child.txt", childData)
+
+	o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+
+	require.NoError(t, o.Commit(ctx, parentChain, stageCacheHit(t, ctx, o, parentChain, parentDiffID)))
+
+	key := stageCacheHitFrom(t, ctx, o, parentChain, childChain, childDiffID)
+
+	mounts, err := o.Mounts(ctx, key)
+	require.NoError(t, err)
+	require.Len(t, mounts, 1)
+	assert.Equal(t, "overlay", mounts[0].Type)
+	assert.Contains(t, mounts[0].Options, "lowerdir="+childDir+":"+parentDir,
+		"both cached layers are in the lowerdir range, child on top")
+	assert.NotContains(t, strings.Join(mounts[0].Options, ","), "upperdir=",
+		"a staged snapshot does not have a writable layer")
+	assert.True(t, mounts[0].ReadOnly(), "the unpacker detects staging on the mount")
+
+	require.NoError(t, o.Commit(ctx, childChain, key))
+	info, err := o.Stat(ctx, childChain)
+	require.NoError(t, err)
+	assert.Equal(t, snapshots.KindCommitted, info.Kind)
+	assert.Equal(t, parentChain, info.Parent)
+
+	requireCachedLayerSource(t, ctx, o, childChain, childDir)
+	data, err := os.ReadFile(filepath.Join(childDir, "child.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, childData, data, "the cached layer must not be written through")
+}
+
+func TestCacheLayerSourceOutlivesCommit(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+
+	cacheDir := t.TempDir()
+	diffID := digest.Digest(cacheTestDiffID)
+	target := cacheTestChainID
+	cachedDir := writeCacheLayer(t, cacheDir, "", target, diffID, "hello.txt", []byte("cached"))
+
+	o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+
+	key := stageCacheHit(t, ctx, o, target, diffID)
+	require.NoError(t, o.Commit(ctx, target, key, snapshots.WithLabels(map[string]string{
+		snapshots.LabelSnapshotRef: target,
+	})))
+
+	requireCachedLayerSource(t, ctx, o, target, cachedDir)
+	_, info := snapshotIDInfo(t, ctx, o, target)
+	assert.Equal(t, target, info.Labels[snapshots.LabelSnapshotRef],
+		"the caller's own labels must survive too")
+
+	child := "sha256:0000000000000000000000000000000000000000000000000000000000000009"
+	mounts, err := o.Prepare(ctx, child, target)
+	require.NoError(t, err)
+	require.Len(t, mounts, 1)
+	assert.Contains(t, mounts[0].Options, "lowerdir="+cachedDir, "the parent is mounted from the cache")
+}
+
+func TestCacheLayerSourceSurvivesUpdate(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+
+	cacheDir := t.TempDir()
+	diffID := digest.Digest(cacheTestDiffID)
+	target := cacheTestChainID
+	cachedDir := writeCacheLayer(t, cacheDir, "", target, diffID, "hello.txt", []byte("cached"))
+
+	o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+
+	require.NoError(t, o.Commit(ctx, target, stageCacheHit(t, ctx, o, target, diffID)))
+
+	_, err := o.Update(ctx, snapshots.Info{
+		Name:   target,
+		Labels: map[string]string{"example.com/mine": "yes"},
+	})
+	require.NoError(t, err)
+
+	requireCachedLayerSource(t, ctx, o, target, cachedDir)
+	_, info := snapshotIDInfo(t, ctx, o, target)
+	assert.Equal(t, "yes", info.Labels["example.com/mine"], "the caller's update must still apply")
+
+	_, err = o.Update(ctx, snapshots.Info{
+		Name:   target,
+		Labels: map[string]string{layerSourceRefLabel: ""},
+	}, "labels."+layerSourceRefLabel)
+	require.NoError(t, err)
+	requireCachedLayerSource(t, ctx, o, target, cachedDir)
+}
+
+func TestCacheStaleLayer(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+
+	var (
+		cacheDir     = t.TempDir()
+		parentDiffID = digest.Digest(cacheTestDiffID)
+		parentChain  = cacheTestChainID
+		childDiffID  = digest.Digest("sha256:0000000000000000000000000000000000000000000000000000000000000003")
+		childChain   = "sha256:0000000000000000000000000000000000000000000000000000000000000004"
+	)
+	writeCacheLayer(t, cacheDir, "", parentChain, parentDiffID, "base.txt", []byte("base"))
+	childDir := writeCacheLayer(t, cacheDir, parentChain, childChain, childDiffID, "child.txt", []byte("child"))
+
+	o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+
+	require.NoError(t, o.Commit(ctx, parentChain, stageCacheHit(t, ctx, o, parentChain, parentDiffID)))
+	key := stageCacheHitFrom(t, ctx, o, parentChain, childChain, childDiffID)
+
+	require.NoError(t, os.RemoveAll(childDir))
+
+	_, err := o.Mounts(ctx, key)
+	require.Error(t, err, "an unresolvable layer source must not pass as populated content")
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	assert.ErrorContains(t, err, "layer_content_caches unmounted or modified after pull")
+
+	t.Run("parentless", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		diffID := digest.Digest(cacheTestDiffID)
+		cachedDir := writeCacheLayer(t, cacheDir, "", cacheTestChainID, diffID, "base.txt", []byte("base"))
+		o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+
+		key := stageCacheHit(t, ctx, o, cacheTestChainID, diffID)
+		require.NoError(t, os.RemoveAll(cachedDir))
+
+		mounts, err := o.Mounts(ctx, key)
+		require.Error(t, err, "an unresolvable layer source must not pass as populated content")
+		assert.ErrorIs(t, err, os.ErrNotExist)
+		assert.ErrorContains(t, err, "layer_content_caches unmounted or modified after pull")
+		assert.Nil(t, mounts, "no writable fallback may be handed out")
+	})
+
+	t.Run("detached after commit fails container prepare then recovers after remove", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		diffID := digest.Digest(cacheTestDiffID)
+		cachedDir := writeCacheLayer(t, cacheDir, "", cacheTestChainID, diffID, "base.txt", []byte("base"))
+		o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+
+		require.NoError(t, o.Commit(ctx, cacheTestChainID, stageCacheHit(t, ctx, o, cacheTestChainID, diffID)))
+
+		require.NoError(t, os.RemoveAll(cachedDir))
+
+		_, err := o.Prepare(ctx, "container-rootfs", cacheTestChainID)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, os.ErrNotExist)
+		assert.ErrorContains(t, err, "layer_content_caches unmounted or modified after pull")
+
+		require.NoError(t, o.Remove(ctx, cacheTestChainID))
+		mounts, err := o.Prepare(ctx, "extract-retry "+cacheTestChainID, "", extractionOpt(cacheTestChainID, diffID))
+		require.NoError(t, err)
+		require.Len(t, mounts, 1)
+		assert.False(t, mounts[0].ReadOnly(), "retry after removing stale snapshot must fall back to writable local mount")
+	})
+}
+
+func TestCacheStaleLayerCommit(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+
+	cacheDir := t.TempDir()
+	diffID := digest.Digest(cacheTestDiffID)
+	target := cacheTestChainID
+	cachedDir := writeCacheLayer(t, cacheDir, "", target, diffID, "base.txt", []byte("base"))
+
+	o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+
+	key := stageCacheHit(t, ctx, o, target, diffID)
+
+	require.NoError(t, os.RemoveAll(cachedDir))
+
+	err := o.Commit(ctx, target, key)
+	require.Error(t, err, "an unresolvable layer source must not be committed")
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	assert.ErrorContains(t, err, "layer_content_caches unmounted or modified after pull")
+
+	_, err = o.Stat(ctx, target)
+	assert.Error(t, err, "the layer must not be committed")
+}
+
+func TestCacheRemove(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+
+	cacheDir := t.TempDir()
+	diffID := digest.Digest(cacheTestDiffID)
+	target := cacheTestChainID
+	cachedDir := writeCacheLayer(t, cacheDir, "", target, diffID, "base.txt", []byte("base"))
+
+	o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+
+	key := stageCacheHit(t, ctx, o, target, diffID)
+	require.NoError(t, o.Commit(ctx, target, key))
+
+	snapDir := filepath.Join(o.root, "snapshots", snapshotID(t, ctx, o, target))
+	_, err := os.Lstat(snapDir)
+	assert.ErrorIs(t, err, os.ErrNotExist, "cached snapshot should not create a local snapshot dir")
+
+	require.NoError(t, o.Remove(ctx, target))
+
+	_, err = os.Lstat(snapDir)
+	assert.ErrorIs(t, err, os.ErrNotExist, "snapshot dir should remain absent")
+	_, err = os.Stat(filepath.Join(cachedDir, "base.txt"))
+	require.NoError(t, err, "cache layer directory must be untouched by Remove")
+}
+
+func TestLinkedLayerDirIsNotOurs(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+
+	o := newCacheSnapshotter(t)
+
+	shared := filepath.Join(t.TempDir(), "shared-fs")
+	require.NoError(t, os.MkdirAll(shared, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(shared, "secret"), []byte("not ours to touch"), 0644))
+
+	key := "extract-1 linked"
+	_, err := o.Prepare(ctx, key, "")
+	require.NoError(t, err)
+	id := snapshotID(t, ctx, o, key)
+	localFS := filepath.Join(o.root, "snapshots", id, "fs")
+	require.NoError(t, os.RemoveAll(localFS))
+	require.NoError(t, os.Symlink(shared, localFS))
+
+	target := cacheTestChainID
+	err = o.Commit(ctx, target, key)
+	require.Error(t, err, "a linked layer directory must not be committed as the snapshot's own")
+	assert.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+
+	require.NoError(t, o.Remove(ctx, key))
+	_, err = os.Lstat(localFS)
+	assert.ErrorIs(t, err, os.ErrNotExist, "the snapshot, and its link, are gone")
+	data, err := os.ReadFile(filepath.Join(shared, "secret"))
+	require.NoError(t, err)
+	assert.Equal(t, "not ours to touch", string(data), "the link target must survive removal")
+}
+
+func TestCacheMultipleDirs(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+	diffID := digest.Digest(cacheTestDiffID)
+	target := cacheTestChainID
+
+	stagedDir := func(t *testing.T, o *snapshotter, key string) string {
+		t.Helper()
+		_, info := snapshotIDInfo(t, ctx, o, key)
+		src, err := layerSourceFromInfo(info)
+		require.NoError(t, err)
+		return src.Ref
+	}
+
+	t.Run("first cache with the layer wins", func(t *testing.T) {
+		first, second := t.TempDir(), t.TempDir()
+		firstDir := writeCacheLayer(t, first, "", target, diffID, "first.txt", []byte("from first"))
+		writeCacheLayer(t, second, "", target, diffID, "second.txt", []byte("from second"))
+
+		o := newCacheSnapshotter(t, WithLayerContentCaches(first, second))
+		key := stageCacheHit(t, ctx, o, target, diffID)
+		assert.Equal(t, firstDir, stagedDir(t, o, key))
+	})
+
+	t.Run("falls through to a later cache", func(t *testing.T) {
+		empty, populated := t.TempDir(), t.TempDir()
+		secondDir := writeCacheLayer(t, populated, "", target, diffID, "second.txt", []byte("from second"))
+
+		o := newCacheSnapshotter(t, WithLayerContentCaches(empty, populated))
+		key := stageCacheHit(t, ctx, o, target, diffID)
+		assert.Equal(t, secondDir, stagedDir(t, o, key))
+	})
+
+	t.Run("miss in every cache falls back to a writable snapshot", func(t *testing.T) {
+		o := newCacheSnapshotter(t, WithLayerContentCaches(
+			filepath.Join(t.TempDir(), "missing"), t.TempDir(), t.TempDir()))
+
+		mounts, err := o.Prepare(ctx, "extract-1 "+target, "", extractionOpt(target, diffID))
+		require.NoError(t, err)
+		require.NotEmpty(t, mounts)
+		for _, m := range mounts {
+			assert.False(t, m.ReadOnly(), "a miss in every cache must return writable mounts")
+		}
+		_, err = o.Stat(ctx, target)
+		assert.Error(t, err, "target chainID must not be committed on a miss")
+	})
+}
+
+func TestCacheLayouts(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+	diffID := digest.Digest(cacheTestDiffID)
+	target := cacheTestChainID
+
+	t.Run("overlayfs snapshotter root path", func(t *testing.T) {
+		cacheRoot := t.TempDir()
+		cachedDir := writeCacheLayer(t, cacheRoot, "", target, diffID, "hello.txt", []byte("cached"))
+
+		for _, tc := range []struct {
+			name string
+			path string
+		}{
+			{"clean", cacheRoot},
+			{"trailing_slash", cacheRoot + "/"},
+			{"trailing_dot", cacheRoot + "/."},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				o := newCacheSnapshotter(t, WithLayerContentCaches(tc.path))
+				key := stageCacheHit(t, ctx, o, target, diffID)
+				requireCachedLayerSource(t, ctx, o, key, cachedDir)
+			})
+		}
+	})
+
+	t.Run("containerd root directory path", func(t *testing.T) {
+		containerdRoot := t.TempDir()
+		pluginRoot := filepath.Join(containerdRoot, "io.containerd.snapshotter.v1.overlayfs")
+		cachedDir := writeCacheLayer(t, pluginRoot, "", target, diffID, "hello.txt", []byte("cached"))
+
+		for _, tc := range []struct {
+			name string
+			path string
+		}{
+			{"clean", containerdRoot},
+			{"trailing_slash", containerdRoot + "/"},
+			{"trailing_dot", containerdRoot + "/."},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				o := newCacheSnapshotter(t, WithLayerContentCaches(tc.path))
+				key := stageCacheHit(t, ctx, o, target, diffID)
+				requireCachedLayerSource(t, ctx, o, key, cachedDir)
+			})
+		}
+	})
+
+	t.Run("snapshots subdirectory does not probe parent metadata.db", func(t *testing.T) {
+		cacheRoot := t.TempDir()
+		writeCacheLayer(t, cacheRoot, "", target, diffID, "hello.txt", []byte("cached"))
+		snapshotsPath := filepath.Join(cacheRoot, "snapshots")
+
+		o := newCacheSnapshotter(t, WithLayerContentCaches(snapshotsPath))
+		mounts, err := o.Prepare(ctx, "extract-1 "+target, "", extractionOpt(target, diffID))
+		require.NoError(t, err)
+		require.Len(t, mounts, 1)
+		assert.False(t, mounts[0].ReadOnly(), "snapshots subdirectory without its own metadata.db must be treated as a miss")
+	})
+}
+
+func TestCacheUpperdirLabel(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+	cacheDir := t.TempDir()
+	diffID := digest.Digest(cacheTestDiffID)
+	target := cacheTestChainID
+	cachedDir := writeCacheLayer(t, cacheDir, "", target, diffID, "hello.txt", []byte("cached"))
+
+	o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir), WithUpperdirLabel)
+	key := stageCacheHit(t, ctx, o, target, diffID)
+	require.NoError(t, o.Commit(ctx, target, key))
+
+	info, err := o.Stat(ctx, target)
+	require.NoError(t, err)
+	assert.Equal(t, cachedDir, info.Labels[upperdirKey])
+
+	updated, err := o.Update(ctx, snapshots.Info{
+		Name:   target,
+		Labels: map[string]string{"custom": "val"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, cachedDir, updated.Labels[upperdirKey])
+
+	var walkedUpperdir string
+	require.NoError(t, o.Walk(ctx, func(ctx context.Context, wi snapshots.Info) error {
+		if wi.Name == target {
+			walkedUpperdir = wi.Labels[upperdirKey]
+		}
+		return nil
+	}))
+	assert.Equal(t, cachedDir, walkedUpperdir)
+}
+
+func TestCacheDirMustBeAbsolute(t *testing.T) {
+	for _, dir := range []string{"relative-cache", "./cache", "", "a/b"} {
+		t.Run(strconv.Quote(dir), func(t *testing.T) {
+			_, err := NewSnapshotter(t.TempDir(), WithLayerContentCaches(dir))
+			assert.ErrorContains(t, err, "must be an absolute path")
+		})
+	}
+	for _, dir := range []string{"/mnt/cache:v1", "/mnt/cache,v1", "/mnt/a:b/c", `/mnt/cache\v1`} {
+		t.Run(strconv.Quote(dir), func(t *testing.T) {
+			_, err := NewSnapshotter(t.TempDir(), WithLayerContentCaches(dir))
+			assert.ErrorContains(t, err, `must not contain ':', ',', or '\'`)
+		})
+	}
+}
+
+func TestCacheEmptyMetadataDB(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+	diffID := digest.Digest(cacheTestDiffID)
+	target := cacheTestChainID
+
+	emptyCache := filepath.Join(t.TempDir(), "empty-bolt-cache")
+	require.NoError(t, os.MkdirAll(filepath.Join(emptyCache, "snapshots"), 0755))
+	bdb, err := bolt.Open(filepath.Join(emptyCache, "metadata.db"), 0600, nil)
+	require.NoError(t, err)
+	require.NoError(t, bdb.Close())
+
+	o := newCacheSnapshotter(t, WithLayerContentCaches(emptyCache))
+	mounts, err := o.Prepare(ctx, "extract-1 "+target, "", extractionOpt(target, diffID))
+	require.NoError(t, err)
+	require.NotEmpty(t, mounts)
+	assert.False(t, mounts[0].ReadOnly(), "empty cache must fall back to a writable snapshot")
+}
+
+func TestCacheMalformedAndTransitiveEntries(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+	diffID := digest.Digest(cacheTestDiffID)
+	target := cacheTestChainID
+
+	t.Run("malformed layer source does not mount empty fs", func(t *testing.T) {
+		cacheDir := filepath.Join(t.TempDir(), "malformed-cache")
+		require.NoError(t, os.MkdirAll(filepath.Join(cacheDir, "snapshots"), 0755))
+
+		ms, err := storage.NewMetaStore(filepath.Join(cacheDir, "metadata.db"))
+		require.NoError(t, err)
+		var committedID string
+		require.NoError(t, ms.WithTransaction(ctx, true, func(ctx context.Context) error {
+			labels := map[string]string{
+				snapshots.LabelSnapshotRef:    target,
+				snapshots.LabelSnapshotDiffID: diffID.String(),
+				layerSourceKindLabel:          "future-source",
+			}
+			s, err := storage.CreateSnapshot(ctx, snapshots.KindActive, "prep", "", snapshots.WithLabels(labels))
+			if err != nil {
+				return err
+			}
+			committedID, err = storage.CommitActive(ctx, "prep", target, snapshots.Usage{}, snapshots.WithLabels(labels))
+			if err != nil {
+				return err
+			}
+			_ = s
+			return nil
+		}))
+		require.NoError(t, ms.Close())
+
+		emptyCacheFS := filepath.Join(cacheDir, "snapshots", committedID, "fs")
+		require.NoError(t, os.MkdirAll(emptyCacheFS, 0755))
+
+		o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+		mounts, err := o.Prepare(ctx, "extract-1 "+target, "", extractionOpt(target, diffID))
+		require.NoError(t, err)
+		require.Len(t, mounts, 1)
+		assert.False(t, mounts[0].ReadOnly(), "malformed cache entry must fall back to writable extraction")
+		assert.NotEqual(t, emptyCacheFS, mounts[0].Source, "must never mount empty cache fs directory")
+	})
+
+	t.Run("transitive cache entry is skipped", func(t *testing.T) {
+		upstreamCache := t.TempDir()
+		writeCacheLayer(t, upstreamCache, "", target, diffID, "hello.txt", []byte("upstream"))
+
+		middleCache := filepath.Join(t.TempDir(), "middle-cache")
+		func() {
+			sn, err := NewSnapshotter(middleCache, WithLayerContentCaches(upstreamCache))
+			require.NoError(t, err)
+			defer sn.Close()
+			mid := sn.(*snapshotter)
+			key := stageCacheHit(t, ctx, mid, target, diffID)
+			require.NoError(t, mid.Commit(ctx, target, key, extractionOpt(target, diffID)))
+		}()
+
+		primary := newCacheSnapshotter(t, WithLayerContentCaches(middleCache))
+		mounts, err := primary.Prepare(ctx, "extract-1 "+target, "", extractionOpt(target, diffID))
+		require.NoError(t, err)
+		require.Len(t, mounts, 1)
+		assert.False(t, mounts[0].ReadOnly(), "transitive cache entry must not be re-exported")
+	})
+
+	t.Run("symlinked fs directory in cache is rejected", func(t *testing.T) {
+		cacheDir := filepath.Join(t.TempDir(), "symlink-cache")
+		cachedDir := writeCacheLayer(t, cacheDir, "", target, diffID, "hello.txt", []byte("cached"))
+
+		outsideDir := filepath.Join(t.TempDir(), "outside")
+		require.NoError(t, os.MkdirAll(outsideDir, 0755))
+		require.NoError(t, os.RemoveAll(cachedDir))
+		require.NoError(t, os.Symlink(outsideDir, cachedDir))
+
+		o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+		mounts, err := o.Prepare(ctx, "extract-1 "+target, "", extractionOpt(target, diffID))
+		require.NoError(t, err)
+		require.Len(t, mounts, 1)
+		assert.False(t, mounts[0].ReadOnly(), "symlinked cache fs must not be mounted as a cache hit")
+	})
+}
+
+func TestCacheProvisionedAfterStartupAndLegacyName(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+
+	lateCache := filepath.Join(t.TempDir(), "late-cache")
+	diffID0 := digest.FromString("late-layer-0")
+	chainID0 := identity.ChainID([]digest.Digest{diffID0}).String()
+	diffID1 := digest.FromString("late-layer-1")
+	chainID1 := identity.ChainID([]digest.Digest{diffID0, diffID1}).String()
+	diffID2 := digest.FromString("legacy-name-layer")
+	chainID2 := identity.ChainID([]digest.Digest{diffID2}).String()
+
+	o := newCacheSnapshotter(t, WithLayerContentCaches(lateCache))
+
+	missBefore, err := o.Prepare(ctx, "extract-miss-before-mount "+chainID0, "", extractionOpt(chainID0, diffID0))
+	require.NoError(t, err)
+	assert.False(t, missBefore[0].ReadOnly())
+	require.NoError(t, o.Remove(ctx, "extract-miss-before-mount "+chainID0))
+
+	dir0 := writeCacheLayer(t, lateCache, "", chainID0, diffID0, "zero.txt", []byte("0"))
+	var dir2 string
+	func() {
+		sn, err := NewSnapshotter(lateCache)
+		require.NoError(t, err)
+		defer sn.Close()
+		cs := sn.(*snapshotter)
+		_, err = cs.Prepare(ctx, "prep-legacy", "")
+		require.NoError(t, err)
+		dir2 = filepath.Join(cs.root, "snapshots", snapshotID(t, ctx, cs, "prep-legacy"), "fs")
+		require.NoError(t, os.WriteFile(filepath.Join(dir2, "legacy.txt"), []byte("legacy"), 0644))
+		require.NoError(t, cs.Commit(ctx, "default/42/"+chainID2, "prep-legacy", snapshots.WithLabels(map[string]string{
+			snapshots.LabelSnapshotDiffID: diffID2.String(),
+		})))
+	}()
+
+	key0 := stageCacheHit(t, ctx, o, chainID0, diffID0)
+	requireCachedLayerSource(t, ctx, o, key0, dir0)
+	require.NoError(t, o.Commit(ctx, chainID0, key0))
+
+	require.NoError(t, os.Remove(filepath.Join(lateCache, "metadata.db")))
+
+	missMounts, err := o.Prepare(ctx, "extract-miss-after-index "+chainID1, chainID0, extractionOpt(chainID1, diffID1))
+	require.NoError(t, err)
+	assert.False(t, missMounts[0].ReadOnly())
+	require.NoError(t, o.Remove(ctx, "extract-miss-after-index "+chainID1))
+
+	key2 := stageCacheHit(t, ctx, o, chainID2, diffID2)
+	requireCachedLayerSource(t, ctx, o, key2, dir2)
+}
+
+func TestCacheCreateSnapshotRollbackOnMountFailure(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+
+	cacheDir := t.TempDir()
+	diffID0 := digest.FromString("rollback-layer-0")
+	chainID0 := identity.ChainID([]digest.Digest{diffID0}).String()
+	diffID1 := digest.FromString("rollback-layer-1")
+	chainID1 := identity.ChainID([]digest.Digest{diffID0, diffID1}).String()
+
+	grandparentDir := writeCacheLayer(t, cacheDir, "", chainID0, diffID0, "gp.txt", []byte("gp"))
+	_ = writeCacheLayer(t, cacheDir, chainID0, chainID1, diffID1, "parent.txt", []byte("parent"))
+
+	o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+	require.NoError(t, o.Commit(ctx, chainID0, stageCacheHit(t, ctx, o, chainID0, diffID0)))
+	require.NoError(t, o.Commit(ctx, chainID1, stageCacheHitFrom(t, ctx, o, chainID0, chainID1, diffID1)))
+
+	require.NoError(t, os.RemoveAll(grandparentDir))
+
+	mounts, err := o.Prepare(ctx, "child-rootfs", chainID1)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	assert.Nil(t, mounts)
+
+	_, err = o.Stat(ctx, "child-rootfs")
+	assert.ErrorIs(t, err, errdefs.ErrNotFound, "failed Prepare must roll back metadata.db")
+
+	require.NoError(t, o.Remove(ctx, chainID1), "parent snapshot must remain removable after rolled-back Prepare")
+
+	entries, err := os.ReadDir(filepath.Join(o.root, "snapshots"))
+	require.NoError(t, err)
+	assert.Empty(t, entries, "no local snapshot directories should remain on disk")
+}
+
+type hookMetaStore struct {
+	MetaStore
+	afterWriteTx func(err error)
+}
+
+func (h *hookMetaStore) WithTransaction(ctx context.Context, writable bool, fn storage.TransactionCallback) error {
+	err := h.MetaStore.WithTransaction(ctx, writable, fn)
+	if writable && h.afterWriteTx != nil {
+		h.afterWriteTx(err)
+	}
+	return err
+}
+
+func TestCacheCreateSnapshotRollbackReclaimsNumericDirBeforeUnlock(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+
+	cacheDir := t.TempDir()
+	diffID0 := digest.FromString("race-layer-0")
+	chainID0 := identity.ChainID([]digest.Digest{diffID0}).String()
+	diffID1 := digest.FromString("race-layer-1")
+	chainID1 := identity.ChainID([]digest.Digest{diffID0, diffID1}).String()
+
+	grandparentDir := writeCacheLayer(t, cacheDir, "", chainID0, diffID0, "gp.txt", []byte("gp"))
+	_ = writeCacheLayer(t, cacheDir, chainID0, chainID1, diffID1, "parent.txt", []byte("parent"))
+
+	o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+	require.NoError(t, o.Commit(ctx, chainID0, stageCacheHit(t, ctx, o, chainID0, diffID0)))
+	require.NoError(t, o.Commit(ctx, chainID1, stageCacheHitFrom(t, ctx, o, chainID0, chainID1, diffID1)))
+
+	require.NoError(t, os.RemoveAll(grandparentDir))
+
+	baseMS := o.ms
+	var (
+		hookRan     bool
+		cleanupDirs []string
+		liveID      string
+		hook        *hookMetaStore
+	)
+	hook = &hookMetaStore{
+		MetaStore: baseMS,
+		afterWriteTx: func(txErr error) {
+			if txErr == nil {
+				return
+			}
+			hook.afterWriteTx = nil
+			hookRan = true
+
+			snapshotsDir := filepath.Join(o.root, "snapshots")
+			entries, err := os.ReadDir(snapshotsDir)
+			require.NoError(t, err)
+			for _, e := range entries {
+				assert.True(t, strings.HasPrefix(e.Name(), "new-"),
+					"rolled-back snapshot directory %q must be moved off its numeric ID before unlock", e.Name())
+			}
+
+			cleanupDirs, err = o.cleanupDirectories(ctx)
+			require.NoError(t, err)
+
+			_, err = o.Prepare(ctx, "live-child", "")
+			require.NoError(t, err)
+			liveID = snapshotID(t, ctx, o, "live-child")
+			livePath := filepath.Join(snapshotsDir, liveID)
+			assert.NotContains(t, cleanupDirs, livePath,
+				"concurrent Cleanup must not queue the reused numeric snapshot ID")
+		},
+	}
+	o.ms = hook
+
+	_, err := o.Prepare(ctx, "failing-child", chainID1)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	require.True(t, hookRan, "expected rollback hook to run")
+
+	for _, dir := range cleanupDirs {
+		require.NoError(t, os.RemoveAll(dir))
+	}
+
+	liveFS := filepath.Join(o.root, "snapshots", liveID, "fs")
+	fi, err := os.Lstat(liveFS)
+	require.NoError(t, err, "live snapshot reusing rolled-back ID must survive concurrent Cleanup")
+	assert.True(t, fi.IsDir())
+}
+
+func TestCacheDowngradeFailsMissingLocalFS(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+
+	cacheDir := t.TempDir()
+	diffID := digest.FromString("downgrade-layer")
+	chainID := identity.ChainID([]digest.Digest{diffID}).String()
+	_ = writeCacheLayer(t, cacheDir, "", chainID, diffID, "hello.txt", []byte("hi"))
+
+	o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+
+	// Strip private labels directly in storage to simulate a pre-cache
+	// containerd version that ignores io.containerd.overlayfs.v1/* labels.
+	stripPrivateLabels := func(t *testing.T, key string) {
+		t.Helper()
+		require.NoError(t, o.ms.WithTransaction(ctx, true, func(ctx context.Context) error {
+			_, info, _, err := storage.GetInfo(ctx, key)
+			if err != nil {
+				return err
+			}
+			delete(info.Labels, layerSourceKindLabel)
+			delete(info.Labels, layerSourceRefLabel)
+			_, err = storage.UpdateInfo(ctx, info, "labels")
+			return err
+		}))
+	}
+
+	keyCommitted := stageCacheHit(t, ctx, o, chainID, diffID)
+	require.NoError(t, o.Commit(ctx, chainID, keyCommitted))
+	stripPrivateLabels(t, chainID)
+
+	_, err := o.Prepare(ctx, "child-after-downgrade", chainID)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, os.ErrNotExist, "preparing a child on a cached snapshot after downgrade must fail with ENOENT")
+
+	require.NoError(t, o.Remove(ctx, chainID), "removing a cached snapshot after downgrade must succeed")
+
+	keyActive := stageCacheHit(t, ctx, o, chainID, diffID)
+	stripPrivateLabels(t, keyActive)
+
+	_, err = o.Mounts(ctx, keyActive)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, os.ErrNotExist, "Mounts on a cached snapshot after downgrade must fail with ENOENT")
+
+	err = o.Commit(ctx, chainID, keyActive)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, os.ErrNotExist, "Commit on a cached snapshot after downgrade must fail with ENOENT")
+
+	require.NoError(t, o.Remove(ctx, keyActive), "removing an active cached snapshot after downgrade must succeed")
+}
+
+func TestCacheStrictIndexingAndLegacyDiffIDVerification(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+
+	cacheDir := t.TempDir()
+	rootDiff := digest.FromString("legacy-root-diff")
+	rootChain := identity.ChainID([]digest.Digest{rootDiff})
+	childDiff := digest.FromString("legacy-child-diff")
+	childChain := identity.ChainID([]digest.Digest{rootDiff, childDiff})
+	wrongDiff := digest.FromString("wrong-diff")
+	multiSlashDiff := digest.FromString("multislash-diff")
+	multiSlashChain := identity.ChainID([]digest.Digest{multiSlashDiff})
+
+	var rootDir, childDir string
+	func() {
+		sn, err := NewSnapshotter(cacheDir)
+		require.NoError(t, err)
+		defer sn.Close()
+		cs := sn.(*snapshotter)
+
+		rootKey := "default/10/" + rootChain.String()
+		_, err = cs.Prepare(ctx, "prep-root", "")
+		require.NoError(t, err)
+		rootDir = filepath.Join(cs.root, "snapshots", snapshotID(t, ctx, cs, "prep-root"), "fs")
+		require.NoError(t, os.WriteFile(filepath.Join(rootDir, "root.txt"), []byte("root"), 0644))
+		require.NoError(t, cs.Commit(ctx, rootKey, "prep-root"))
+
+		childKey := "default/11/" + childChain.String()
+		_, err = cs.Prepare(ctx, "prep-child", rootKey)
+		require.NoError(t, err)
+		childDir = filepath.Join(cs.root, "snapshots", snapshotID(t, ctx, cs, "prep-child"), "fs")
+		require.NoError(t, os.WriteFile(filepath.Join(childDir, "child.txt"), []byte("child"), 0644))
+		require.NoError(t, cs.Commit(ctx, childKey, "prep-child"))
+
+		_, err = cs.Prepare(ctx, "prep-multi", "")
+		require.NoError(t, err)
+		require.NoError(t, cs.Commit(ctx, "default/12/custom/"+multiSlashChain.String(), "prep-multi"))
+	}()
+
+	o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+
+	mounts, err := o.Prepare(ctx, "extract-wrong-root "+rootChain.String(), "", extractionOpt(rootChain.String(), wrongDiff))
+	require.NoError(t, err)
+	assert.False(t, mounts[0].ReadOnly(), "legacy root layer must reject mismatched diffID")
+	require.NoError(t, o.Remove(ctx, "extract-wrong-root "+rootChain.String()))
+
+	keyRoot := stageCacheHit(t, ctx, o, rootChain.String(), rootDiff)
+	requireCachedLayerSource(t, ctx, o, keyRoot, rootDir)
+	require.NoError(t, o.Commit(ctx, rootChain.String(), keyRoot))
+
+	mounts, err = o.Prepare(ctx, "extract-wrong-child "+childChain.String(), rootChain.String(), extractionOpt(childChain.String(), wrongDiff))
+	require.NoError(t, err)
+	assert.False(t, mounts[0].ReadOnly(), "legacy child layer must reject mismatched diffID")
+	require.NoError(t, o.Remove(ctx, "extract-wrong-child "+childChain.String()))
+
+	keyChild := stageCacheHitFrom(t, ctx, o, rootChain.String(), childChain.String(), childDiff)
+	requireCachedLayerSource(t, ctx, o, keyChild, childDir)
+
+	mounts, err = o.Prepare(ctx, "extract-multi "+multiSlashChain.String(), "", extractionOpt(multiSlashChain.String(), multiSlashDiff))
+	require.NoError(t, err)
+	assert.False(t, mounts[0].ReadOnly(), "multi-slash snapshot name must not be indexed as a cached layer")
+}
+
+func TestCacheIntermediateSymlinksRejected(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+	diffID := digest.FromString("intermediate-symlink-layer")
+	target := identity.ChainID([]digest.Digest{diffID}).String()
+
+	t.Run("symlinked snapshot id directory is rejected", func(t *testing.T) {
+		cacheDir := filepath.Join(t.TempDir(), "id-symlink-cache")
+		cachedDir := writeCacheLayer(t, cacheDir, "", target, diffID, "hello.txt", []byte("cached"))
+		idDir := filepath.Dir(cachedDir)
+
+		outside := filepath.Join(t.TempDir(), "outside-id")
+		require.NoError(t, os.MkdirAll(filepath.Join(outside, "fs"), 0755))
+		require.NoError(t, os.RemoveAll(idDir))
+		require.NoError(t, os.Symlink(outside, idDir))
+
+		o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+		mounts, err := o.Prepare(ctx, "extract-1 "+target, "", extractionOpt(target, diffID))
+		require.NoError(t, err)
+		require.Len(t, mounts, 1)
+		assert.False(t, mounts[0].ReadOnly(), "symlinked snapshot <id> dir must be rejected")
+	})
+
+	t.Run("symlinked snapshots directory is rejected", func(t *testing.T) {
+		cacheDir := filepath.Join(t.TempDir(), "snaps-symlink-cache")
+		cachedDir := writeCacheLayer(t, cacheDir, "", target, diffID, "hello.txt", []byte("cached"))
+		id := filepath.Base(filepath.Dir(cachedDir))
+		snapsDir := filepath.Join(cacheDir, "snapshots")
+
+		outsideSnaps := filepath.Join(t.TempDir(), "outside-snaps")
+		require.NoError(t, os.MkdirAll(filepath.Join(outsideSnaps, id, "fs"), 0755))
+		require.NoError(t, os.RemoveAll(snapsDir))
+		require.NoError(t, os.Symlink(outsideSnaps, snapsDir))
+
+		o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+		mounts, err := o.Prepare(ctx, "extract-1 "+target, "", extractionOpt(target, diffID))
+		require.NoError(t, err)
+		require.Len(t, mounts, 1)
+		assert.False(t, mounts[0].ReadOnly(), "symlinked snapshots dir must be rejected")
+	})
+}
+
+type failOnApply struct {
+	t *testing.T
+}
+
+func (f failOnApply) Apply(_ context.Context, desc ocispec.Descriptor, _ []mount.Mount, _ ...diff.ApplyOpt) (ocispec.Descriptor, error) {
+	f.t.Errorf("Apply must not be called for cached layer %s", desc.Digest)
+	return ocispec.Descriptor{}, fmt.Errorf("unexpected Apply call for %s", desc.Digest)
+}
+
+type populateApplier struct {
+	t       *testing.T
+	diffIDs map[digest.Digest]digest.Digest
+	files   map[digest.Digest]string
+}
+
+func (p populateApplier) Apply(_ context.Context, desc ocispec.Descriptor, mounts []mount.Mount, _ ...diff.ApplyOpt) (ocispec.Descriptor, error) {
+	name, ok := p.files[desc.Digest]
+	if !ok {
+		if p.t != nil {
+			p.t.Errorf("Apply must not be called for cached layer %s", desc.Digest)
+		}
+		return ocispec.Descriptor{}, fmt.Errorf("unexpected Apply call for %s", desc.Digest)
+	}
+	targetDir := mounts[0].Source
+	if mounts[0].Type == "overlay" {
+		for _, opt := range mounts[0].Options {
+			if after, ok := strings.CutPrefix(opt, "upperdir="); ok {
+				targetDir = after
+				break
+			}
+		}
+	}
+	if err := os.WriteFile(filepath.Join(targetDir, name), []byte(name), 0644); err != nil {
+		return ocispec.Descriptor{}, err
+	}
+	return ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageLayer,
+		Digest:    p.diffIDs[desc.Digest],
+		Size:      int64(len(name)),
+	}, nil
+}
+
+func TestCacheUnpackIntegration(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+
+	diffID0 := digest.FromString("layer-0-uncompressed")
+	diffID1 := digest.FromString("layer-1-uncompressed")
+	diffIDs := []digest.Digest{diffID0, diffID1}
+	chainIDs := identity.ChainIDs(slices.Clone(diffIDs))
+
+	layer0Bytes := "layer-0-compressed"
+	layer0Desc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageLayerGzip,
+		Digest:    digest.FromString(layer0Bytes),
+		Size:      int64(len(layer0Bytes)),
+	}
+	layer1Bytes := "layer-1-compressed"
+	layer1Desc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageLayerGzip,
+		Digest:    digest.FromString(layer1Bytes),
+		Size:      int64(len(layer1Bytes)),
+	}
+	layers := []ocispec.Descriptor{layer0Desc, layer1Desc}
+
+	imgConfig := ocispec.Image{
+		Platform: ocispec.Platform{OS: "linux", Architecture: "amd64"},
+		RootFS: ocispec.RootFS{
+			Type:    "layers",
+			DiffIDs: diffIDs,
+		},
+	}
+	configBytes, err := json.Marshal(imgConfig)
+	require.NoError(t, err)
+	configDesc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageConfig,
+		Digest:    digest.FromBytes(configBytes),
+		Size:      int64(len(configBytes)),
+	}
+
+	manifest := ocispec.Manifest{
+		Config: configDesc,
+		Layers: layers,
+	}
+	manifestBytes, err := json.Marshal(manifest)
+	require.NoError(t, err)
+	manifestDesc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageManifest,
+		Digest:    digest.FromBytes(manifestBytes),
+		Size:      int64(len(manifestBytes)),
+	}
+
+	writeImageBlobs := func(t *testing.T, cs content.Store, includeLayer0, includeLayer1 bool) {
+		t.Helper()
+		require.NoError(t, content.WriteBlob(ctx, cs, "config", strings.NewReader(string(configBytes)), configDesc))
+		require.NoError(t, content.WriteBlob(ctx, cs, "manifest", strings.NewReader(string(manifestBytes)), manifestDesc))
+		if includeLayer0 {
+			require.NoError(t, content.WriteBlob(ctx, cs, "layer0", strings.NewReader(layer0Bytes), layer0Desc))
+		}
+		if includeLayer1 {
+			require.NoError(t, content.WriteBlob(ctx, cs, "layer1", strings.NewReader(layer1Bytes), layer1Desc))
+		}
+	}
+
+	populateCache := func(t *testing.T, numLayers int) (string, string) {
+		t.Helper()
+		dir := t.TempDir()
+		overlayRoot := filepath.Join(dir, "io.containerd.snapshotter.v1.overlayfs")
+
+		pDiffIDs := diffIDs[:numLayers]
+		pLayers := layers[:numLayers]
+		pImgCfg := ocispec.Image{
+			Platform: ocispec.Platform{OS: "linux", Architecture: "amd64"},
+			RootFS:   ocispec.RootFS{Type: "layers", DiffIDs: pDiffIDs},
+		}
+		pCfgBytes, err := json.Marshal(pImgCfg)
+		require.NoError(t, err)
+		pCfgDesc := ocispec.Descriptor{
+			MediaType: ocispec.MediaTypeImageConfig,
+			Digest:    digest.FromBytes(pCfgBytes),
+			Size:      int64(len(pCfgBytes)),
+		}
+		pManifest := ocispec.Manifest{Config: pCfgDesc, Layers: pLayers}
+		pManifestBytes, err := json.Marshal(pManifest)
+		require.NoError(t, err)
+		pManifestDesc := ocispec.Descriptor{
+			MediaType: ocispec.MediaTypeImageManifest,
+			Digest:    digest.FromBytes(pManifestBytes),
+			Size:      int64(len(pManifestBytes)),
+		}
+
+		cs, err := local.NewStore(filepath.Join(dir, "content"))
+		require.NoError(t, err)
+
+		cacheSn, err := NewSnapshotter(overlayRoot)
+		require.NoError(t, err)
+		defer cacheSn.Close()
+
+		bdb, err := bolt.Open(filepath.Join(dir, "meta.db"), 0600, nil)
+		require.NoError(t, err)
+		defer bdb.Close()
+
+		mdb := metadata.NewDB(bdb, cs, map[string]snapshots.Snapshotter{"overlayfs": cacheSn})
+		require.NoError(t, mdb.Init(ctx))
+		require.NoError(t, content.WriteBlob(ctx, mdb.ContentStore(), "config", strings.NewReader(string(pCfgBytes)), pCfgDesc))
+		require.NoError(t, content.WriteBlob(ctx, mdb.ContentStore(), "manifest", strings.NewReader(string(pManifestBytes)), pManifestDesc))
+		require.NoError(t, content.WriteBlob(ctx, mdb.ContentStore(), "layer0", strings.NewReader(layer0Bytes), layer0Desc))
+		if numLayers > 1 {
+			require.NoError(t, content.WriteBlob(ctx, mdb.ContentStore(), "layer1", strings.NewReader(layer1Bytes), layer1Desc))
+		}
+
+		applier := populateApplier{
+			diffIDs: map[digest.Digest]digest.Digest{
+				layer0Desc.Digest: diffID0,
+				layer1Desc.Digest: diffID1,
+			},
+			files: map[digest.Digest]string{
+				layer0Desc.Digest: "file0.txt",
+				layer1Desc.Digest: "file1.txt",
+			},
+		}
+		u, err := unpack.NewUnpacker(ctx, mdb.ContentStore(),
+			unpack.WithUnpackPlatform(unpack.Platform{
+				Platform:                platforms.All,
+				SnapshotterKey:          "overlayfs",
+				Snapshotter:             mdb.Snapshotter("overlayfs"),
+				Applier:                 applier,
+				SnapshotterCapabilities: []string{snapshots.RebaseCap},
+			}),
+		)
+		require.NoError(t, err)
+
+		noopHandler := images.HandlerFunc(func(_ context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+			if desc.Digest == pManifestDesc.Digest {
+				return append([]ocispec.Descriptor{pCfgDesc}, pLayers...), nil
+			}
+			return nil, nil
+		})
+		wrapped := u.Unpack(noopHandler)
+		_, err = wrapped.Handle(ctx, pManifestDesc)
+		require.NoError(t, err)
+		_, err = wrapped.Handle(ctx, pCfgDesc)
+		require.NoError(t, err)
+		_, err = u.Wait()
+		require.NoError(t, err)
+		return dir, overlayRoot
+	}
+
+	cacheDir, cacheOverlayRoot := populateCache(t, 2)
+	partialCacheDir, partialCacheOverlayRoot := populateCache(t, 1)
+
+	for _, tc := range []struct {
+		name       string
+		parallel   bool
+		partialHit bool
+	}{
+		{"sequential", false, false},
+		{"parallel", true, false},
+		{"partial_sequential", false, true},
+		{"partial_parallel", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			primaryDir := t.TempDir()
+			primaryOverlayRoot := filepath.Join(primaryDir, "io.containerd.snapshotter.v1.overlayfs")
+
+			selectedCache := cacheDir
+			selectedCacheOverlayRoot := cacheOverlayRoot
+			if tc.partialHit {
+				selectedCache = partialCacheDir
+				selectedCacheOverlayRoot = partialCacheOverlayRoot
+			}
+
+			cs, err := local.NewStore(filepath.Join(primaryDir, "content"))
+			require.NoError(t, err)
+
+			primarySn, err := NewSnapshotter(primaryOverlayRoot, WithLayerContentCaches(selectedCache), WithRemapIDs)
+			require.NoError(t, err)
+			defer primarySn.Close()
+
+			bdb, err := bolt.Open(filepath.Join(primaryDir, "meta.db"), 0600, nil)
+			require.NoError(t, err)
+			defer bdb.Close()
+
+			mdb := metadata.NewDB(bdb, cs, map[string]snapshots.Snapshotter{"overlayfs": primarySn})
+			require.NoError(t, mdb.Init(ctx))
+			writeImageBlobs(t, mdb.ContentStore(), false, tc.partialHit)
+			metaSn := mdb.Snapshotter("overlayfs")
+
+			var applier diff.Applier = failOnApply{t: t}
+			if tc.partialHit {
+				applier = populateApplier{
+					t:       t,
+					diffIDs: map[digest.Digest]digest.Digest{layer1Desc.Digest: diffID1},
+					files:   map[digest.Digest]string{layer1Desc.Digest: "file1.txt"},
+				}
+			}
+
+			unpackOpts := []unpack.UnpackerOpt{
+				unpack.WithUnpackPlatform(unpack.Platform{
+					Platform:                platforms.All,
+					SnapshotterKey:          "overlayfs",
+					Snapshotter:             metaSn,
+					Applier:                 applier,
+					SnapshotterCapabilities: []string{snapshots.RebaseCap},
+				}),
+			}
+			if tc.parallel {
+				unpackOpts = append(unpackOpts, unpack.WithUnpackLimiter(semaphore.NewWeighted(4)))
+			}
+
+			u, err := unpack.NewUnpacker(ctx, mdb.ContentStore(), unpackOpts...)
+			require.NoError(t, err)
+
+			var fetchedLayer1 bool
+			handler := images.HandlerFunc(func(_ context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+				if desc.Digest == manifestDesc.Digest {
+					return append([]ocispec.Descriptor{configDesc}, layers...), nil
+				}
+				if desc.Digest == configDesc.Digest {
+					return nil, nil
+				}
+				if tc.partialHit && desc.Digest == layer1Desc.Digest {
+					fetchedLayer1 = true
+					return nil, nil
+				}
+				t.Errorf("layer blob fetch must not be called for cached layer %s", desc.Digest)
+				return nil, fmt.Errorf("unexpected fetch for %s", desc.Digest)
+			})
+			wrapped := u.Unpack(handler)
+			_, err = wrapped.Handle(ctx, manifestDesc)
+			require.NoError(t, err)
+			_, err = wrapped.Handle(ctx, configDesc)
+			require.NoError(t, err)
+			_, err = u.Wait()
+			require.NoError(t, err)
+			if tc.partialHit {
+				assert.True(t, fetchedLayer1, "uncached top layer must be fetched")
+			}
+
+			info0, err := metaSn.Stat(ctx, chainIDs[0].String())
+			require.NoError(t, err)
+			assert.Equal(t, snapshots.KindCommitted, info0.Kind)
+			assert.Equal(t, "", info0.Parent)
+
+			info1, err := metaSn.Stat(ctx, chainIDs[1].String())
+			require.NoError(t, err)
+			assert.Equal(t, snapshots.KindCommitted, info1.Kind)
+			assert.Equal(t, chainIDs[0].String(), info1.Parent)
+
+			// Prepare a container rootfs (with idmap labels when running as
+			// root so Lchown is permitted) and verify lowerdirs and options.
+			var prepOpts []snapshots.Opt
+			const idmapSpec = "0:0:65536"
+			if os.Geteuid() == 0 {
+				prepOpts = append(prepOpts, snapshots.WithLabels(map[string]string{
+					snapshots.LabelSnapshotUIDMapping: idmapSpec,
+					snapshots.LabelSnapshotGIDMapping: idmapSpec,
+				}))
+			}
+			mounts, err := metaSn.Prepare(ctx, "container-rootfs", chainIDs[1].String(), prepOpts...)
+			require.NoError(t, err)
+			require.Len(t, mounts, 1)
+			assert.Equal(t, "overlay", mounts[0].Type)
+			assert.False(t, mounts[0].ReadOnly())
+			if os.Geteuid() == 0 {
+				assert.Contains(t, mounts[0].Options, "uidmap="+idmapSpec)
+				assert.Contains(t, mounts[0].Options, "gidmap="+idmapSpec)
+			}
+
+			_, lowers, err := getOverlayPath(mounts[0].Options)
+			require.NoError(t, err)
+			require.Len(t, lowers, 2)
+			if tc.partialHit {
+				assert.True(t, strings.HasPrefix(lowers[0], primaryOverlayRoot), "uncached top lower %q must live in primary", lowers[0])
+			} else {
+				assert.True(t, strings.HasPrefix(lowers[0], selectedCacheOverlayRoot), "cached top lower %q must live in cache", lowers[0])
+			}
+			assert.True(t, strings.HasPrefix(lowers[1], selectedCacheOverlayRoot), "cached bottom lower %q must live in cache", lowers[1])
+			_, err = os.Stat(filepath.Join(lowers[0], "file1.txt"))
+			require.NoError(t, err)
+			_, err = os.Stat(filepath.Join(lowers[1], "file0.txt"))
+			require.NoError(t, err)
+
+			require.NoError(t, metaSn.Remove(ctx, "container-rootfs"))
+			require.NoError(t, metaSn.Remove(ctx, chainIDs[1].String()))
+			require.NoError(t, metaSn.Remove(ctx, chainIDs[0].String()))
+			_, err = mdb.GarbageCollect(ctx)
+			require.NoError(t, err)
+
+			_, err = os.Stat(filepath.Join(lowers[1], "file0.txt"))
+			require.NoError(t, err, "cache layer 0 must survive primary GC")
+			if !tc.partialHit {
+				_, err = os.Stat(filepath.Join(lowers[0], "file1.txt"))
+				require.NoError(t, err, "cache layer 1 must survive primary GC")
+			}
+		})
+	}
+}
+
+func getOverlayPath(options []string) (upper string, lower []string, err error) {
+	for _, o := range options {
+		if after, ok := strings.CutPrefix(o, "upperdir="); ok {
+			upper = after
+		} else if after, ok := strings.CutPrefix(o, "lowerdir="); ok {
+			lower = strings.Split(after, ":")
+		}
+	}
+	if upper == "" {
+		return "", nil, errors.New("upperdir not found")
+	}
+	return upper, lower, nil
+}
+
+func TestCreateSnapshotConcurrentCleanup(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+	o := newCacheSnapshotter(t, AsynchronousRemove)
+
+	const (
+		workers    = 8
+		iterations = 25
+	)
+
+	stopCleanup := make(chan struct{})
+	var cleanupWG sync.WaitGroup
+	for range 2 {
+		cleanupWG.Go(func() {
+			for {
+				select {
+				case <-stopCleanup:
+					return
+				default:
+					_ = o.Cleanup(ctx)
+				}
+			}
+		})
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*iterations)
+	for w := range workers {
+		wg.Go(func() {
+			for i := range iterations {
+				key := fmt.Sprintf("conc-%d-%d", w, i)
+				if _, err := o.Prepare(ctx, key, ""); err != nil {
+					errCh <- fmt.Errorf("Prepare(%s): %w", key, err)
+					return
+				}
+				if err := o.Remove(ctx, key); err != nil {
+					errCh <- fmt.Errorf("Remove(%s): %w", key, err)
+					return
+				}
+			}
+		})
+	}
+
+	wg.Wait()
+	close(stopCleanup)
+	cleanupWG.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		require.NoError(t, err)
+	}
+	require.NoError(t, o.Cleanup(ctx))
 }
