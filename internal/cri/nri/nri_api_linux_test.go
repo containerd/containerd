@@ -214,3 +214,15 @@ func TestCRIPodSandboxGetAnnotations(t *testing.T) {
 		"io.kubernetes.cri.podsandbox.image-name": "from-pod",
 	}, pod.GetAnnotations())
 }
+
+func TestCRIContainerGetRlimitsNilProcess(t *testing.T) {
+	assert.Nil(t, (&criContainer{}).GetRlimits())
+	assert.Nil(t, (&criContainer{spec: &runtimespec.Spec{}}).GetRlimits())
+
+	got := (&criContainer{spec: &runtimespec.Spec{
+		Process: &runtimespec.Process{
+			Rlimits: []runtimespec.POSIXRlimit{{Type: "RLIMIT_NOFILE", Hard: 1024, Soft: 512}},
+		},
+	}}).GetRlimits()
+	assert.Equal(t, []*api.POSIXRlimit{{Type: "RLIMIT_NOFILE", Hard: 1024, Soft: 512}}, got)
+}
