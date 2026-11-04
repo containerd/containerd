@@ -27,6 +27,7 @@ import (
 
 	"github.com/containerd/containerd/v2/core/containers"
 	api "github.com/containerd/containerd/v2/core/sandbox"
+	"github.com/containerd/containerd/v2/internal/ocispec"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/containerd/containerd/v2/pkg/protobuf/types"
 )
@@ -209,7 +210,7 @@ func WithSandboxSpec(s *oci.Spec, opts ...oci.SpecOpts) NewSandboxOpts {
 			return err
 		}
 
-		spec, err := typeurl.MarshalAny(s)
+		spec, err := ocispec.Marshal(s)
 		if err != nil {
 			return fmt.Errorf("failed to marshal spec: %w", err)
 		}

@@ -92,6 +92,7 @@ require (
 	k8s.io/cri-streaming v0.38.0
 	k8s.io/klog/v2 v2.140.0
 	k8s.io/streaming v0.38.0
+	sigs.k8s.io/security-profiles-merger v0.7.1
 	tags.cncf.io/container-device-interface v1.1.2
 )
 

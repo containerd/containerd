@@ -27,6 +27,7 @@ import (
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/snapshots"
+	"github.com/containerd/containerd/v2/internal/ocispec"
 	"github.com/containerd/containerd/v2/pkg/labels"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/oci"
@@ -322,7 +323,7 @@ func WithNewSpec(opts ...oci.SpecOpts) NewContainerOpts {
 		if err != nil {
 			return err
 		}
-		c.Spec, err = typeurl.MarshalAny(s)
+		c.Spec, err = ocispec.Marshal(s)
 		return err
 	}
 }
@@ -335,7 +336,7 @@ func WithSpec(s *oci.Spec, opts ...oci.SpecOpts) NewContainerOpts {
 		}
 
 		var err error
-		c.Spec, err = typeurl.MarshalAnyToProto(s)
+		c.Spec, err = ocispec.Marshal(s)
 		return err
 	}
 }

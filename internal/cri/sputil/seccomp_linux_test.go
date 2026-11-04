@@ -18,16 +18,42 @@ package sputil
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
+	merger "sigs.k8s.io/security-profiles-merger/seccomp"
 
 	"github.com/containerd/containerd/v2/contrib/seccomp"
 	"github.com/containerd/containerd/v2/internal/cri/util"
 	"github.com/containerd/containerd/v2/pkg/oci"
 )
+
+func TestTruncateMergeDiff(t *testing.T) {
+	longDiff := "é" + strings.Repeat("x", maxMergeDiffLogBytes)
+	truncated := truncateMergeDiff(longDiff)
+	assert.LessOrEqual(t, len(truncated), maxMergeDiffLogBytes)
+	assert.True(t, utf8.ValidString(truncated))
+	assert.True(t, strings.HasSuffix(truncated, mergeDiffTruncation))
+	assert.Equal(t, "short diff", truncateMergeDiff("short diff"))
+}
+
+func TestFormatMergeDiff(t *testing.T) {
+	calls := &merger.SyscallsDiff{Removed: []merger.SyscallEntry{{Name: "mkdir", Action: runtimespec.ActAllow}}}
+	diff := merger.ProfileDiff{Syscalls: calls}
+	assert.Equal(t, merger.FormatDiff(&diff), formatMergeDiff(diff))
+
+	longName := strings.Repeat("x", 128<<10)
+	for range 256 {
+		calls.Removed = append(calls.Removed, merger.SyscallEntry{Name: longName, Action: runtimespec.ActAllow})
+	}
+	got := formatMergeDiff(diff)
+	assert.Equal(t, "Diff{-mkdir->SCMP_ACT_ALLOW}"+mergeDiffTruncation, got)
+	assert.Len(t, calls.Removed, 257)
+}
 
 func TestGenerateSeccompSecurityProfileSpecOpts(t *testing.T) {
 	for _, test := range []struct {
@@ -175,7 +201,7 @@ func TestGenerateSeccompSecurityProfileSpecOpts(t *testing.T) {
 				if ssp == nil {
 					ssp = csp
 				}
-				specOpts, err := GenerateSeccompSpecOpts(ssp, test.privileged, !test.disable)
+				specOpts, err := GenerateSeccompSpecOpts(ssp, test.privileged, !test.disable, nil, "")
 				if test.expectErr {
 					assert.Error(t, err)
 				} else {

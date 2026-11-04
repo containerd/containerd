@@ -26,7 +26,19 @@ type ImageVerifier interface {
 	VerifyImage(ctx context.Context, name string, desc ocispec.Descriptor) (*Judgement, error)
 }
 
+// SecurityProfilePolicy is optional. A non-empty revision permits reuse of
+// successful verification for the same digest-pinned security profile reference.
+// It must change whenever the verifier's effective policy changes.
+type SecurityProfilePolicy interface {
+	SecurityProfilePolicyRevision() string
+}
+
 type Judgement struct {
 	OK     bool
 	Reason string
+	// Offline confirms that verification made no registry requests.
+	// Leave false when registry access is unknown.
+	Offline bool
+	// NoPolicy indicates that no verifier ran. Do not persist this as an approval.
+	NoPolicy bool
 }
