@@ -27,12 +27,14 @@ import (
 	"sync"
 
 	"github.com/containerd/errdefs"
+	"github.com/containerd/errdefs/pkg/errgrpc"
 	"github.com/containerd/log"
 	"github.com/containerd/plugin"
 	"github.com/containerd/plugin/registry"
 	"github.com/containerd/typeurl/v2"
 
 	bootapi "github.com/containerd/containerd/api/runtime/bootstrap/v1"
+	sandboxapi "github.com/containerd/containerd/api/runtime/sandbox/v1"
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/events/exchange"
 	"github.com/containerd/containerd/v2/core/metadata"
@@ -204,10 +206,12 @@ func (m *ShimManager) Env() []string {
 // Start launches a new shim instance
 func (m *ShimManager) Start(ctx context.Context, id string, bundle *Bundle, opts runtime.CreateOpts) (_ ShimInstance, retErr error) {
 	shouldInvokeShimBinary := false
+	var sandboxRecord sandbox.Sandbox
 
 	var params = &bootapi.BootstrapResult{}
 	if opts.SandboxID != "" {
-		_, sbErr := m.sandboxStore.Get(ctx, opts.SandboxID)
+		var sbErr error
+		sandboxRecord, sbErr = m.sandboxStore.Get(ctx, opts.SandboxID)
 		if sbErr != nil {
 			if !errors.Is(sbErr, errdefs.ErrNotFound) {
 				return nil, sbErr
@@ -257,19 +261,15 @@ func (m *ShimManager) Start(ctx context.Context, id string, bundle *Bundle, opts
 			}
 		}
 	}
-	// Even though one shim can be able to group multiple containers,
-	// it doesn't mean it supports sandbox API. The old shim implementation
-	// still requires containerd to invoke `shim delete` to cleanup
-	// container's resource when each container exits. So, if the
-	// shim version is not higher than 3, we should fallback to invoke
-	// shim binary.
-	//
-	// NOTE: The shim version indicates that the shim supports streaming I/O.
-	// It's rolled out together with the sandbox API and can be used
-	// to determine whether we should invoke the shim binary.
+	// Older task protocols also need an explicit Sandbox API owner; task
+	// protocol versions alone do not describe sandbox lifecycle support.
 	const supportSandboxAPIVersion = 3
 	if params.Version < supportSandboxAPIVersion {
-		shouldInvokeShimBinary = true
+		managed, err := m.hasSandboxOwner(ctx, sandboxRecord, opts, params)
+		if err != nil {
+			return nil, err
+		}
+		shouldInvokeShimBinary = !managed
 	}
 
 	if !shouldInvokeShimBinary {
@@ -329,6 +329,44 @@ func (m *ShimManager) Start(ctx context.Context, id string, bundle *Bundle, opts
 	}
 
 	return shim, nil
+}
+
+func (m *ShimManager) hasSandboxOwner(ctx context.Context, record sandbox.Sandbox, opts runtime.CreateOpts, params *bootapi.BootstrapResult) (bool, error) {
+	if record.Sandboxer != "shim" {
+		return false, nil
+	}
+	if record.ID != opts.SandboxID || record.Runtime.Name != opts.Runtime {
+		return false, fmt.Errorf("task runtime does not match its sandbox owner: %w", errdefs.ErrFailedPrecondition)
+	}
+	namespace, err := namespaces.NamespaceRequired(ctx)
+	if err != nil {
+		return false, err
+	}
+	owner, err := m.Get(ctx, record.ID)
+	if err != nil {
+		return false, fmt.Errorf("sandbox owner %q is unavailable: %w", record.ID, err)
+	}
+	address, version := owner.Endpoint()
+	if owner.ID() != record.ID || owner.Namespace() != namespace || address != params.Protocol+"+"+params.Address || version != int(params.Version) {
+		return false, fmt.Errorf("task endpoint does not match its sandbox owner: %w", errdefs.ErrFailedPrecondition)
+	}
+	service, err := sandbox.NewClient(owner.Client())
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := timeout.WithContext(ctx, loadTimeout)
+	defer cancel()
+	status, err := service.SandboxStatus(ctx, &sandboxapi.SandboxStatusRequest{SandboxID: record.ID})
+	if err != nil {
+		if errdefs.IsNotImplemented(errgrpc.ToNative(err)) {
+			return false, nil
+		}
+		return false, fmt.Errorf("check sandbox owner %q: %w", record.ID, errgrpc.ToNative(err))
+	}
+	if status.GetSandboxID() != record.ID || status.GetState() != "SANDBOX_READY" {
+		return false, fmt.Errorf("sandbox owner %q is not ready: %w", record.ID, errdefs.ErrFailedPrecondition)
+	}
+	return true, nil
 }
 
 // sandboxShimExtensions returns the extensions process's shim advertised when
