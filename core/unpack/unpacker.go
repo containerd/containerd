@@ -308,7 +308,12 @@ func (u *Unpacker) Unpack(h images.Handler) images.Handler {
 			}
 			lock.Unlock()
 
-			children = nonLayers
+			// Only defer layers when a recognized config will schedule them.
+			// Otherwise, keep fetching them for callers that convert the
+			// manifest and unpack it after dispatch, such as legacy Docker pulls.
+			if len(configs) > 0 {
+				children = nonLayers
+			}
 		} else if images.IsConfigType(desc.MediaType) || configTypes[desc.MediaType] {
 			lock.Lock()
 			queued := queuedLayers[desc.Digest]
