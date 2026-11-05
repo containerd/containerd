@@ -36,7 +36,6 @@ import (
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
 	ctrdutil "github.com/containerd/containerd/v2/internal/cri/util"
 	containerdio "github.com/containerd/containerd/v2/pkg/cio"
-	cioutil "github.com/containerd/containerd/v2/pkg/ioutil"
 )
 
 // Retirement must also join ordinary cold starts after a restore.
@@ -228,6 +227,9 @@ func (c *criService) startContainer(ctx context.Context, r *runtime.StartContain
 		return status, nil
 	}); err != nil {
 		return nil, fmt.Errorf("failed to update container %q state: %w", id, err)
+	}
+	if err := c.removeContainerRestoreLog(cntr); err != nil {
+		log.G(ctx).WithError(err).Warnf("failed to release restored log ownership for container %q", id)
 	}
 	if taskCheckpointImage != "" {
 		if err := c.removeContainerTaskCheckpoint(ctx, cntr); err != nil {
@@ -422,7 +424,7 @@ func (c *criService) createContainerLoggers(logPath string, tty bool) (stdout io
 			}
 		}()
 		var stdoutCh, stderrCh <-chan struct{}
-		wc := cioutil.NewSerialWriteCloser(f)
+		wc := cio.NewLogFile(f)
 		stdout, stdoutCh = cio.NewCRILogger(logPath, wc, cio.Stdout, c.config.MaxContainerLogLineSize)
 		// Only redirect stderr when there is no tty.
 		if !tty {
@@ -436,7 +438,7 @@ func (c *criService) createContainerLoggers(logPath string, tty bool) (stdout io
 				<-stderrCh
 			}
 			log.L.Debugf("Finish redirecting log file %q, closing it", logPath)
-			f.Close()
+			wc.Close()
 		}()
 	} else {
 		stdout = cio.NewDiscardLogger()

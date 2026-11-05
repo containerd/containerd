@@ -259,10 +259,12 @@ The pause-container backend writes this directory layout:
 
 ```text
 checkpoint-directory/
-  pod-config.json
-  container-<sha256-of-source-container-id>.tar
-  container-<sha256-of-another-source-container-id>.tar
-  checkpoint-manifest.json
+  containerd-checkpoint/
+    pod-config.json
+    container-<sha256-of-source-container-id>.tar
+    container-<sha256-of-another-source-container-id>.tar
+    checkpoint-manifest.json
+    cri-logs/
 ```
 
 The version-2 manifest records the original sandbox ID and each selected
@@ -277,7 +279,11 @@ container images in its local image store.
 
 Archives are written to temporary files, synced, renamed to their final names
 and followed by a directory sync. Metadata uses an atomic file writer and
-directory sync. Publishing the manifest last marks the completed checkpoint.
+directory sync. CRI gives the backend an empty private directory on the output
+filesystem. Once the backend files and CRI logs are durable, CRI renames that
+directory to `containerd-checkpoint` and syncs its parent. Recovery removes an
+interrupted capture's private directory after the backend has settled. Restore
+also accepts earlier archives with the files directly in the output directory.
 Callers should treat the directory as a runtime-owned format and pass it back
 unchanged to `RestorePod`.
 
@@ -369,6 +375,39 @@ file changes without its CRI reference changing. A newly allocated SELinux MCS
 category can therefore prevent restore. Matching these settings does not
 authenticate arbitrary CRIU process images; checkpoint artifacts must come
 from a trusted source.
+
+## Container logs
+
+The CRI plugin saves the selected containers' active CRI log files in a
+`cri-logs` subdirectory alongside the backend checkpoint. It captures a
+stable prefix before dispatching the backend checkpoint, preserving the
+original record bytes, timestamps, stdout/stderr identifiers and partial-line
+tags. Rotated files are not included. This matches the active-file history
+shown by `kubectl logs` and the current-log scope of `CheckpointContainer`.
+
+The log prefix and process snapshot have different boundaries. Output still
+buffered in the application, runtime IO or CRI logger when the log snapshot
+is taken is not included, nor is output emitted during the later capture.
+Capturing logs after the backend returns would include output newer than
+the saved process state, which could appear twice after restore. Complete
+log history through the process snapshot requires a backend quiescence and
+IO-drain protocol beyond the current checkpoint interface.
+
+Before creating destination resources, restore validates the log inventory,
+container names, sizes and checksums. After backend preparation, CRI installs
+each history file at the destination container's fresh log path before
+opening that container's logger. Newly emitted output appends to the saved
+records. The source Pod UID and host log paths are not reused. A destination
+with logging disabled does not install a history file.
+
+Restore never replaces an existing destination log. A durable ownership
+record and a temporary hard link retain the restored inode until the
+container starts or is removed. Failed, unstarted restore cleanup removes
+only its own log; successful start retires that ownership while preserving
+the log for the normal kubelet retention and rotation lifecycle. Missing,
+corrupt or incompatible log history causes restore to fail rather than
+silently discard the saved logs. Checkpoints created without the CRI log
+inventory must be recaptured before using this restore path.
 
 ## Interrupted restores
 

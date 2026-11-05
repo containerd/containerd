@@ -253,7 +253,7 @@ func (c *criService) cancelPodOperation(ctx context.Context, kind int32, id stri
 			return err
 		}
 		if kind == podoperation.Checkpoint {
-			return nil
+			return removePodCheckpointStage(record.Output)
 		}
 		loaded, err := c.podRestoreCancellationLoaded(ctx, record.ResourceID)
 		if err != nil {
@@ -374,7 +374,7 @@ func (c *criService) schedulePodOperationCleanup(owner context.Context, kind int
 					cancel()
 					return
 				}
-				if err == nil && record.Canceled && !record.CleanupRequested {
+				if err == nil && record.QuiesceOnly() {
 					err = manager.Quiesce(ctx, kind, id, c.quiescePodOperation)
 				} else if err == nil {
 					err = c.cancelPodOperation(ctx, kind, id)

@@ -48,32 +48,48 @@ var (
 	ErrUncertain = errors.New("pod operation has unresolved child work")
 )
 
+// CheckpointOutput identifies a CRI-owned staging directory across daemon restarts.
+type CheckpointOutput struct {
+	Path        string `json:"path"`
+	Device      uint64 `json:"device"`
+	ParentInode uint64 `json:"parentInode"`
+	StageName   string `json:"stageName"`
+	StageInode  uint64 `json:"stageInode,omitempty"`
+}
+
 type Record struct {
 	// Older records can contain caller-supplied IDs and retain their replay fences.
-	RuntimeAssignedID bool   `json:"runtimeAssignedID,omitempty"`
-	Version           int    `json:"version"`
-	ID                string `json:"id"`
-	Kind              int32  `json:"kind"`
-	Fingerprint       string `json:"fingerprint,omitempty"`
-	Metadata          string `json:"metadata,omitempty"`
-	ReservationID     string `json:"reservationID,omitempty"`
-	BootID            string `json:"bootID"`
-	Canceled          bool   `json:"canceled,omitempty"`
-	Active            bool   `json:"active,omitempty"`
-	Uncertain         bool   `json:"uncertain,omitempty"`
-	ChildWork         int    `json:"childWork,omitempty"`
-	Settled           bool   `json:"settled,omitempty"`
-	BackendQuiesced   bool   `json:"backendQuiesced,omitempty"`
-	BackendSettled    bool   `json:"backendCanceled,omitempty"`
-	CleanupRequested  bool   `json:"cleanupRequested,omitempty"`
-	Response          []byte `json:"response,omitempty"`
-	Succeeded         bool   `json:"succeeded,omitempty"`
-	ResourceID        string `json:"resourceID,omitempty"`
-	OwnerPID          int    `json:"ownerPID,omitempty"`
-	OwnerStart        string `json:"ownerStart,omitempty"`
-	BackendNotStarted bool   `json:"backendNotStarted,omitempty"`
-	MayHaveEffects    bool   `json:"mayHaveEffects,omitempty"`
-	Backend           string `json:"backend,omitempty"`
+	RuntimeAssignedID bool              `json:"runtimeAssignedID,omitempty"`
+	Output            *CheckpointOutput `json:"output,omitempty"`
+	Version           int               `json:"version"`
+	ID                string            `json:"id"`
+	Kind              int32             `json:"kind"`
+	Fingerprint       string            `json:"fingerprint,omitempty"`
+	Metadata          string            `json:"metadata,omitempty"`
+	ReservationID     string            `json:"reservationID,omitempty"`
+	BootID            string            `json:"bootID"`
+	Canceled          bool              `json:"canceled,omitempty"`
+	Active            bool              `json:"active,omitempty"`
+	Uncertain         bool              `json:"uncertain,omitempty"`
+	ChildWork         int               `json:"childWork,omitempty"`
+	Settled           bool              `json:"settled,omitempty"`
+	BackendQuiesced   bool              `json:"backendQuiesced,omitempty"`
+	BackendSettled    bool              `json:"backendCanceled,omitempty"`
+	CleanupRequested  bool              `json:"cleanupRequested,omitempty"`
+	Response          []byte            `json:"response,omitempty"`
+	Succeeded         bool              `json:"succeeded,omitempty"`
+	ResourceID        string            `json:"resourceID,omitempty"`
+	OwnerPID          int               `json:"ownerPID,omitempty"`
+	OwnerStart        string            `json:"ownerStart,omitempty"`
+	BackendNotStarted bool              `json:"backendNotStarted,omitempty"`
+	MayHaveEffects    bool              `json:"mayHaveEffects,omitempty"`
+	Backend           string            `json:"backend,omitempty"`
+}
+
+// QuiesceOnly reports whether ordinary Pod teardown owns the remaining work.
+// A failed capture with a private output directory still needs full cleanup.
+func (r Record) QuiesceOnly() bool {
+	return r.Canceled && !r.CleanupRequested && (r.Output == nil || r.Succeeded)
 }
 
 // A successful capture has published its output and joined its native work.
@@ -204,7 +220,7 @@ func New(dir, bootID string) (*Manager, error) {
 			m.identities[name] = true
 			continue
 		}
-		quiesced := record.Canceled && !record.CleanupRequested && (record.BackendQuiesced || record.BackendSettled)
+		quiesced := record.QuiesceOnly() && (record.BackendQuiesced || record.BackendSettled)
 		if !record.Settled && record.Fingerprint != "" && !quiesced && (record.Canceled || record.Active || record.Uncertain || !record.Succeeded) {
 			m.recovery = append(m.recovery, record)
 		}
@@ -863,6 +879,20 @@ func StartRestoreBackend(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+func SetCheckpointOutput(ctx context.Context, output CheckpointOutput) error {
+	w, _ := ctx.Value(workKey{}).(*work)
+	if w == nil {
+		return errors.New("checkpoint output requires operation ownership")
+	}
+	w.entry.mu.Lock()
+	defer w.entry.mu.Unlock()
+	if w.entry.record.Canceled || ctx.Err() != nil {
+		return ErrCanceled
+	}
+	w.entry.record.Output = &output
+	return w.manager.save(w.entry)
 }
 
 func CheckJoined(ctx context.Context) error {

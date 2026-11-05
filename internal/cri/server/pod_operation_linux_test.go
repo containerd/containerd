@@ -482,7 +482,7 @@ func TestIdentifiedRestoreDefersRollbackToCancellationOwner(t *testing.T) {
 				return sandbox.PodRestoreResult{RestoredContainers: []sandbox.RestoredContainer{{ID: "new-app", Name: "app", TaskCheckpointImage: "prepared-image"}}}, test.restoreErr
 			}}
 			_, err = manager.Run(context.Background(), 2, "restore-operation", "request", func(owner context.Context) ([]byte, error) {
-				_, err := restorePodResources(owner, request, options, controller, operations, false)
+				_, err := restorePodResources(owner, request, options, controller, operations, false, nil)
 				return nil, err
 			})
 			require.Error(t, err)
@@ -1016,7 +1016,7 @@ func TestRestoreValidationReleasesTargetAfterCancellation(t *testing.T) {
 	_, err := c.runPodOperation(ctx, podoperation.Restore, "restore-operation", request, func(ctx context.Context) (proto.Message, error) {
 		opts, err := restoreOptionsFromCRI(request)
 		require.NoError(t, err)
-		return restorePodResources(ctx, request, opts, &checkpointControllerStub{}, c, false)
+		return restorePodResources(ctx, request, opts, &checkpointControllerStub{}, c, false, nil)
 	})
 	require.ErrorContains(t, err, "cgroup namespace options must not be set for sandbox")
 	require.Empty(t, c.sandboxStore.List())

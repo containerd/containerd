@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
@@ -106,6 +107,9 @@ func (c *criService) RemoveContainer(ctx context.Context, r *runtime.RemoveConta
 		if err := c.removeContainerTaskCheckpoint(ctx, container); err != nil {
 			return nil, err
 		}
+		if err := c.removeContainerRestoreLog(container); err != nil {
+			return nil, err
+		}
 		c.containerStore.Delete(ctrID)
 		c.containerNameIndex.ReleaseByKey(ctrID)
 		return &runtime.RemoveContainerResponse{}, nil
@@ -165,6 +169,9 @@ func (c *criService) RemoveContainer(ctx context.Context, r *runtime.RemoveConta
 	if err := c.removeContainerTaskCheckpoint(ctx, container); err != nil {
 		return nil, err
 	}
+	if err := c.removeContainerRestoreLog(container); err != nil {
+		return nil, err
+	}
 
 	// Delete containerd container.
 	if err := container.Container.Delete(ctx, containerd.WithSnapshotCleanup); err != nil {
@@ -204,6 +211,14 @@ func (c *criService) RemoveContainer(ctx context.Context, r *runtime.RemoveConta
 	)
 
 	return &runtime.RemoveContainerResponse{}, nil
+}
+
+func (c *criService) removeContainerRestoreLog(container containerstore.Container) error {
+	ownerPath := filepath.Join(c.getContainerRootDir(container.ID), "restore-log.json")
+	if err := removePodRestoreLog(ownerPath, container.Status.Get().StartedAt == 0); err != nil {
+		return fmt.Errorf("remove restored log ownership for container %q: %w", container.ID, err)
+	}
+	return nil
 }
 
 func (c *criService) removeContainerTaskCheckpoint(ctx context.Context, container containerstore.Container) error {
