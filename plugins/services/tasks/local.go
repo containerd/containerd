@@ -57,6 +57,7 @@ import (
 	"github.com/containerd/containerd/v2/pkg/protobuf/proto"
 	ptypes "github.com/containerd/containerd/v2/pkg/protobuf/types"
 	"github.com/containerd/containerd/v2/pkg/rdt"
+	"github.com/containerd/containerd/v2/pkg/shim/podoperation"
 	"github.com/containerd/containerd/v2/pkg/timeout"
 	"github.com/containerd/containerd/v2/plugins"
 	"github.com/containerd/containerd/v2/plugins/services"
@@ -132,12 +133,13 @@ func initFunc(ic *plugin.InitContext) (any, error) {
 
 	db := m.(*metadata.DB)
 	l := &local{
-		containers: metadata.NewContainerStore(db),
-		store:      db.ContentStore(),
-		publisher:  ep.(events.Publisher),
-		monitor:    monitor.(runtime.TaskMonitor),
-		v2Runtime:  v2r.(runtime.PlatformRuntime),
-		warnings:   warnings.(warning.Service),
+		runtimeRoot: filepath.Dir(ic.Properties[plugins.PropertyRootDir]),
+		containers:  metadata.NewContainerStore(db),
+		store:       db.ContentStore(),
+		publisher:   ep.(events.Publisher),
+		monitor:     monitor.(runtime.TaskMonitor),
+		v2Runtime:   v2r.(runtime.PlatformRuntime),
+		warnings:    warnings.(warning.Service),
 	}
 
 	v2Tasks, err := l.v2Runtime.Tasks(ic.Context, true)
@@ -159,9 +161,10 @@ func initFunc(ic *plugin.InitContext) (any, error) {
 }
 
 type local struct {
-	containers containers.Store
-	store      content.Store
-	publisher  events.Publisher
+	runtimeRoot string
+	containers  containers.Store
+	store       content.Store
+	publisher   events.Publisher
 
 	monitor   runtime.TaskMonitor
 	v2Runtime runtime.PlatformRuntime
@@ -169,6 +172,11 @@ type local struct {
 }
 
 func (l *local) Create(ctx context.Context, r *api.CreateTaskRequest, _ ...grpc.CallOption) (*api.CreateTaskResponse, error) {
+	if input, err := podoperation.CheckpointInput(ctx); err != nil {
+		return nil, err
+	} else if input != "" {
+		return nil, errgrpc.ToGRPCf(errdefs.ErrInvalidArgument, "restore input ownership must be assigned by the task service")
+	}
 	container, err := l.getContainer(ctx, r.ContainerID)
 	if err != nil {
 		return nil, errgrpc.ToGRPC(err)
@@ -213,7 +221,18 @@ func (l *local) Create(ctx context.Context, r *api.CreateTaskRequest, _ ...grpc.
 
 	// jump get checkpointPath from checkpoint image
 	if checkpointPath == "" && r.Checkpoint != nil {
-		checkpointPath, err = os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), "ctrd-checkpoint")
+		operation, owned, metadataErr := podoperation.FromContext(ctx)
+		if metadataErr != nil {
+			return nil, metadataErr
+		}
+		if owned {
+			if operation.Kind != podoperation.Restore {
+				return nil, errdefs.ErrInvalidArgument
+			}
+			checkpointPath, err = podoperation.CreateCheckpointInput(ctx, l.runtimeRoot, r.ContainerID)
+		} else {
+			checkpointPath, err = os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), "ctrd-checkpoint")
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -233,6 +252,12 @@ func (l *local) Create(ctx context.Context, r *api.CreateTaskRequest, _ ...grpc.
 		reader.Close()
 		if err != nil {
 			return nil, err
+		}
+		if owned {
+			if err := podoperation.MarkCheckpointInput(ctx, checkpointPath, r.ContainerID); err != nil {
+				return nil, err
+			}
+			ctx = podoperation.WithCheckpointInput(ctx, checkpointPath)
 		}
 	}
 
@@ -576,7 +601,7 @@ func (l *local) CloseIO(ctx context.Context, r *api.CloseIORequest, _ ...grpc.Ca
 	return empty, nil
 }
 
-func (l *local) Checkpoint(ctx context.Context, r *api.CheckpointTaskRequest, _ ...grpc.CallOption) (*api.CheckpointTaskResponse, error) {
+func (l *local) Checkpoint(ctx context.Context, r *api.CheckpointTaskRequest, _ ...grpc.CallOption) (_ *api.CheckpointTaskResponse, retErr error) {
 	container, err := l.getContainer(ctx, r.ContainerID)
 	if err != nil {
 		return nil, err
@@ -592,11 +617,48 @@ func (l *local) Checkpoint(ctx context.Context, r *api.CheckpointTaskRequest, _ 
 	checkpointImageExists := false
 	if image == "" {
 		checkpointImageExists = true
-		image, err = os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), "ctrd-checkpoint")
+		operation, owned, metadataErr := podoperation.FromContext(ctx)
+		if metadataErr != nil {
+			return nil, errgrpc.ToGRPC(metadataErr)
+		}
+		parent := os.Getenv("XDG_RUNTIME_DIR")
+		if owned {
+			var checkpointOptions options.CheckpointOptions
+			runcRuntime := container.Runtime.Name == plugins.RuntimeRuncV2
+			if !runcRuntime && filepath.IsAbs(container.Runtime.Name) {
+				if provider, ok := l.v2Runtime.(interface {
+					PluginInfo(context.Context, any) (any, error)
+				}); ok {
+					value, err := provider.PluginInfo(ctx, &types.RuntimeRequest{RuntimePath: container.Runtime.Name, Options: typeurl.MarshalProto(container.Runtime.Options)})
+					if err != nil {
+						return nil, errgrpc.ToGRPC(err)
+					}
+					info, ok := value.(*types.RuntimeInfo)
+					runcRuntime = ok && info.GetName() == plugins.RuntimeRuncV2
+				}
+			}
+			if operation.Kind != podoperation.Checkpoint || !runcRuntime || r.Options == nil {
+				return nil, errgrpc.ToGRPCf(errdefs.ErrFailedPrecondition, "identified task checkpoint requires runc recovery-owned work directory")
+			}
+			if err := typeurl.UnmarshalTo(r.Options, &checkpointOptions); err != nil {
+				return nil, errgrpc.ToGRPC(err)
+			}
+			if !filepath.IsAbs(checkpointOptions.WorkPath) {
+				return nil, errgrpc.ToGRPCf(errdefs.ErrInvalidArgument, "identified task checkpoint requires an absolute recovery-owned work directory")
+			}
+			parent = checkpointOptions.WorkPath
+		}
+		image, err = os.MkdirTemp(parent, "ctrd-checkpoint")
 		if err != nil {
 			return nil, errgrpc.ToGRPC(err)
 		}
-		defer os.RemoveAll(image)
+		defer func() {
+			// The Pod recovery marker owns this parent until the shim joins
+			// native work. A canceled transport may leave CRIU writing here.
+			if !owned || retErr == nil {
+				_ = os.RemoveAll(image)
+			}
+		}()
 	}
 	if err := t.Checkpoint(ctx, image, r.Options); err != nil {
 		return nil, errgrpc.ToGRPC(err)

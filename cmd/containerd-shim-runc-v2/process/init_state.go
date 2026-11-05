@@ -24,6 +24,7 @@ import (
 	"fmt"
 
 	google_protobuf "github.com/containerd/containerd/v2/pkg/protobuf/types"
+	"github.com/containerd/containerd/v2/pkg/shim/podoperation"
 	runc "github.com/containerd/go-runc"
 )
 
@@ -241,6 +242,9 @@ func (s *runningState) Pause(ctx context.Context) error {
 	// delays the "paused" state a little bit.
 	defer s.p.pausing.Store(false)
 
+	if err := podoperation.MarkDispatched(ctx); err != nil {
+		return err
+	}
 	if err := s.p.runtime.Pause(ctx, s.p.id); err != nil {
 		s.p.pauseStateUnknown = true
 		return s.p.runtimeError(err, "OCI runtime pause failed")
@@ -310,6 +314,9 @@ func (s *pausedState) Pause(ctx context.Context) error {
 }
 
 func (s *pausedState) Resume(ctx context.Context) error {
+	if err := podoperation.MarkDispatched(ctx); err != nil {
+		return err
+	}
 	if err := s.p.runtime.Resume(ctx, s.p.id); err != nil {
 		s.p.pauseStateUnknown = true
 		return s.p.runtimeError(err, "OCI runtime resume failed")

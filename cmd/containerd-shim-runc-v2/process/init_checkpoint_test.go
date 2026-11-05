@@ -20,12 +20,15 @@ package process
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/containerd/containerd/v2/pkg/shim/podoperation"
 	"github.com/containerd/containerd/v2/pkg/stdio"
 	"github.com/containerd/errdefs"
 	runc "github.com/containerd/go-runc"
@@ -323,4 +326,137 @@ func TestSuccessfulCheckpointStartOutlivesRequestContext(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(dir, "deleted"))
 	p.SetExited(0)
 	require.NoError(t, p.Delete(t.Context()))
+}
+
+func TestCheckpointCommandExited(t *testing.T) {
+	for _, tc := range []struct {
+		err     error
+		settled bool
+	}{
+		{fmt.Errorf("checkpoint: %w", &runc.ExitError{Status: 1}), true},
+		{&runc.ExitError{Status: 127}, true},
+		{&runc.ExitError{Status: 0}, false},
+		{&runc.ExitError{Status: -1}, false},
+		{&runc.ExitError{Status: 128}, false},
+		{fmt.Errorf("runc did not terminate successfully: exit status 1: %w", &runc.ExitError{Status: 137}), false},
+		{errors.New("exec runc: permission denied"), false},
+		{errors.New("runc did not terminate successfully: exit status 137: exit status 1: dump failed"), false},
+		{errors.New("runc did not terminate successfully: exit status 01: dump failed"), false},
+	} {
+		require.Equal(t, tc.settled, checkpointCommandExited("runc", tc.err), "%v", tc.err)
+	}
+}
+
+func TestPodCheckpointFailedCommandSettlement(t *testing.T) {
+	for _, tc := range []struct {
+		name, script string
+		settled      bool
+	}{
+		{"completed dump", "exit 1", true},
+		{"killed dump", "kill -KILL $$", false},
+		{"signal status", "exit 137", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			command := filepath.Join(t.TempDir(), "runc")
+			require.NoError(t, os.WriteFile(command, []byte("#!/bin/sh\n"+tc.script+"\n"), 0700))
+			p := newInit(t, command)
+			g, err := podoperation.NewGate(t.TempDir())
+			require.NoError(t, err)
+			require.NoError(t, g.Arm())
+			ctx := podoperation.With(t.Context(), podoperation.Checkpoint, "capture")
+			err = g.Run(ctx, func(ctx context.Context) error {
+				return p.checkpoint(ctx, &CheckpointConfig{Path: t.TempDir(), WorkDir: t.TempDir()})
+			})
+			require.Error(t, err)
+			if tc.settled {
+				require.NoError(t, g.FenceAndWait(t.Context()))
+			} else {
+				require.Error(t, g.FenceAndWait(t.Context()))
+			}
+		})
+	}
+}
+
+func TestPodRestoreJoinsNativeCommandAfterRequestCancellation(t *testing.T) {
+	p, ready, dir := newCheckpointStartProcess(t, true)
+	input := filepath.Join(t.TempDir(), "owned-input")
+	require.NoError(t, os.Mkdir(input, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(input, "pages.img"), []byte("native restore input"), 0600))
+	p.ownedCheckpointInput = input
+	ctx, cancel := context.WithCancel(t.Context())
+	ctx = podoperation.With(ctx, podoperation.Restore, "restore-operation")
+	started := make(chan error, 1)
+	done := make(chan struct{})
+	go func() { started <- p.Start(ctx); close(done) }()
+	release, err := os.OpenFile(filepath.Join(dir, "restore-block"), os.O_WRONLY|unix.O_NONBLOCK, 0)
+	require.NoError(t, err)
+	released := false
+	t.Cleanup(func() {
+		cancel()
+		if !released {
+			_, _ = release.Write([]byte("continue\n"))
+		}
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("native command did not finish")
+		}
+		release.Close()
+	})
+	_, err = ready.Read(make([]byte, 1))
+	require.NoError(t, err)
+	data, err := os.ReadFile(p.restorePendingPath())
+	require.NoError(t, err)
+	var marker struct {
+		ContainerID string
+		Operation   podoperation.Operation
+	}
+	require.NoError(t, json.Unmarshal(data, &marker))
+	require.Equal(t, p.id, marker.ContainerID)
+	require.Equal(t, podoperation.Operation{Kind: podoperation.Restore, ID: "restore-operation"}, marker.Operation)
+	cancel()
+	bounded, stop := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer stop()
+	require.ErrorIs(t, p.Delete(bounded), context.DeadlineExceeded)
+	require.FileExists(t, p.restorePendingPath())
+	require.DirExists(t, input)
+	require.NoFileExists(t, filepath.Join(dir, "deleted"))
+	_, err = release.Write([]byte("continue\n"))
+	require.NoError(t, err)
+	released = true
+	require.NoError(t, <-started)
+	status, err := p.Status(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "running", status)
+	require.NoFileExists(t, p.restorePendingPath())
+	require.NoDirExists(t, input)
+	p.SetExited(0)
+	require.NoError(t, p.Delete(t.Context()))
+}
+
+func TestPodCheckpointFailureKeepsDumpLogOnOutputFilesystem(t *testing.T) {
+	for _, owned := range []bool{false, true} {
+		t.Run(fmt.Sprint(owned), func(t *testing.T) {
+			p := newInit(t, "false")
+			p.Bundle = t.TempDir()
+			output := t.TempDir()
+			work := filepath.Join(output, "work")
+			require.NoError(t, os.Mkdir(work, 0700))
+			images := filepath.Join(output, "images")
+			require.NoError(t, os.Mkdir(images, 0700))
+			require.NoError(t, os.WriteFile(filepath.Join(work, "dump.log"), []byte("checkpoint filesystem full"), 0600))
+			ctx := t.Context()
+			if owned {
+				ctx = podoperation.With(ctx, podoperation.Checkpoint, "capture")
+			}
+			err := p.checkpoint(ctx, &CheckpointConfig{Path: images, WorkDir: work})
+			require.Error(t, err)
+			if owned {
+				require.NoFileExists(t, filepath.Join(p.Bundle, "criu-dump.log"))
+				require.ErrorContains(t, err, filepath.Join(work, "dump.log"))
+			} else {
+				require.FileExists(t, filepath.Join(p.Bundle, "criu-dump.log"))
+			}
+		})
+	}
 }
