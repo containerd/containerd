@@ -25,6 +25,7 @@ import (
 
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/sandbox"
+	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
 	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
@@ -62,14 +63,21 @@ func (c *criService) checkpointPod(ctx context.Context, r *runtime.CheckpointPod
 		return nil, err
 	}
 
+	opts, containerIDs, err := c.checkpointOptions(ctx, sb, r)
+	if err != nil {
+		return nil, err
+	}
 	if podoperation.ID(ctx) != "" {
 		if operations, ok := controller.(sandbox.CheckpointOperationController); !ok || !operations.PodOperationCancellationSupported() {
 			return nil, fmt.Errorf("sandbox controller %q does not support Pod operation cancellation: %w", sb.Sandboxer, errdefs.ErrNotImplemented)
 		}
-	}
-	opts, containerIDs, err := c.checkpointOptions(ctx, sb, r)
-	if err != nil {
-		return nil, err
+		info, err := c.client.SandboxStore().Get(ctx, sb.ID)
+		if err != nil {
+			return nil, fmt.Errorf("read runtime binding for checkpoint sandbox %q: %w", sb.ID, err)
+		}
+		if err := requireControllerCheckpointCapabilities(ctx, controller, info.Runtime, sb.RuntimeHandler, sb.ID); err != nil {
+			return nil, err
+		}
 	}
 	if err := podoperation.BindCheckpoint(ctx, sb.ID, sb.Sandboxer, func() error {
 		_, err := c.sandboxStore.Get(sb.ID)
@@ -83,7 +91,14 @@ func (c *criService) checkpointPod(ctx context.Context, r *runtime.CheckpointPod
 	}
 	defer release()
 
-	if err := podoperation.Join(ctx, func(joined context.Context) error { return controller.CheckpointPod(joined, sb.ID, opts) }); err != nil {
+	capture, err := opts.SandboxOptions()
+	if err != nil {
+		return nil, err
+	}
+	if err := podoperation.Join(ctx, func(joined context.Context) error {
+		_, err := controller.Checkpoint(joined, sb.ID, capture)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	return &runtime.CheckpointPodResponse{}, nil
@@ -121,23 +136,41 @@ func (c *criService) restorePod(ctx context.Context, r *runtime.RestorePodReques
 		if operations, ok := controller.(sandbox.CheckpointOperationController); !ok || !operations.PodOperationCancellationSupported() {
 			return nil, fmt.Errorf("sandbox controller %q does not support Pod operation cancellation: %w", ociRuntime.Sandboxer, errdefs.ErrNotImplemented)
 		}
+		selected := sandbox.RuntimeOpts{Name: ociRuntime.Type}
+		if ociRuntime.Path != "" {
+			selected.Name = ociRuntime.Path
+		}
+		options, err := criconfig.GenerateRuntimeOptions(ociRuntime)
+		if err != nil {
+			return nil, err
+		}
+		if options != nil {
+			selected.Options, err = typeurl.MarshalAny(options)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := requireControllerCheckpointCapabilities(ctx, controller, selected, r.GetRuntimeHandler(), ""); err != nil {
+			return nil, err
+		}
 	}
-	if err := c.requireRestoreImages(r); err != nil {
+	if err := c.resolveRestoreImages(r, opts.Containers); err != nil {
 		return nil, err
 	}
-	return restorePodResources(ctx, r, opts, controller, c)
+	return restorePodResources(ctx, r, opts, controller, c, ociRuntime.Sandboxer != string(criconfig.ModePodSandbox))
 }
 
 // podRestoreOperations is the CRI-owned side of the restore transaction. It is
 // deliberately kept on this side of CheckpointController so no CRI lifecycle
 // callbacks or stores cross the controller boundary.
 type podRestoreOperations interface {
-	runPodSandboxForRestore(context.Context, *runtime.RunPodSandboxRequest) (*runtime.RunPodSandboxResponse, error)
+	runPodSandboxForRestore(context.Context, *runtime.RunPodSandboxRequest, *nativePodRestore, ...sandbox.PrepareRestoreOptions) (*runtime.RunPodSandboxResponse, error)
 	commitPodRestore(context.Context, string) error
-	createContainerForRestore(context.Context, *runtime.CreateContainerRequest) (*runtime.CreateContainerResponse, error)
+	createContainerForRestore(context.Context, *runtime.CreateContainerRequest, string) (*runtime.CreateContainerResponse, error)
 	RemovePodSandbox(context.Context, *runtime.RemovePodSandboxRequest) (*runtime.RemovePodSandboxResponse, error)
 	saveContainerTaskCheckpoint(string, string) error
 	prepareContainerTaskForRestore(context.Context, string) error
+	containerImageRefForRestore(string) (string, error)
 	deleteTaskCheckpoint(context.Context, string) error
 }
 
@@ -145,13 +178,26 @@ func restorePodResources(
 	ctx context.Context,
 	request *runtime.RestorePodRequest,
 	opts sandbox.PodRestoreOptions,
-	controller sandbox.CheckpointController,
+	controller sandbox.Controller,
 	operations podRestoreOperations,
+	nativeRuntime bool,
 ) (_ *runtime.RestorePodResponse, retErr error) {
 	if len(request.GetContainerConfigs()) != len(opts.Containers) {
 		return nil, fmt.Errorf("restore options contain %d containers, but request contains %d", len(opts.Containers), len(request.GetContainerConfigs()))
 	}
-	runResponse, err := operations.runPodSandboxForRestore(ctx, &runtime.RunPodSandboxRequest{Config: request.GetConfig(), RuntimeHandler: request.GetRuntimeHandler()})
+	prepare := sandbox.PrepareRestoreOptions{
+		OperationID: opts.OperationID, CheckpointPath: opts.CheckpointPath, Options: opts.Options,
+		SandboxConfig: opts.SandboxConfig, Containers: opts.Containers, RuntimeHandler: request.GetRuntimeHandler(),
+	}
+	var native *nativePodRestore
+	if nativeRuntime {
+		native = &nativePodRestore{}
+		for _, container := range opts.Containers {
+			native.containers = append(native.containers, sandbox.RestoreContainer{ID: ctrdutil.GenerateID(), Name: container.Name})
+		}
+	}
+	runResponse, err := operations.runPodSandboxForRestore(ctx, &runtime.RunPodSandboxRequest{Config: request.GetConfig(), RuntimeHandler: request.GetRuntimeHandler()}, native, prepare)
+
 	if err != nil {
 		return nil, fmt.Errorf("failed to create sandbox for restore: %w", err)
 	}
@@ -200,16 +246,23 @@ func restorePodResources(
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("pod restore aborted before creating container %q: %w", opts.Containers[i].Name, err)
 		}
+		var destinationID string
+		if native != nil {
+			destinationID = native.containers[i].ID
+		}
 		var createResponse *runtime.CreateContainerResponse
 		err := podoperation.Join(ctx, func(joined context.Context) error {
 			var err error
-			createResponse, err = operations.createContainerForRestore(joined, &runtime.CreateContainerRequest{PodSandboxId: sandboxID, Config: config, SandboxConfig: request.GetConfig()})
+			createResponse, err = operations.createContainerForRestore(joined, &runtime.CreateContainerRequest{PodSandboxId: sandboxID, Config: config, SandboxConfig: request.GetConfig()}, destinationID)
 			return err
 		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to create restored container %q: %w", opts.Containers[i].Name, err)
 		}
 		containerID := createResponse.GetContainerId()
+		if destinationID != "" && destinationID != containerID {
+			return nil, fmt.Errorf("runtime allocated container %q instead of restored container %q: %w", containerID, destinationID, errdefs.ErrFailedPrecondition)
+		}
 		if containerID == "" {
 			return nil, fmt.Errorf("failed to create restored container %q: runtime returned an empty container ID", opts.Containers[i].Name)
 		}
@@ -218,6 +271,17 @@ func restorePodResources(
 		}
 		seenContainerIDs[containerID] = struct{}{}
 		opts.Containers[i].ID = containerID
+		imageRef, err := operations.containerImageRefForRestore(containerID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read restored container %q image identity: %w", opts.Containers[i].Name, err)
+		}
+		if imageRef == "" {
+			return nil, fmt.Errorf("restored container %q has no resolved image identity: %w", opts.Containers[i].Name, errdefs.ErrFailedPrecondition)
+		}
+		if prepared := opts.Containers[i].ImageRef; prepared != "" && imageRef != prepared {
+			return nil, fmt.Errorf("restored container %q image identity changed from %q to %q after sandbox preparation: %w", opts.Containers[i].Name, prepared, imageRef, errdefs.ErrFailedPrecondition)
+		}
+		opts.Containers[i].ImageRef = imageRef
 		response.RestoredContainers = append(response.RestoredContainers, &runtime.RestoredContainer{
 			Name:        opts.Containers[i].Name,
 			ContainerId: containerID,
@@ -225,13 +289,23 @@ func restorePodResources(
 	}
 
 	var result sandbox.PodRestoreResult
-	err = podoperation.Join(ctx, func(joined context.Context) error {
-		var err error
-		result, err = controller.PrepareRestoreContainers(joined, sandboxID, opts)
-		return err
-	})
-	if err != nil {
-		return nil, err
+	if native != nil {
+		for _, container := range native.containers {
+			result.RestoredContainers = append(result.RestoredContainers, sandbox.RestoredContainer{ID: container.ID, Name: container.Name})
+		}
+	} else {
+		err = podoperation.Join(ctx, func(joined context.Context) error {
+			var err error
+			preparer, ok := controller.(sandbox.CheckpointController)
+			if !ok {
+				return fmt.Errorf("sandbox controller cannot prepare restored containers: %w", errdefs.ErrNotImplemented)
+			}
+			result, err = preparer.PrepareRestoreContainers(joined, sandboxID, opts)
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 	for _, container := range result.RestoredContainers {
 		if container.TaskCheckpointImage != "" {
@@ -278,20 +352,28 @@ func (c *criService) saveContainerTaskCheckpoint(containerID, image string) erro
 	})
 }
 
+func (c *criService) containerImageRefForRestore(containerID string) (string, error) {
+	cntr, err := c.containerStore.Get(containerID)
+	if err != nil {
+		return "", err
+	}
+	return cntr.ImageRef, nil
+}
+
 func (c *criService) deleteTaskCheckpoint(ctx context.Context, image string) error {
 	return c.client.ImageService().Delete(ctx, image, images.SynchronousDelete())
 }
 
-func (c *criService) checkpointController(sandboxer, operation string) (sandbox.CheckpointController, error) {
+func (c *criService) checkpointController(sandboxer, operation string) (sandbox.Controller, error) {
 	controller, err := c.sandboxService.SandboxController(sandboxer)
 	if err != nil {
 		return nil, err
 	}
-	checkpointController, ok := controller.(sandbox.CheckpointController)
+	_, ok := controller.(sandbox.CheckpointOperationController)
 	if !ok {
 		return nil, fmt.Errorf("sandbox controller %q does not support Pod %s: %w", sandboxer, operation, errdefs.ErrNotImplemented)
 	}
-	return checkpointController, nil
+	return controller, nil
 }
 
 // checkpointOptions validates the selected containers and supplies their CRI
@@ -422,17 +504,25 @@ func restoreOptionsFromCRI(r *runtime.RestorePodRequest) (sandbox.PodRestoreOpti
 	return opts, nil
 }
 
-// requireRestoreImages checks that every container image is present. The
-// kubelet pulls them first, applying its image pull policy and credentials.
-func (c *criService) requireRestoreImages(r *runtime.RestorePodRequest) error {
-	for _, config := range r.GetContainerConfigs() {
+// resolveRestoreImages supplies immutable image identities before the controller
+// prepares its sandbox. The kubelet has already applied its image pull policy.
+func (c *criService) resolveRestoreImages(r *runtime.RestorePodRequest, containers []sandbox.PodRestoreContainer) error {
+	if len(containers) != len(r.GetContainerConfigs()) {
+		return fmt.Errorf("restore image resolution requires %d containers, got %d: %w", len(r.GetContainerConfigs()), len(containers), errdefs.ErrInvalidArgument)
+	}
+	for i, config := range r.GetContainerConfigs() {
 		image := config.GetImage().GetImage()
-		if _, err := c.LocalResolve(image); err != nil {
+		resolved, err := c.LocalResolve(image)
+		if err != nil {
 			if errdefs.IsNotFound(err) {
 				return fmt.Errorf("restore image %q is not present; it must be pulled before RestorePod: %w", image, errdefs.ErrFailedPrecondition)
 			}
 			return fmt.Errorf("failed to resolve restore image %q: %w", image, err)
 		}
+		if resolved.ID == "" {
+			return fmt.Errorf("restore image %q has no resolved image identity: %w", image, errdefs.ErrFailedPrecondition)
+		}
+		containers[i].ImageRef = resolved.ID
 	}
 	return nil
 }
@@ -498,4 +588,47 @@ func (c *criService) reserveContainerCheckpoints(containerIDs []string) (func(),
 		reserved = append(reserved, containerID)
 	}
 	return release, nil
+}
+
+// Discover support for this handler before allocating destination resources.
+func requireControllerCheckpointCapabilities(ctx context.Context, controller sandbox.Controller, selected sandbox.RuntimeOpts, handler, sandboxID string) error {
+	if _, ok := controller.(sandbox.CheckpointQuiesceController); !ok {
+		return fmt.Errorf("sandbox controller does not support normal Pod operation retirement: %w", errdefs.ErrNotImplemented)
+	}
+	provider, ok := controller.(sandbox.CheckpointCapabilityController)
+	if !ok {
+		return fmt.Errorf("runtime %q has no Pod checkpoint capability discovery: %w", selected.Name, errdefs.ErrNotImplemented)
+	}
+	capabilities, err := provider.CheckpointCapabilities(ctx, selected, handler, sandboxID)
+	if err != nil {
+		return fmt.Errorf("query Pod checkpoint capabilities for runtime %q: %w", selected.Name, err)
+	}
+	supported := capabilities.Checkpoint && capabilities.OperationCancellation && capabilities.CheckpointStorageIsolation
+	if sandboxID == "" {
+		supported = capabilities.Restore && capabilities.OperationCancellation && capabilities.PrepareRestore && capabilities.DeferredStart
+	}
+	if !supported {
+		return fmt.Errorf("runtime %q does not support the requested Pod checkpoint/restore lifecycle: %w", selected.Name, errdefs.ErrNotImplemented)
+	}
+	return nil
+}
+
+// nativePodRestore retains the destination IDs across sandbox restore and CRI
+// container creation. The tasks remain prepared until StartContainer.
+type nativePodRestore struct {
+	containers []sandbox.RestoreContainer
+}
+
+func (n *nativePodRestore) restore(ctx context.Context, ctrl sandbox.Controller, id string, prepare sandbox.PrepareRestoreOptions) (sandbox.ControllerInstance, error) {
+	extension, err := typeurl.MarshalAny(prepare.ToProto())
+	if err != nil {
+		return sandbox.ControllerInstance{}, err
+	}
+	result, err := ctrl.Restore(ctx, id, sandbox.RestoreOptions{
+		Path:        prepare.CheckpointPath,
+		Containers:  n.containers,
+		Annotations: prepare.Options,
+		Extensions:  map[string]typeurl.Any{sandbox.PodRestoreExtension: extension},
+	})
+	return result.ControllerInstance, err
 }

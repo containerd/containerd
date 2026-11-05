@@ -259,7 +259,7 @@ func TestPodRestoreRetainsSandboxAfterLeaseCleanupFailure(t *testing.T) {
 		Linux:    &runtime.LinuxPodSandboxConfig{SecurityContext: &runtime.LinuxSandboxSecurityContext{NamespaceOptions: &runtime.NamespaceOption{Network: runtime.NamespaceMode_NODE}}},
 		Windows:  &runtime.WindowsPodSandboxConfig{SecurityContext: &runtime.WindowsSandboxSecurityContext{HostProcess: true}},
 	}
-	_, err = c.runPodSandboxForRestore(ctx, &runtime.RunPodSandboxRequest{Config: config, RuntimeHandler: "restore"})
+	_, err = c.runPodSandboxForRestore(ctx, &runtime.RunPodSandboxRequest{Config: config, RuntimeHandler: "restore"}, nil)
 	require.ErrorContains(t, err, "injected sandbox creation failure")
 	records, err := c.client.SandboxStore().List(ctx)
 	require.NoError(t, err)

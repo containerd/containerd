@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -309,9 +310,9 @@ func (c *Controller) CancelRestore(ctx context.Context, sandboxID, operationID s
 	return c.checkpoint.CancelRestore(ctx, sandboxID, operationID)
 }
 
-// PodOperationCancellationSupported remains false until the selected backend
-// implements durable fencing and joins shim-level restore work.
-func (c *Controller) PodOperationCancellationSupported() bool { return false }
+func (c *Controller) PodOperationCancellationSupported() bool {
+	return runtime.GOOS == "linux" && c.checkpoint != nil
+}
 
 func (c *Controller) CheckpointCapabilities(ctx context.Context, selected sandbox.RuntimeOpts, handler, sandboxID string) (sandbox.CheckpointCapabilities, error) {
 	if c.checkpoint == nil {

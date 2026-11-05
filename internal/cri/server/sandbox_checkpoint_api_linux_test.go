@@ -27,8 +27,10 @@ import (
 
 	"github.com/containerd/containerd/v2/core/sandbox"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
+	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
 	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/typeurl/v2"
 	"github.com/stretchr/testify/assert"
@@ -51,8 +53,7 @@ func TestCheckpointPodPassesDataToSelectedController(t *testing.T) {
 			return nil
 		},
 	}
-	cri := newTestCRIService()
-	cri.config.RootDir = t.TempDir()
+	cri, _ := newRestoreTransactionTestService(t)
 	t.Cleanup(cri.stopPodOperationRecovery)
 	sandboxService := &checkpointSandboxService{controller: controller}
 	cri.sandboxService = sandboxService
@@ -67,6 +68,8 @@ func TestCheckpointPodPassesDataToSelectedController(t *testing.T) {
 	)
 	sb.Sandboxer = "custom-controller"
 	require.NoError(t, cri.sandboxStore.Add(sb))
+	_, err := cri.client.SandboxStore().Create(namespaces.WithNamespace(t.Context(), "k8s.io"), sandbox.Sandbox{ID: sb.ID, Runtime: sandbox.RuntimeOpts{Name: "selected.runtime"}})
+	require.NoError(t, err)
 
 	containerConfig := &runtime.ContainerConfig{
 		Metadata: &runtime.ContainerMetadata{Name: "app"},
@@ -86,6 +89,22 @@ func TestCheckpointPodPassesDataToSelectedController(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.NoError(t, cri.containerStore.Add(cntr))
+
+	t.Run("running shim lacks checkpoint support", func(t *testing.T) {
+		controller.capabilities = func(_ context.Context, _ sandbox.RuntimeOpts, _, sandboxID string) (sandbox.CheckpointCapabilities, error) {
+			require.Equal(t, sb.ID, sandboxID)
+			return sandbox.CheckpointCapabilities{}, errdefs.ErrNotImplemented
+		}
+		defer func() { controller.capabilities = nil }()
+		ctx := checkpointAPIContext(t)
+
+		_, err := cri.CheckpointPod(ctx, &runtime.CheckpointPodRequest{PodSandboxId: sb.ID, ContainerIds: []string{cntr.ID}, OutputPath: t.TempDir()})
+		require.ErrorIs(t, err, errdefs.ErrNotImplemented)
+		manager, err := cri.podOperationManager(ctx)
+		require.NoError(t, err)
+		require.False(t, manager.HasResource(sb.ID))
+		require.Empty(t, gotID)
+	})
 
 	for _, outputPath := range []string{"", ".", "checkpoint", "../checkpoint"} {
 		t.Run(fmt.Sprintf("invalid output path %q", outputPath), func(t *testing.T) {
@@ -137,8 +156,7 @@ func TestCheckpointPodDoesNotInterpretControllerOptions(t *testing.T) {
 			return controllerErr
 		},
 	}
-	cri := newTestCRIService()
-	cri.config.RootDir = t.TempDir()
+	cri, _ := newRestoreTransactionTestService(t)
 	t.Cleanup(cri.stopPodOperationRecovery)
 	cri.sandboxService = &checkpointSandboxService{controller: controller}
 	sb := sandboxstore.NewSandbox(
@@ -150,6 +168,9 @@ func TestCheckpointPodDoesNotInterpretControllerOptions(t *testing.T) {
 	)
 	sb.Sandboxer = "custom"
 	require.NoError(t, cri.sandboxStore.Add(sb))
+	_, err := cri.client.SandboxStore().Create(namespaces.WithNamespace(t.Context(), "k8s.io"), sandbox.Sandbox{ID: sb.ID, Runtime: sandbox.RuntimeOpts{Name: "selected.runtime"}})
+	require.NoError(t, err)
+
 	cntr, err := containerstore.NewContainer(
 		containerstore.Metadata{
 			ID:        "container-1",
@@ -281,4 +302,37 @@ func TestPodCheckpointAPIsDisabledByConfiguration(t *testing.T) {
 	require.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
 	_, err = cri.RestorePod(checkpointAPIContext(t), restoreTransactionRequest(t))
 	require.ErrorContains(t, err, "checkpoint/restore support is disabled by configuration")
+}
+
+func TestRestorePodResourcesRetainsTasksWhenPreparationFails(t *testing.T) {
+	for _, failAt := range []int{1, 2} {
+		t.Run(fmt.Sprintf("member %d", failAt), func(t *testing.T) {
+			request := restoreTransactionRequest(t)
+			options, err := restoreOptionsFromCRI(request)
+			require.NoError(t, err)
+			operations := &restoreOperationsStub{containerIDs: []string{"new-app", "new-sidecar"}, prepareErrAt: failAt}
+			controller := &checkpointControllerStub{restore: func(context.Context, string, sandbox.PodRestoreOptions) (sandbox.PodRestoreResult, error) {
+				return sandbox.PodRestoreResult{RestoredContainers: []sandbox.RestoredContainer{
+					{ID: "new-app", Name: "app", TaskCheckpointImage: "prepared-app"},
+					{ID: "new-sidecar", Name: "sidecar", TaskCheckpointImage: "prepared-sidecar"},
+				}}, nil
+			}}
+			owner, err := podoperation.New(t.TempDir(), "boot")
+			require.NoError(t, err)
+			_, err = owner.Run(t.Context(), 2, "restore", "request", func(ctx context.Context) ([]byte, error) {
+				response, err := restorePodResources(ctx, request, options, controller, operations, false)
+				require.Nil(t, response)
+				return nil, err
+			})
+			require.ErrorContains(t, err, "task preparation failed")
+			require.Equal(t, failAt, operations.prepareCalls)
+			require.Empty(t, operations.deleted, "the cancellation owner must join admitted native work before deleting images")
+			require.NotContains(t, operations.calls, "remove:new-sandbox")
+			require.NotContains(t, operations.calls, "commit:new-sandbox")
+			require.ErrorIs(t, owner.Attach(t.Context(), 2, "restore", func(context.Context) error {
+				t.Fatal("an incomplete restore admitted a start")
+				return nil
+			}), podoperation.ErrUncertain)
+		})
+	}
 }

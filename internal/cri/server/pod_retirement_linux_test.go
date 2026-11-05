@@ -21,7 +21,10 @@ package server
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/containerd/containerd/v2/core/sandbox"
+	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
 	"github.com/containerd/containerd/v2/internal/cri/server/podsandbox"
 	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
@@ -128,6 +131,30 @@ func TestSourceCheckpointCancellationConsumesNormalRetirement(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, barriers)
 	require.Equal(t, 1, nativeCalls)
+}
+
+type controllerWithoutQuiescence struct {
+	sandbox.Controller
+	sandbox.CheckpointController
+	sandbox.CheckpointCapabilityController
+	sandbox.CheckpointOperationController
+}
+
+func TestRestoreRejectsMissingNormalRetirementBeforeEffects(t *testing.T) {
+	c, ctx := newRestoreTransactionTestService(t)
+	t.Cleanup(c.stopPodOperationRecovery)
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	c.config.Runtimes = map[string]criconfig.Runtime{"vm-runtime": {Sandboxer: "test-backend", Type: "io.containerd.runc.v2"}}
+	backend := &checkpointControllerStub{supportsCancellation: true, restore: func(context.Context, string, sandbox.PodRestoreOptions) (sandbox.PodRestoreResult, error) {
+		t.Fatal("restore reached an incomplete controller")
+		return sandbox.PodRestoreResult{}, nil
+	}}
+	c.sandboxService = &checkpointSandboxService{controller: controllerWithoutQuiescence{CheckpointController: backend, CheckpointCapabilityController: backend, CheckpointOperationController: backend}}
+	_, err := c.RestorePod(ctx, restoreTransactionRequest(t))
+	require.ErrorIs(t, err, errdefs.ErrNotImplemented)
+	require.Empty(t, c.sandboxStore.List())
+	require.Empty(t, c.containerStore.List())
 }
 
 func TestRetiredSandboxRejectsOrdinaryCreateAndColdStart(t *testing.T) {

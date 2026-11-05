@@ -482,7 +482,7 @@ func TestIdentifiedRestoreDefersRollbackToCancellationOwner(t *testing.T) {
 				return sandbox.PodRestoreResult{RestoredContainers: []sandbox.RestoredContainer{{ID: "new-app", Name: "app", TaskCheckpointImage: "prepared-image"}}}, test.restoreErr
 			}}
 			_, err = manager.Run(context.Background(), 2, "restore-operation", "request", func(owner context.Context) ([]byte, error) {
-				_, err := restorePodResources(owner, request, options, controller, operations)
+				_, err := restorePodResources(owner, request, options, controller, operations, false)
 				return nil, err
 			})
 			require.Error(t, err)
@@ -502,15 +502,20 @@ func TestIdentifiedRestoreDefersRollbackToCancellationOwner(t *testing.T) {
 
 type interruptedSandboxService struct {
 	operationRemovalSandboxService
-	createErr error
-	startErr  error
+	createErr      error
+	startErr       error
+	createdSandbox sandbox.Sandbox
 }
 
-func (s *interruptedSandboxService) CreateSandbox(context.Context, sandbox.Sandbox, ...sandbox.CreateOpt) error {
+func (s *interruptedSandboxService) CreateSandbox(_ context.Context, info sandbox.Sandbox, _ ...sandbox.CreateOpt) error {
+	s.createdSandbox = info
 	return s.createErr
 }
 
-func (s *interruptedSandboxService) StartSandbox(context.Context, string, string) (sandbox.ControllerInstance, error) {
+func (s *interruptedSandboxService) StartSandbox(ctx context.Context, _, _ string) (sandbox.ControllerInstance, error) {
+	if err := podoperation.StartRestoreBackend(ctx); err != nil {
+		return sandbox.ControllerInstance{}, err
+	}
 	return sandbox.ControllerInstance{}, s.startErr
 }
 
@@ -528,13 +533,14 @@ func TestInterruptedRestoreSandboxRetainsResourcesUntilSettlement(t *testing.T) 
 			} else {
 				backend.createErr = errdefs.ErrUnavailable
 			}
-			backend.controller = &checkpointControllerStub{cancelRestore: func(context.Context, string, string) error { return nil }}
+			canceledNative := false
+			backend.controller = &checkpointControllerStub{cancelRestore: func(context.Context, string, string) error { canceledNative = true; return nil }}
 			c.sandboxService = backend
 			manager, err := c.podOperationManager(ctx)
 			require.NoError(t, err)
 			_, err = manager.Run(ctx, 2, "restore-operation", "request", func(owner context.Context) ([]byte, error) {
 				return nil, podoperation.Join(owner, func(joined context.Context) error {
-					_, err := c.runPodSandboxForRestore(joined, &runtime.RunPodSandboxRequest{Config: request.Config, RuntimeHandler: "restore"})
+					_, err := c.runPodSandboxForRestore(joined, &runtime.RunPodSandboxRequest{Config: request.Config, RuntimeHandler: "restore"}, nil)
 					return err
 				})
 			})
@@ -559,6 +565,7 @@ func TestInterruptedRestoreSandboxRetainsResourcesUntilSettlement(t *testing.T) 
 			retainedLeases, err = c.client.LeasesService().List(ctx)
 			require.NoError(t, err)
 			require.Empty(t, retainedLeases)
+			require.Equal(t, atStart, canceledNative)
 		})
 	}
 }
@@ -611,6 +618,20 @@ func TestRestoreCancellationRetriesPersistentSandboxDeletion(t *testing.T) {
 	require.True(t, journal.Settled)
 }
 
+func TestRestoreSandboxUsesConfiguredShimPath(t *testing.T) {
+	c, ctx := newRestoreTransactionTestService(t)
+	c.config.Runtimes = map[string]criconfig.Runtime{"restore": {Type: "io.containerd.named.v2", Path: "/custom/containerd-shim-native-v2", Sandboxer: "shim"}}
+	backend := &interruptedSandboxService{createErr: errdefs.ErrUnavailable}
+	c.sandboxService = backend
+	request := restoreTransactionRequest(t)
+	request.Config.Linux = &runtime.LinuxPodSandboxConfig{SecurityContext: &runtime.LinuxSandboxSecurityContext{NamespaceOptions: &runtime.NamespaceOption{Network: runtime.NamespaceMode_NODE}}}
+	_, err := c.runPodSandboxForRestore(ctx, &runtime.RunPodSandboxRequest{Config: request.Config, RuntimeHandler: "restore"}, nil)
+	require.ErrorIs(t, err, errdefs.ErrUnavailable)
+	require.Equal(t, "/custom/containerd-shim-native-v2", backend.createdSandbox.Runtime.Name)
+}
+
+// preparedRestoreTasks keeps real FIFO writers open while its tasks are CREATED,
+// so the tests exercise the same log attachment across preparation and start.
 type preparedRestoreTasks struct {
 	tasks.TasksClient
 	mu        sync.Mutex
@@ -982,4 +1003,29 @@ func TestRemovePreparedRestoreTaskRetainsOwnerAfterDeleteFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, taskClient.deletes)
 	require.NoFileExists(t, retained.IO.Config().Stdout)
+}
+
+func TestRestoreValidationReleasesTargetAfterCancellation(t *testing.T) {
+	c, _ := newRestoreTransactionTestService(t)
+	t.Cleanup(c.stopPodOperationRecovery)
+	ctx := checkpointAPIContext(t)
+	request := restoreTransactionRequest(t)
+	request.Config.Linux = &runtime.LinuxPodSandboxConfig{SecurityContext: &runtime.LinuxSandboxSecurityContext{
+		NamespaceOptions: &runtime.NamespaceOption{CgroupnsOptions: &runtime.CgroupNamespace{}},
+	}}
+	_, err := c.runPodOperation(ctx, podoperation.Restore, "restore-operation", request, func(ctx context.Context) (proto.Message, error) {
+		opts, err := restoreOptionsFromCRI(request)
+		require.NoError(t, err)
+		return restorePodResources(ctx, request, opts, &checkpointControllerStub{}, c, false)
+	})
+	require.ErrorContains(t, err, "cgroup namespace options must not be set for sandbox")
+	require.Empty(t, c.sandboxStore.List())
+	err = c.cancelPodOperation(ctx, podoperation.Restore, "restore-operation")
+	require.NoError(t, err)
+	request.Config.Linux = nil
+
+	_, err = c.runPodOperation(ctx, podoperation.Restore, "corrected", request, func(context.Context) (proto.Message, error) {
+		return &runtime.RestorePodResponse{}, nil
+	})
+	require.NoError(t, err)
 }
