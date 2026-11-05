@@ -185,6 +185,42 @@ func TestNestedFailureCannotBeClearedByOuterJoin(t *testing.T) {
 	}
 }
 
+func TestNestedJoinedWorkCanRecoverWithinItsOwner(t *testing.T) {
+	for _, lostChild := range []bool{false, true} {
+		t.Run(fmt.Sprint(lostChild), func(t *testing.T) {
+			m, err := New(t.TempDir(), "boot")
+			require.NoError(t, err)
+			_, err = m.Run(t.Context(), 1, "operation", "request", func(ctx context.Context) ([]byte, error) {
+				return nil, Join(ctx, func(ctx context.Context) error {
+					childErr := Join(ctx, func(context.Context) error {
+						if lostChild {
+							return errors.New("lost child reply")
+						}
+						return nil
+					})
+					if lostChild {
+						require.Error(t, childErr)
+						require.ErrorIs(t, CheckJoined(ctx), ErrUncertain)
+						require.ErrorIs(t, CanRecover(ctx, m.dir, "boot", 1, "operation"), ErrUncertain)
+						return childErr
+					}
+					require.NoError(t, childErr)
+					require.NoError(t, CheckJoined(ctx))
+					require.NoError(t, CanRecover(ctx, m.dir, "boot", 1, "operation"))
+					return Join(WithCleanup(ctx, ctx), func(ctx context.Context) error {
+						return CheckJoined(ctx)
+					})
+				})
+			})
+			if lostChild {
+				require.ErrorIs(t, err, ErrUncertain)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestInterruptedOwnerWithJoinedChildrenCanRecover(t *testing.T) {
 	m, err := New(t.TempDir(), "boot")
 	if err != nil {
@@ -638,4 +674,45 @@ func TestJournalRejectsRecordsLargerThanRecoveryCanRead(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatal("oversized response left durable or temporary records")
 	}
+}
+
+func TestRecoveryReclaimsRuntimeOperationRecords(t *testing.T) {
+	dir := t.TempDir()
+	for i := range maxJournalRecords - 1 {
+		id := fmt.Sprint(i)
+		record := Record{Version: 1, ID: id, Kind: Checkpoint, BootID: "boot", Canceled: true, Settled: true}
+		data, err := json.Marshal(record)
+		require.NoError(t, err)
+		name, err := key(Checkpoint, id)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), data, 0600))
+	}
+	manager, err := New(dir, "boot")
+	require.NoError(t, err)
+	work := func(context.Context) ([]byte, error) { return nil, nil }
+	cleanup := func(context.Context, Record) error { return nil }
+	ctx := t.Context()
+	_, err = manager.Run(ctx, Restore, "prepared", "fingerprint", work)
+	require.NoError(t, err)
+	_, err = manager.Run(ctx, Checkpoint, "first", "fingerprint", work)
+	require.ErrorContains(t, err, "capacity reached")
+	require.NoError(t, manager.Cancel(ctx, Restore, "prepared", cleanup))
+	for _, id := range []string{"first", "second"} {
+		_, err = manager.Run(ctx, Checkpoint, id, "fingerprint", func(ctx context.Context) ([]byte, error) {
+			return nil, BindCheckpoint(ctx, "source", "podsandbox", func() error { return nil })
+		})
+		require.NoError(t, err)
+		require.False(t, manager.HasResource("source"))
+	}
+	_, err = Read(dir, Checkpoint, "first")
+	require.ErrorIs(t, err, os.ErrNotExist)
+	reopened, err := New(dir, "boot")
+	require.NoError(t, err)
+	_, err = reopened.Run(ctx, Restore, "third", "fingerprint", work)
+	require.NoError(t, err)
+	_, err = Read(dir, Checkpoint, "second")
+	require.ErrorIs(t, err, os.ErrNotExist)
+	legacy, err := Read(dir, Checkpoint, "0")
+	require.NoError(t, err)
+	require.True(t, legacy.Settled)
 }

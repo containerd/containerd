@@ -116,7 +116,6 @@ type controllerLocal struct {
 }
 
 var _ sandbox.Controller = (*controllerLocal)(nil)
-var _ sandbox.CheckpointController = (*controllerLocal)(nil)
 
 func (c *controllerLocal) cleanupShim(ctx context.Context, sandboxID string, svc runtimeAPI.TTRPCSandboxService) {
 	// The caller's context may be the reason Create or Start failed, canceled
@@ -467,20 +466,6 @@ func (c *controllerLocal) Update(
 	}
 
 	return nil
-}
-
-func (c *controllerLocal) CheckpointPod(ctx context.Context, id string, opts sandbox.PodCheckpointOptions) error {
-	generic, err := opts.SandboxOptions()
-	if err != nil {
-		return err
-	}
-	_, err = c.Checkpoint(ctx, id, generic)
-	return err
-}
-
-// Native runtimes restore containers through RestoreSandbox.
-func (c *controllerLocal) PrepareRestoreContainers(context.Context, string, sandbox.PodRestoreOptions) (sandbox.PodRestoreResult, error) {
-	return sandbox.PodRestoreResult{}, errdefs.ErrNotImplemented
 }
 
 func (c *controllerLocal) getSandbox(ctx context.Context, id string) (runtimeAPI.TTRPCSandboxService, error) {

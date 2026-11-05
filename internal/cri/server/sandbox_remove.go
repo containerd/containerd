@@ -147,6 +147,11 @@ func (c *criService) removePodSandbox(ctx context.Context, r *runtime.RemovePodS
 
 	// Release the sandbox name reserved for the sandbox.
 	c.sandboxNameIndex.ReleaseByKey(id)
+	if value, loaded := c.podOperations.Load(podOperationNamespace(ctx)); loaded {
+		if err := value.(*podoperation.Manager).ForgetRemovedResource(id); err != nil {
+			return nil, fmt.Errorf("remove retirement fence for sandbox %q: %w", id, err)
+		}
+	}
 
 	sandboxRemoveTimer.WithValues(sandbox.RuntimeHandler).UpdateSince(start)
 

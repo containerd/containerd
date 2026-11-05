@@ -25,9 +25,14 @@ import (
 	"os"
 	"path/filepath"
 
+	apitypes "github.com/containerd/containerd/api/types"
 	"github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/images"
+	"github.com/containerd/containerd/v2/core/sandbox"
+	"github.com/containerd/containerd/v2/pkg/shim/podoperation"
+	"github.com/containerd/containerd/v2/plugins"
 	"github.com/containerd/errdefs"
+	"github.com/containerd/typeurl/v2"
 )
 
 // CheckpointService contains the pause-controller implementation of Pod
@@ -35,6 +40,8 @@ import (
 // option values. It does not depend on CRI stores or lifecycle callbacks.
 type CheckpointService struct {
 	client        *client.Client
+	runtimeRoot   string
+	shims         checkpointShimManager
 	rootDir       string
 	shimPath      string
 	operationsDir string
@@ -43,6 +50,8 @@ type CheckpointService struct {
 }
 
 type CheckpointServiceOptions struct {
+	RuntimeRoot   string
+	Shims         checkpointShimManager
 	Client        *client.Client
 	RootDir       string
 	OperationsDir string
@@ -72,6 +81,8 @@ func NewCheckpointService(options CheckpointServiceOptions) (*CheckpointService,
 	}
 	service := &CheckpointService{
 		client:        options.Client,
+		runtimeRoot:   options.RuntimeRoot,
+		shims:         options.Shims,
 		rootDir:       options.RootDir,
 		shimPath:      options.ShimPath,
 		operationsDir: options.OperationsDir,
@@ -99,4 +110,31 @@ func (c *CheckpointService) cleanupRestoreImages(ctx context.Context, sandboxID 
 		}
 	}
 	return errors.Join(cleanupErrors...)
+}
+
+// CheckpointCapabilities describes the built-in pause backend, not the optional
+// Sandbox service of the shim. Old task shims must fail before Pod allocation.
+func (c *CheckpointService) CheckpointCapabilities(ctx context.Context, selected sandbox.RuntimeOpts, _, sandboxID string) (sandbox.CheckpointCapabilities, error) {
+	if selected.Name != plugins.RuntimeRuncV2 && !filepath.IsAbs(selected.Name) {
+		return sandbox.CheckpointCapabilities{}, nil
+	}
+	provider, ok := c.shims.(interface {
+		RuntimeInfo(context.Context, *apitypes.RuntimeRequest) (*apitypes.RuntimeInfo, error)
+	})
+	if !ok {
+		return sandbox.CheckpointCapabilities{}, nil
+	}
+	info, err := provider.RuntimeInfo(ctx, &apitypes.RuntimeRequest{RuntimePath: selected.Name, Options: typeurl.MarshalProto(selected.Options)})
+	if err != nil {
+		return sandbox.CheckpointCapabilities{}, err
+	}
+	if info.GetName() != plugins.RuntimeRuncV2 || info.GetAnnotations()[podoperation.CompletionBarrierAnnotation] != "true" {
+		return sandbox.CheckpointCapabilities{}, nil
+	}
+	if sandboxID != "" {
+		if err := c.checkPodOperationShim(ctx, sandboxID, true); err != nil {
+			return sandbox.CheckpointCapabilities{}, err
+		}
+	}
+	return sandbox.CheckpointCapabilities{CheckpointStorageIsolation: sandboxID != "", Checkpoint: true, Restore: true, OperationCancellation: true, PrepareRestore: true, DeferredStart: true}, nil
 }

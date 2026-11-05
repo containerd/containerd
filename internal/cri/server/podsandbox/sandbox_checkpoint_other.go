@@ -31,6 +31,8 @@ import (
 type CheckpointService struct{}
 
 type CheckpointServiceOptions struct {
+	RuntimeRoot   string
+	Shims         checkpointShimManager
 	Client        *client.Client
 	RootDir       string
 	OperationsDir string
@@ -64,5 +66,16 @@ func (c *CheckpointService) CancelCheckpoint(context.Context, string, string) er
 	return errdefs.ErrNotImplemented
 }
 func (c *CheckpointService) CancelRestore(context.Context, string, string) error {
+	return errdefs.ErrNotImplemented
+}
+
+func (c *CheckpointService) CheckpointCapabilities(context.Context, sandbox.RuntimeOpts, string, string) (sandbox.CheckpointCapabilities, error) {
+	return sandbox.CheckpointCapabilities{}, nil
+}
+
+func (c *CheckpointService) QuiesceCheckpoint(context.Context, string, string) error {
+	return errdefs.ErrNotImplemented
+}
+func (c *CheckpointService) QuiesceRestore(context.Context, string, string) error {
 	return errdefs.ErrNotImplemented
 }

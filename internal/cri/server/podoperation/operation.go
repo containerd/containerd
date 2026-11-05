@@ -49,25 +49,38 @@ var (
 )
 
 type Record struct {
-	Version        int    `json:"version"`
-	ID             string `json:"id"`
-	Kind           int32  `json:"kind"`
-	Fingerprint    string `json:"fingerprint,omitempty"`
-	Metadata       string `json:"metadata,omitempty"`
-	ReservationID  string `json:"reservationID,omitempty"`
-	BootID         string `json:"bootID"`
-	Canceled       bool   `json:"canceled,omitempty"`
-	Active         bool   `json:"active,omitempty"`
-	Uncertain      bool   `json:"uncertain,omitempty"`
-	ChildWork      int    `json:"childWork,omitempty"`
-	Settled        bool   `json:"settled,omitempty"`
-	Response       []byte `json:"response,omitempty"`
-	Succeeded      bool   `json:"succeeded,omitempty"`
-	ResourceID     string `json:"resourceID,omitempty"`
-	OwnerPID       int    `json:"ownerPID,omitempty"`
-	OwnerStart     string `json:"ownerStart,omitempty"`
-	MayHaveEffects bool   `json:"mayHaveEffects,omitempty"`
-	Backend        string `json:"backend,omitempty"`
+	// Older records can contain caller-supplied IDs and retain their replay fences.
+	RuntimeAssignedID bool   `json:"runtimeAssignedID,omitempty"`
+	Version           int    `json:"version"`
+	ID                string `json:"id"`
+	Kind              int32  `json:"kind"`
+	Fingerprint       string `json:"fingerprint,omitempty"`
+	Metadata          string `json:"metadata,omitempty"`
+	ReservationID     string `json:"reservationID,omitempty"`
+	BootID            string `json:"bootID"`
+	Canceled          bool   `json:"canceled,omitempty"`
+	Active            bool   `json:"active,omitempty"`
+	Uncertain         bool   `json:"uncertain,omitempty"`
+	ChildWork         int    `json:"childWork,omitempty"`
+	Settled           bool   `json:"settled,omitempty"`
+	BackendQuiesced   bool   `json:"backendQuiesced,omitempty"`
+	BackendSettled    bool   `json:"backendCanceled,omitempty"`
+	CleanupRequested  bool   `json:"cleanupRequested,omitempty"`
+	Response          []byte `json:"response,omitempty"`
+	Succeeded         bool   `json:"succeeded,omitempty"`
+	ResourceID        string `json:"resourceID,omitempty"`
+	OwnerPID          int    `json:"ownerPID,omitempty"`
+	OwnerStart        string `json:"ownerStart,omitempty"`
+	BackendNotStarted bool   `json:"backendNotStarted,omitempty"`
+	MayHaveEffects    bool   `json:"mayHaveEffects,omitempty"`
+	Backend           string `json:"backend,omitempty"`
+}
+
+// A successful capture has published its output and joined its native work.
+// A restore still owns the prepared tasks until sandbox teardown.
+func (r Record) completedCapture() bool {
+	return r.Kind == Checkpoint && r.RuntimeAssignedID && r.Succeeded && !r.Active && !r.Uncertain && r.ChildWork == 0 &&
+		(!r.Canceled || (!r.CleanupRequested && r.BackendSettled))
 }
 
 type entry struct {
@@ -76,6 +89,9 @@ type entry struct {
 	cancel          context.CancelFunc
 	done            chan struct{}
 	cleaning        chan struct{}
+	cleanupCancel   context.CancelFunc
+	cleanupFull     bool
+	backendDone     chan struct{}
 	attached        int
 	attachedCancels map[uint64]context.CancelFunc
 	nextAttach      uint64
@@ -84,24 +100,33 @@ type entry struct {
 const maxJournalRecords = 1024
 const maxJournalRecordSize = 1 << 20
 
-// The replay fence is retained even after success. Bound its population rather
-// than deleting old identities and allowing delayed requests to execute again.
+// Manager tracks Pod operations and their durable cleanup state.
 type Manager struct {
-	identities map[string]struct{}
-	dir        string
-	bootID     string
-	ownerStart string
-	mu         sync.Mutex
-	entries    map[string]*entry
-	admission  sync.Mutex
-	targets    map[string]string
-	recovery   []Record
+	identities        map[string]bool // true if a settled, runtime-assigned ID may be reclaimed
+	dir               string
+	bootID            string
+	ownerStart        string
+	mu                sync.Mutex
+	entries           map[string]*entry
+	admission         sync.Mutex
+	targets           map[string]string
+	recovery          []Record
+	recoveryErr       error
+	unreadable        map[string]error
+	blockedResources  map[string]error
+	unknownCheckpoint error
+
+	resources    map[string]map[string]Record
+	retired      map[string]bool
+	resourceWork map[string]*resourceEntry
 }
 
 type work struct {
 	manager *Manager
 	entry   *entry
 	cleanup bool
+	// Active ancestors belong to this caller rather than unresolved sibling work.
+	joined int
 }
 type workKey struct{}
 
@@ -144,8 +169,8 @@ func New(dir, bootID string) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{dir: dir, bootID: bootID, ownerStart: start, entries: make(map[string]*entry), targets: make(map[string]string)}
-	m.identities = make(map[string]struct{})
+	m := &Manager{dir: dir, bootID: bootID, ownerStart: start, entries: make(map[string]*entry), targets: make(map[string]string), resources: make(map[string]map[string]Record), retired: make(map[string]bool), resourceWork: make(map[string]*resourceEntry)}
+	m.identities = make(map[string]bool)
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -154,36 +179,37 @@ func New(dir, bootID string) (*Manager, error) {
 		if file.IsDir() || !strings.HasSuffix(file.Name(), ".json") {
 			continue
 		}
-		f, err := os.Open(filepath.Join(dir, file.Name()))
+		name := file.Name()
+		record, err := readRecord(dir, name)
 		if err != nil {
-			return nil, err
+			err = fmt.Errorf("read Pod operation %s: %w", name, err)
+			if m.unreadable == nil {
+				m.unreadable = make(map[string]error)
+				m.blockedResources = make(map[string]error)
+			}
+			m.unreadable[name] = err
+			m.identities[name] = false
+			m.recoveryErr = errors.Join(m.recoveryErr, err)
+			if expected, _ := key(record.Kind, record.ID); expected == name && record.ResourceID != "" {
+				m.blockedResources[record.ResourceID] = err
+			} else if isCheckpointRecordName(name) {
+				// A capture has no restore ID on its source sandbox. Without
+				// its resource ID any sandbox present at restart may own it.
+				m.unknownCheckpoint = err
+			}
+			continue
 		}
-		data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
-		closeErr := f.Close()
-		if closeErr != nil {
-			return nil, closeErr
+		m.identities[name] = record.RuntimeAssignedID && record.Settled
+		if record.completedCapture() {
+			m.identities[name] = true
+			continue
 		}
-		if len(data) > 1<<20 {
-			return nil, errors.New("pod operation record exceeds size limit")
-		}
-		if err != nil {
-			return nil, err
-		}
-		var identity Record
-		if err := json.Unmarshal(data, &identity); err != nil {
-			return nil, err
-		}
-		name, err := key(identity.Kind, identity.ID)
-		if err != nil || name != file.Name() {
-			return nil, errors.New("invalid Pod operation record filename")
-		}
-		m.identities[name] = struct{}{}
-		record, err := Read(dir, identity.Kind, identity.ID)
-		if err != nil {
-			return nil, err
-		}
-		if !record.Settled && record.Fingerprint != "" && (record.Canceled || record.Active || record.Uncertain || !record.Succeeded) {
+		quiesced := record.Canceled && !record.CleanupRequested && (record.BackendQuiesced || record.BackendSettled)
+		if !record.Settled && record.Fingerprint != "" && !quiesced && (record.Canceled || record.Active || record.Uncertain || !record.Succeeded) {
 			m.recovery = append(m.recovery, record)
+		}
+		if record.ResourceID != "" && !record.Settled {
+			m.indexResource(record, name)
 		}
 		if record.Metadata != "" && !record.Settled {
 			if previous, exists := m.targets[record.Metadata]; exists && previous != name {
@@ -195,33 +221,33 @@ func New(dir, bootID string) (*Manager, error) {
 	return m, nil
 }
 
+func isCheckpointRecordName(name string) bool {
+	digest, ok := strings.CutPrefix(name, strconv.Itoa(int(Checkpoint))+"-")
+	digest = strings.TrimSuffix(digest, ".json")
+	if !ok || len(digest) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(digest)
+	return err == nil
+}
+
 func ensureDirectory(dir string) error {
-	info, err := os.Stat(dir)
-	if err == nil {
-		if !info.IsDir() {
-			return errors.New("pod operation state path is not a directory")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	// An earlier mkdir may have succeeded before its parent sync failed.
+	for current := filepath.Clean(dir); ; current = filepath.Dir(current) {
+		directory, err := os.Open(current)
+		if err != nil {
+			return err
 		}
-		return nil
+		if err := errors.Join(directory.Sync(), directory.Close()); err != nil {
+			return err
+		}
+		if filepath.Dir(current) == current {
+			return nil
+		}
 	}
-	if !os.IsNotExist(err) {
-		return err
-	}
-	parent := filepath.Dir(dir)
-	if parent == dir {
-		return err
-	}
-	if err := ensureDirectory(parent); err != nil {
-		return err
-	}
-	if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
-		return err
-	}
-	f, err := os.Open(parent)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return f.Sync()
 }
 
 func processStart(pid int) (string, error) {
@@ -266,20 +292,42 @@ func key(kind int32, id string) (string, error) {
 	return fmt.Sprintf("%d-%s.json", kind, hex.EncodeToString(sum[:])), nil
 }
 
+// reserveJournalSlot runs under m.mu. Delayed runtime requests are fenced
+// by the backend. The CRI client cannot resubmit a runtime-assigned ID.
+func (m *Manager) reserveJournalSlot() error {
+	if len(m.identities) < maxJournalRecords {
+		return nil
+	}
+	for name, reclaimable := range m.identities {
+		if !reclaimable || m.entries[name] != nil {
+			continue
+		}
+		if err := os.Remove(filepath.Join(m.dir, name)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		delete(m.identities, name)
+		return nil
+	}
+	return errors.New("pod operation journal capacity reached; active operations and existing replay fences must be retained")
+}
+
 func (m *Manager) load(kind int32, id string) (*entry, error) {
 	name, err := key(kind, id)
 	if err != nil {
+		return nil, err
+	}
+	if err := m.unreadable[name]; err != nil {
 		return nil, err
 	}
 	m.mu.Lock()
 	e := m.entries[name]
 	if e == nil {
 		if _, known := m.identities[name]; !known {
-			if len(m.identities) >= maxJournalRecords {
+			if err := m.reserveJournalSlot(); err != nil {
 				m.mu.Unlock()
-				return nil, errors.New("pod operation journal capacity reached; existing replay fences must be retained")
+				return nil, err
 			}
-			m.identities[name] = struct{}{}
+			m.identities[name] = false
 		}
 		e = &entry{}
 		m.entries[name] = e
@@ -298,6 +346,9 @@ func (m *Manager) load(kind int32, id string) (*entry, error) {
 		r = Record{Version: 1, ID: id, Kind: kind, BootID: m.bootID}
 	}
 	e.record = r
+	if !r.BackendQuiesced && !r.BackendSettled {
+		e.backendDone = make(chan struct{})
+	}
 	return e, nil
 }
 
@@ -306,26 +357,53 @@ func Read(dir string, kind int32, id string) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	f, err := os.Open(filepath.Join(dir, name))
+	r, err := readRecord(dir, name)
+	if err == nil && (r.ID != id || r.Kind != kind) {
+		return r, ErrMismatch
+	}
+	return r, err
+}
+
+func readRecord(dir, name string) (Record, error) {
+	path := filepath.Join(dir, name)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return Record{}, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxJournalRecordSize {
+		return Record{}, errors.New("pod operation record must be a bounded regular file")
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		return Record{}, err
 	}
 	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxJournalRecordSize+1))
+	if err != nil {
+		return Record{}, err
+	}
+	if len(data) > maxJournalRecordSize {
+		return Record{}, errors.New("pod operation record exceeds size limit")
+	}
 	var r Record
-	decoder := json.NewDecoder(io.LimitReader(f, 1<<20))
-	if err := decoder.Decode(&r); err != nil {
+	if err := json.Unmarshal(data, &r); err != nil {
 		return r, err
 	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		return r, errors.New("trailing data in Pod operation record")
+	expected, err := key(r.Kind, r.ID)
+	if err != nil || expected != name {
+		return r, errors.New("invalid Pod operation record filename")
 	}
 	if r.Fingerprint == "" && !r.Canceled && (r.Active || r.Succeeded || r.Uncertain || r.MayHaveEffects || r.ResourceID != "" || r.Backend != "" || r.Metadata != "" || r.ReservationID != "") {
 		return r, errors.New("pod operation effects have no admission record")
 	}
-	if r.Version != 1 || r.ID != id || r.Kind != kind || r.BootID == "" || r.ChildWork < 0 || (r.ChildWork > 0 && !r.Uncertain) || (r.Active && (r.OwnerPID <= 0 || r.OwnerStart == "")) || (r.Settled && (!r.Canceled || r.Active || r.Uncertain)) {
+	if r.Version != 1 || r.BootID == "" || r.ChildWork < 0 || (r.ChildWork > 0 && !r.Uncertain) || (r.Active && (r.OwnerPID <= 0 || r.OwnerStart == "")) || (r.Settled && (!r.Canceled || r.Active || r.Uncertain)) {
 		return r, errors.New("invalid Pod operation record")
 	}
+	if r.Canceled && r.CleanupRequested && r.Settled && !r.BackendSettled && (r.MayHaveEffects || r.ResourceID != "") {
+		// Effectful cancellation requires its explicit native acknowledgment.
+		r.Settled = false
+	}
+
 	return r, nil
 }
 
@@ -377,10 +455,17 @@ func (m *Manager) Run(ctx context.Context, kind int32, id, fingerprint string, f
 // RunWithMetadata reserves sandbox identity in the same admission decision as
 // the operation journal, so a second ID cannot replace the first restore.
 func (m *Manager) RunWithMetadata(ctx context.Context, kind int32, id, fingerprint, metadata string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+	if m.recoveryErr != nil {
+		return nil, m.recoveryErr
+	}
 	if fingerprint == "" {
 		return nil, fmt.Errorf("pod operation request fingerprint is required: %w", errdefs.ErrInvalidArgument)
 	}
 	m.admission.Lock()
+	if err := ctx.Err(); err != nil {
+		m.admission.Unlock()
+		return nil, err
+	}
 	if metadata != "" {
 		if _, exists := m.targets[metadata]; exists {
 			m.admission.Unlock()
@@ -394,14 +479,12 @@ func (m *Manager) RunWithMetadata(ctx context.Context, kind int32, id, fingerpri
 	}
 	e.mu.Lock()
 	if e.record.Canceled || e.record.Fingerprint != "" {
+		if e.record.completedCapture() {
+			m.forgetSettled(e)
+		}
 		e.mu.Unlock()
 		m.admission.Unlock()
 		return nil, ErrDuplicate
-	}
-	if err := ctx.Err(); err != nil {
-		e.mu.Unlock()
-		m.admission.Unlock()
-		return nil, err
 	}
 	name, err := key(kind, id)
 	if err != nil {
@@ -409,6 +492,7 @@ func (m *Manager) RunWithMetadata(ctx context.Context, kind int32, id, fingerpri
 		m.admission.Unlock()
 		return nil, err
 	}
+	e.record.RuntimeAssignedID = true
 	e.record.Metadata = metadata
 	e.record.Fingerprint = fingerprint
 	e.record.Active = true
@@ -470,6 +554,9 @@ func (m *Manager) RunWithMetadata(ctx context.Context, kind int32, id, fingerpri
 	close(e.done)
 	e.done = nil
 	completed = true
+	if persistErr == nil && e.record.completedCapture() {
+		m.forgetSettled(e)
+	}
 	e.mu.Unlock()
 	return response, errors.Join(runErr, persistErr)
 }
@@ -477,13 +564,33 @@ func (m *Manager) RunWithMetadata(ctx context.Context, kind int32, id, fingerpri
 // Cancel writes its fence before waiting. Cleanup owns the operation after its
 // original worker has returned; a second caller waits for that cleanup owner.
 func (m *Manager) Cancel(ctx context.Context, kind int32, id string, cleanup func(context.Context, Record) error) error {
+	return m.finish(ctx, kind, id, true, false, cleanup)
+}
+
+// Quiesce preserves stopped metadata while fencing and joining its native work.
+func (m *Manager) Quiesce(ctx context.Context, kind int32, id string, quiesce func(context.Context, Record) error) error {
+	return m.finish(ctx, kind, id, false, false, quiesce)
+}
+
+// CancelBackend joins destructive native cleanup while retaining CRI metadata.
+func (m *Manager) CancelBackend(ctx context.Context, kind int32, id string, cleanup func(context.Context, Record) error) error {
+	return m.finish(ctx, kind, id, false, true, cleanup)
+}
+
+func (m *Manager) finish(ctx context.Context, kind int32, id string, full, backendOnly bool, cleanup func(context.Context, Record) error) error {
 	e, err := m.load(kind, id)
 	if err != nil {
 		return err
 	}
 	for {
 		e.mu.Lock()
+		if e.record.completedCapture() {
+			m.forgetSettled(e)
+			e.mu.Unlock()
+			return nil
+		}
 		e.record.Canceled = true
+		e.record.CleanupRequested = e.record.CleanupRequested || full
 		if err = m.save(e); err != nil {
 			e.mu.Unlock()
 			return err
@@ -495,22 +602,37 @@ func (m *Manager) Cancel(ctx context.Context, kind int32, id string, cleanup fun
 			m.releaseMetadata(record)
 			return nil
 		}
+		if !full && ((backendOnly && e.record.BackendSettled) || (!backendOnly && (e.record.BackendQuiesced || e.record.BackendSettled))) {
+			e.mu.Unlock()
+			return nil
+		}
 		if e.cancel != nil {
 			e.cancel()
 		}
 		for _, cancel := range e.attachedCancels {
 			cancel()
 		}
+		if (full || backendOnly) && e.cleaning != nil && !e.cleanupFull && e.cleanupCancel != nil {
+			// Escalation must release a quiesce RPC that is waiting for native
+			// work which only destructive cancellation can abort.
+			e.cleanupCancel()
+		}
 		wait := e.done
 		if wait == nil {
 			wait = e.cleaning
 		}
 		if wait != nil {
+			var backendDone <-chan struct{}
+			if !full && !backendOnly {
+				backendDone = e.backendDone
+			}
 			e.mu.Unlock()
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-wait:
+				continue
+			case <-backendDone:
 				continue
 			}
 		}
@@ -531,23 +653,38 @@ func (m *Manager) Cancel(ctx context.Context, kind int32, id string, cleanup fun
 			return err
 		}
 		e.cleaning = make(chan struct{})
+		cleanupCtx, cleanupCancel := context.WithCancel(ctx)
+		defer cleanupCancel()
+		e.cleanupCancel, e.cleanupFull = cleanupCancel, full || backendOnly
 		record := e.record
 		e.mu.Unlock()
-		cleanupErr := m.cleanup(ctx, e, record, cleanup)
+		cleanupErr := m.cleanup(cleanupCtx, e, record, cleanup)
+		cleanupCancel()
 		e.mu.Lock()
 		e.record.Active = false
 		if cleanupErr == nil && ctx.Err() == nil && e.record.ChildWork == priorChildren {
 			e.record.ChildWork = 0
 			e.record.Uncertain = false
-			e.record.Settled = true
+			e.record.BackendQuiesced = true
+			if full || backendOnly {
+				e.record.BackendSettled = true
+			}
+			if full {
+				e.record.Settled = true
+			}
 		} else if cleanupErr == nil {
 			cleanupErr = errors.Join(ctx.Err(), ErrUncertain)
 		}
 		persistErr := m.save(e)
+		if persistErr == nil && (e.record.BackendQuiesced || e.record.BackendSettled) && e.backendDone != nil {
+			close(e.backendDone)
+			e.backendDone = nil
+		}
 		close(e.cleaning)
 		e.cleaning = nil
+		e.cleanupCancel = nil
 		uncertain := e.record.Uncertain
-		if persistErr == nil && e.record.Settled {
+		if persistErr == nil && (e.record.Settled || e.record.completedCapture()) {
 			m.forgetSettled(e)
 		}
 		settled := e.record.Settled && persistErr == nil
@@ -563,8 +700,7 @@ func (m *Manager) Cancel(ctx context.Context, kind int32, id string, cleanup fun
 	}
 }
 
-// Settled fences remain on disk; their cache entries do not retain memory for
-// every Pod UID ever admitted by a long-lived daemon.
+// Drop settled entries from memory. Retain older caller-supplied IDs on disk.
 func (m *Manager) forgetSettled(e *entry) {
 	name, err := key(e.record.Kind, e.record.ID)
 	if err != nil {
@@ -574,6 +710,13 @@ func (m *Manager) forgetSettled(e *entry) {
 	defer m.mu.Unlock()
 	if m.entries[name] == e {
 		delete(m.entries, name)
+		m.identities[name] = e.record.RuntimeAssignedID
+	}
+	if resources := m.resources[e.record.ResourceID]; resources != nil {
+		delete(resources, name)
+		if len(resources) == 0 {
+			delete(m.resources, e.record.ResourceID)
+		}
 	}
 }
 
@@ -590,6 +733,7 @@ func (m *Manager) cleanup(ctx context.Context, e *entry, record Record, fn func(
 		_ = m.save(e)
 		close(e.cleaning)
 		e.cleaning = nil
+		e.cleanupCancel = nil
 	}()
 	err := fn(context.WithValue(ctx, workKey{}, &work{manager: m, entry: e, cleanup: true}), record)
 	completed = true
@@ -617,7 +761,9 @@ func Join(ctx context.Context, fn func(context.Context) error) error {
 	if err != nil {
 		return err
 	}
-	if err = fn(ctx); err != nil {
+	child := *w
+	child.joined++
+	if err = fn(context.WithValue(ctx, workKey{}, &child)); err != nil {
 		return err
 	}
 	w.entry.mu.Lock()
@@ -637,6 +783,22 @@ func ID(ctx context.Context) string {
 }
 
 func SetResource(ctx context.Context, id string, backend ...string) error {
+	return bindResource(ctx, id, false, nil, backend...)
+}
+
+// BindRestoreSandbox records CRI ownership before the first local metadata write.
+// Until StartRestoreBackend commits, cleanup only needs to roll back CRI resources.
+func BindRestoreSandbox(ctx context.Context, id, backend string) error {
+	return bindResource(ctx, id, true, nil, backend)
+}
+
+// BindCheckpoint rechecks the source sandbox under the retirement admission lock.
+// Its on-disk fence can be discarded safely once the sandbox is removed.
+func BindCheckpoint(ctx context.Context, id, backend string, exists func() error) error {
+	return bindResource(ctx, id, false, exists, backend)
+}
+
+func bindResource(ctx context.Context, id string, beforeBackend bool, exists func() error, backend ...string) error {
 	if id == "" {
 		return errors.New("pod operation resource identity must not be empty")
 	}
@@ -644,10 +806,25 @@ func SetResource(ctx context.Context, id string, backend ...string) error {
 	if w == nil {
 		return nil
 	}
+	w.manager.admission.Lock()
+	defer w.manager.admission.Unlock()
+	if exists != nil {
+		if err := exists(); err != nil {
+			return err
+		}
+	}
+	if !w.cleanup {
+		if err := w.manager.resourceRetired(id); err != nil {
+			return err
+		}
+	}
 	w.entry.mu.Lock()
 	defer w.entry.mu.Unlock()
 	if w.entry.record.ResourceID != "" && w.entry.record.ResourceID != id {
 		return ErrMismatch
+	}
+	if w.entry.record.ResourceID == "" {
+		w.entry.record.BackendNotStarted = beforeBackend
 	}
 	w.entry.record.ResourceID = id
 	if len(backend) > 0 {
@@ -657,7 +834,35 @@ func SetResource(ctx context.Context, id string, backend ...string) error {
 		w.entry.record.Backend = backend[0]
 	}
 	w.entry.record.MayHaveEffects = true
-	return w.manager.save(w.entry)
+	if err := w.manager.save(w.entry); err != nil {
+		return err
+	}
+	name, _ := key(w.entry.record.Kind, w.entry.record.ID)
+	w.manager.mu.Lock()
+	w.manager.indexResource(w.entry.record, name)
+	w.manager.mu.Unlock()
+	return nil
+}
+
+// StartRestoreBackend writes dispatch intent before native restore work can reach the backend.
+// Older records lack BackendNotStarted and still require native settlement.
+func StartRestoreBackend(ctx context.Context) error {
+	w, _ := ctx.Value(workKey{}).(*work)
+	if w == nil {
+		return nil
+	}
+	w.entry.mu.Lock()
+	defer w.entry.mu.Unlock()
+	if w.entry.record.Canceled || ctx.Err() != nil {
+		return ErrCanceled
+	}
+	previous := w.entry.record.BackendNotStarted
+	w.entry.record.BackendNotStarted = false
+	if err := w.manager.save(w.entry); err != nil {
+		w.entry.record.BackendNotStarted = previous
+		return err
+	}
+	return nil
 }
 
 func CheckJoined(ctx context.Context) error {
@@ -667,7 +872,7 @@ func CheckJoined(ctx context.Context) error {
 	}
 	w.entry.mu.Lock()
 	defer w.entry.mu.Unlock()
-	if w.entry.record.Uncertain {
+	if w.entry.record.ChildWork != w.joined || (w.entry.record.Uncertain && w.joined == 0) {
 		return ErrUncertain
 	}
 	return nil
@@ -685,7 +890,7 @@ func CanRecover(ctx context.Context, dir, bootID string, kind int32, id string) 
 	if w, _ := ctx.Value(workKey{}).(*work); w != nil && w.manager.dir == dir && w.entry.record.ID == id && w.entry.record.Kind == kind {
 		w.entry.mu.Lock()
 		defer w.entry.mu.Unlock()
-		if w.entry.record.Uncertain && !w.cleanup {
+		if !w.cleanup && (w.entry.record.ChildWork != w.joined || (w.entry.record.Uncertain && w.joined == 0)) {
 			return ErrUncertain
 		}
 		return nil
@@ -703,7 +908,7 @@ func CanRecover(ctx context.Context, dir, bootID string, kind int32, id string) 
 // WithCleanup carries ownership into cleanup that must finish after cancellation.
 func WithCleanup(ctx, owner context.Context) context.Context {
 	if w, ok := owner.Value(workKey{}).(*work); ok {
-		return context.WithValue(ctx, workKey{}, &work{manager: w.manager, entry: w.entry, cleanup: true})
+		return context.WithValue(ctx, workKey{}, &work{manager: w.manager, entry: w.entry, cleanup: true, joined: w.joined})
 	}
 	return ctx
 }
@@ -795,7 +1000,7 @@ func (m *Manager) Attach(ctx context.Context, kind int32, id string, fn func(con
 		}
 		retErr = errors.Join(retErr, persistErr)
 	}()
-	retErr = fn(context.WithValue(childCtx, workKey{}, &work{manager: m, entry: e}))
+	retErr = fn(context.WithValue(childCtx, workKey{}, &work{manager: m, entry: e, joined: 1}))
 	if retErr == nil && childCtx.Err() != nil {
 		retErr = childCtx.Err()
 	}
@@ -817,6 +1022,43 @@ func (m *Manager) releaseMetadata(record Record) {
 	if m.targets[record.Metadata] == name {
 		delete(m.targets, record.Metadata)
 	}
+}
+
+// RecoveryError reports records that need repair before new Pod operations can run.
+func (m *Manager) RecoveryError() error { return m.recoveryErr }
+
+// FenceExistingSources restricts an unidentified checkpoint to the sandboxes
+// already present in the durable store. Call it before publishing the manager.
+func (m *Manager) FenceExistingSources(list func() ([]string, error)) error {
+	if m.unknownCheckpoint == nil {
+		return nil
+	}
+	ids, err := list()
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		m.blockedResources[id] = m.unknownCheckpoint
+	}
+	m.unknownCheckpoint = nil
+	return nil
+}
+
+// ResourceError preserves a damaged operation's fence during ordinary CRI calls.
+func (m *Manager) ResourceError(id, restoreID string) error {
+	if err := m.blockedResources[id]; err != nil {
+		return err
+	}
+	if restoreID != "" {
+		name, err := key(Restore, restoreID)
+		if err != nil {
+			return err
+		}
+		if err := m.unreadable[name]; err != nil {
+			return err
+		}
+	}
+	return m.unknownCheckpoint
 }
 
 // StateDirectory is the directory holding this namespace's durable records.

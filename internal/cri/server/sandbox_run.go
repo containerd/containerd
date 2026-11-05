@@ -53,16 +53,16 @@ func init() {
 // RunPodSandbox creates and starts a pod-level sandbox. Runtimes should ensure
 // the sandbox is in ready state.
 func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandboxRequest) (*runtime.RunPodSandboxResponse, error) {
-	return c.runPodSandbox(ctx, r, false)
+	return c.runPodSandbox(ctx, r, false, nil)
 }
 
 // runPodSandboxForRestore creates a sandbox with an uncommitted restore
 // transaction, which startup recovery removes unless RestorePod commits it.
-func (c *criService) runPodSandboxForRestore(ctx context.Context, r *runtime.RunPodSandboxRequest) (*runtime.RunPodSandboxResponse, error) {
-	return c.runPodSandbox(ctx, r, true)
+func (c *criService) runPodSandboxForRestore(ctx context.Context, r *runtime.RunPodSandboxRequest, native *nativePodRestore, prepare ...sb.PrepareRestoreOptions) (*runtime.RunPodSandboxResponse, error) {
+	return c.runPodSandbox(ctx, r, true, native, prepare...)
 }
 
-func (c *criService) runPodSandbox(ctx context.Context, r *runtime.RunPodSandboxRequest, restore bool) (_ *runtime.RunPodSandboxResponse, retErr error) {
+func (c *criService) runPodSandbox(ctx context.Context, r *runtime.RunPodSandboxRequest, restore bool, native *nativePodRestore, prepare ...sb.PrepareRestoreOptions) (_ *runtime.RunPodSandboxResponse, retErr error) {
 	ownedRestore := restore && podoperation.ID(ctx) != ""
 	ctx, span := tracing.StartSpan(ctx, tracing.Name("cri", "sandbox", "run"),
 		tracing.WithNamespace(ctx),
@@ -129,6 +129,9 @@ func (c *criService) runPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 	}
 
 	sandboxInfo.Runtime.Name = ociRuntime.Type
+	if ociRuntime.Path != "" {
+		sandboxInfo.Runtime.Name = ociRuntime.Path
+	}
 	sandboxInfo.Sandboxer = ociRuntime.Sandboxer
 
 	runtimeStart := time.Now()
@@ -199,7 +202,7 @@ func (c *criService) runPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 	// Store restore intent atomically with the sandbox, before allocating its
 	// network namespace or invoking the sandbox controller.
 	if restore {
-		if err := podoperation.SetResource(ctx, id, ociRuntime.Sandboxer); err != nil {
+		if err := podoperation.BindRestoreSandbox(ctx, id, ociRuntime.Sandboxer); err != nil {
 			return nil, err
 		}
 		if err := sandboxInfo.AddExtension(podRestoreTransactionKey, &podRestoreTransaction{Version: 1, OperationID: podoperation.ID(ctx)}); err != nil {
@@ -352,7 +355,21 @@ func (c *criService) runPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 		}
 	}
 
-	if err := c.sandboxService.CreateSandbox(ctx, sandboxInfo, sb.WithOptions(config), sb.WithNetNSPath(sandbox.NetNSPath), sb.WithRuntimePath(ociRuntime.Path)); err != nil {
+	createOptions := []sb.CreateOpt{sb.WithOptions(config), sb.WithNetNSPath(sandbox.NetNSPath), sb.WithRuntimePath(ociRuntime.Path)}
+	if len(prepare) > 1 {
+		return nil, errors.New("multiple restore preparation descriptors")
+	}
+	if len(prepare) == 1 {
+		createOptions = append(createOptions, sb.WithPrepareRestore(prepare[0]))
+	}
+	if ownedRestore && ociRuntime.Sandboxer != string(criconfig.ModePodSandbox) {
+		if err := podoperation.StartRestoreBackend(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if err := podoperation.Join(ctx, func(ctx context.Context) error {
+		return c.sandboxService.CreateSandbox(ctx, sandboxInfo, createOptions...)
+	}); err != nil {
 		return nil, fmt.Errorf("failed to create sandbox %q: %w", id, err)
 	}
 
@@ -378,7 +395,20 @@ func (c *criService) runPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 			r.GetRuntimeHandler(), ociRuntime.Type, ociRuntime.Sandboxer)
 	}
 
-	ctrl, err := c.sandboxService.StartSandbox(ctx, sandbox.Sandboxer, id)
+	var ctrl sb.ControllerInstance
+	if native != nil {
+		controller, resolveErr := c.sandboxService.SandboxController(sandbox.Sandboxer)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		err = podoperation.Join(ctx, func(joined context.Context) error {
+			var err error
+			ctrl, err = native.restore(joined, controller, id, prepare[0])
+			return err
+		})
+	} else {
+		ctrl, err = c.sandboxService.StartSandbox(ctx, sandbox.Sandboxer, id)
+	}
 	if err != nil {
 		if cerr, ok := errors.AsType[podsandbox.CleanupErr](err); ok {
 			cleanupErr = fmt.Errorf("failed to cleanup sandbox: %w", cerr)

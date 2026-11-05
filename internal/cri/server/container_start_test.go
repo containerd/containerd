@@ -32,9 +32,11 @@ import (
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/containers"
 	criio "github.com/containerd/containerd/v2/internal/cri/io"
+	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
 	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
 	"github.com/containerd/containerd/v2/pkg/cio"
+	shimoperation "github.com/containerd/containerd/v2/pkg/shim/podoperation"
 )
 
 // TestSetContainerStarting tests setContainerStarting sets removing
@@ -128,11 +130,18 @@ func TestSetContainerStarting(t *testing.T) {
 // configurable outcome for the cleanup Delete issued by StartContainer.
 type startFailureTasksClient struct {
 	tasks.TasksClient
-	deleteErr error
+	deleteErr       error
+	deleteCalls     int
+	prepared        bool
+	createErr       error
+	createCalls     int
+	createOperation shimoperation.Operation
 }
 
-func (f *startFailureTasksClient) Create(context.Context, *tasks.CreateTaskRequest, ...grpc.CallOption) (*tasks.CreateTaskResponse, error) {
-	return &tasks.CreateTaskResponse{}, nil
+func (f *startFailureTasksClient) Create(ctx context.Context, _ *tasks.CreateTaskRequest, _ ...grpc.CallOption) (*tasks.CreateTaskResponse, error) {
+	f.createCalls++
+	f.createOperation, _, _ = shimoperation.FromContext(ctx)
+	return &tasks.CreateTaskResponse{}, f.createErr
 }
 
 // Wait is called from task.Wait's background goroutine.
@@ -144,11 +153,16 @@ func (f *startFailureTasksClient) Start(context.Context, *tasks.StartRequest, ..
 	return nil, errors.New("start failed")
 }
 
-func (f *startFailureTasksClient) Get(context.Context, *tasks.GetRequest, ...grpc.CallOption) (*tasks.GetResponse, error) {
-	return &tasks.GetResponse{Process: &task.Process{Status: task.Status_STOPPED}}, nil
+func (f *startFailureTasksClient) Get(_ context.Context, request *tasks.GetRequest, _ ...grpc.CallOption) (*tasks.GetResponse, error) {
+	state := task.Status_STOPPED
+	if f.prepared {
+		state = task.Status_CREATED
+	}
+	return &tasks.GetResponse{Process: &task.Process{ID: request.ContainerID, Status: state}}, nil
 }
 
 func (f *startFailureTasksClient) Delete(context.Context, *tasks.DeleteTaskRequest, ...grpc.CallOption) (*tasks.DeleteResponse, error) {
+	f.deleteCalls++
 	if f.deleteErr != nil {
 		return nil, f.deleteErr
 	}
@@ -159,8 +173,8 @@ type fakeContainersStore struct {
 	containers.Store
 }
 
-func (f *fakeContainersStore) Get(context.Context, string) (containers.Container, error) {
-	return containers.Container{}, nil
+func (f *fakeContainersStore) Get(_ context.Context, id string) (containers.Container, error) {
+	return containers.Container{ID: id}, nil
 }
 
 // TestStartContainerFailureState verifies the state StartContainer records when
@@ -175,29 +189,55 @@ func TestStartContainerFailureState(t *testing.T) {
 	)
 
 	for _, test := range []struct {
-		desc          string
-		deleteErr     error
-		expectedState runtime.ContainerState
+		desc            string
+		deleteErr       error
+		expectedState   runtime.ContainerState
+		ownedRestore    bool
+		coldLifetime    bool
+		createErr       error
+		expectedDeletes int
 	}{
 		{
-			desc:          "task deleted",
-			expectedState: runtime.ContainerState_CONTAINER_EXITED,
+			desc:            "task deleted",
+			expectedDeletes: 1,
+			expectedState:   runtime.ContainerState_CONTAINER_EXITED,
 		},
 		{
-			desc:          "task delete failed",
-			deleteErr:     context.DeadlineExceeded,
-			expectedState: runtime.ContainerState_CONTAINER_UNKNOWN,
+			desc:            "task delete failed",
+			expectedDeletes: 1,
+			deleteErr:       context.DeadlineExceeded,
+			expectedState:   runtime.ContainerState_CONTAINER_UNKNOWN,
 		},
+		{desc: "restore task retained until backend cancellation", ownedRestore: true, expectedState: runtime.ContainerState_CONTAINER_UNKNOWN},
+		{desc: "cold restart retained after lost Create reply", coldLifetime: true, createErr: context.DeadlineExceeded, expectedState: runtime.ContainerState_CONTAINER_UNKNOWN},
 	} {
 		t.Run(test.desc, func(t *testing.T) {
 			ctx := context.Background()
+			taskClient := &startFailureTasksClient{deleteErr: test.deleteErr, prepared: test.ownedRestore, createErr: test.createErr}
 			c := newTestCRIServiceWithClient(
-				&startFailureTasksClient{deleteErr: test.deleteErr},
+				taskClient,
 				containerd.WithContainerStore(&fakeContainersStore{}),
 			)
+			c.config.RootDir = t.TempDir()
+			t.Cleanup(c.stopPodOperationRecovery)
 
+			sandboxMetadata := sandboxstore.Metadata{ID: sandboxID, Config: &runtime.PodSandboxConfig{}}
+			if test.coldLifetime {
+				ctx = checkpointAPIContext(t)
+				c.config.RootDir = t.TempDir()
+				enabled := true
+				c.config.EnableCheckpointRestore = &enabled
+				t.Cleanup(c.stopPodOperationRecovery)
+				sandboxMetadata.PodRestoreOperationID = "restore-operation"
+				manager, err := c.podOperationManager(ctx)
+				require.NoError(t, err)
+				_, err = manager.Run(ctx, 2, "restore-operation", "request", func(owner context.Context) ([]byte, error) {
+					return nil, podoperation.SetResource(owner, sandboxID, "podsandbox")
+				})
+				require.NoError(t, err)
+			}
 			require.NoError(t, c.sandboxStore.Add(sandboxstore.NewSandbox(
-				sandboxstore.Metadata{ID: sandboxID, Config: &runtime.PodSandboxConfig{}},
+				sandboxMetadata,
 				sandboxstore.Status{State: sandboxstore.StateReady},
 			)))
 
@@ -216,10 +256,29 @@ func TestStartContainerFailureState(t *testing.T) {
 				containerstore.WithFakeStatus(containerstore.Status{CreatedAt: time.Now().UnixNano()}),
 			)
 			require.NoError(t, err)
+			if test.ownedRestore {
+				container.PodRestoreOperationID = "restore-operation"
+			}
 			require.NoError(t, c.containerStore.Add(container))
 
-			_, err = c.StartContainer(ctx, &runtime.StartContainerRequest{ContainerId: containerID})
-			require.ErrorContains(t, err, "start failed")
+			// Inspect the failing start before its operation owner performs
+			// cancellation; ordinary requests still exercise the public entry.
+			if test.ownedRestore {
+				_, err = c.startContainer(ctx, &runtime.StartContainerRequest{ContainerId: containerID})
+			} else {
+				_, err = c.StartContainer(ctx, &runtime.StartContainerRequest{ContainerId: containerID})
+			}
+			failure := "start failed"
+			if test.createErr != nil {
+				failure = "failed to create containerd task"
+			}
+			require.ErrorContains(t, err, failure)
+			require.Equal(t, test.expectedDeletes, taskClient.deleteCalls)
+			if test.coldLifetime {
+				require.Empty(t, container.PodRestoreOperationID, "cold creation must not adopt prepared checkpoint state")
+				require.Equal(t, 1, taskClient.createCalls)
+				require.Equal(t, shimoperation.Operation{Kind: shimoperation.Restore, ID: "restore-operation"}, taskClient.createOperation)
+			}
 
 			status := container.Status.Get()
 			assert.Equal(t, test.expectedState, status.State())
@@ -227,7 +286,7 @@ func TestStartContainerFailureState(t *testing.T) {
 			assert.NotZero(t, status.FinishedAt)
 			assert.Equal(t, int32(errorStartExitCode), status.ExitCode)
 			assert.Equal(t, errorStartReason, status.Reason)
-			assert.Contains(t, status.Message, "start failed")
+			assert.Contains(t, status.Message, failure)
 		})
 	}
 }

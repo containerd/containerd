@@ -699,6 +699,9 @@ func TestCleanupInterruptedCheckpointOutput(t *testing.T) {
 			for _, name := range files {
 				require.NoError(t, os.WriteFile(filepath.Join(output, name), nil, 0o600))
 			}
+			scratch := filepath.Join(output, checkpointWorkDirPrefix+"capture")
+			require.NoError(t, os.Mkdir(scratch, 0700))
+			require.NoError(t, os.WriteFile(filepath.Join(scratch, "pages.img"), []byte("partial bulk data"), 0600))
 			marker := testRecoveryMarker(constants.K8sContainerdNamespace, "sandbox-1", "container-a")
 			marker.OutputPath = output
 			recordCheckpointOutputIdentity(t, &marker)
@@ -998,4 +1001,30 @@ func (c *CheckpointService) recoverPodCheckpointTasks(ctx context.Context, freez
 
 func (c *CheckpointService) cleanupInterruptedCheckpointOutput(marker podCheckpointRecoveryMarker) error {
 	return c.cleanupInterruptedCheckpointOutputAt(marker, nil)
+}
+
+func TestOwnedCheckpointReportsCleanupFailure(t *testing.T) {
+	service, images := newResumedMarkerTestService(t)
+	marker := testRecoveryMarker(constants.K8sContainerdNamespace, "sandbox", "app")
+	marker.OperationID = "capture"
+	writeResumedTestMarker(t, service, marker)
+	images.setDeleteErr(errdefs.ErrUnavailable)
+	err := service.finishPodCheckpoint(t.Context(), marker, &podCheckpointTaskRecovery{}, true, nil)
+	require.ErrorIs(t, err, errdefs.ErrUnavailable)
+	path := service.podCheckpointMarkerPath(marker.Namespace, marker.SandboxID)
+	require.FileExists(t, path)
+	images.setDeleteErr(nil)
+	require.NoError(t, service.finishPodCheckpoint(t.Context(), marker, &podCheckpointTaskRecovery{}, true, nil))
+	require.NoFileExists(t, path)
+}
+
+func TestCancelCheckpointDoesNotThawCleanupOnlyMarker(t *testing.T) {
+	service, imageStore := newResumedMarkerTestService(t)
+	marker := testRecoveryMarker(constants.K8sContainerdNamespace, "sandbox-1", "container-a")
+	marker.CgroupParent = "/pod-checkpoint-cleanup-only-" + filepath.Base(t.TempDir())
+	writeResumedTestMarker(t, service, marker)
+	// The cgroup is absent: a cleanup-only marker must not load its freezer
+	// or attempt to thaw a pause owned by a later actor.
+	require.NoError(t, service.CancelCheckpoint(namespaces.WithNamespace(t.Context(), marker.Namespace), marker.SandboxID, ""))
+	require.Equal(t, []string{checkpointImageName("container-a")}, imageStore.deleted)
 }

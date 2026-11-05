@@ -212,8 +212,11 @@ func TestControllerCancelsBackendBeforeJoiningBlockedCall(t *testing.T) {
 	backend := &operationTestBackend{entered: make(chan struct{}), release: make(chan struct{})}
 	controller, _, ctx := newOperationTestController(t, backend, true)
 	result := make(chan error, 1)
+	opts, err := (coresandbox.PodCheckpointOptions{OperationID: "operation"}).SandboxOptions()
+	require.NoError(t, err)
 	go func() {
-		result <- controller.CheckpointPod(ctx, "sandbox", coresandbox.PodCheckpointOptions{OperationID: "operation"})
+		_, err := controller.Checkpoint(ctx, "sandbox", opts)
+		result <- err
 	}()
 	select {
 	case <-backend.entered:

@@ -20,6 +20,8 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"time"
 
 	"github.com/containerd/log"
@@ -29,6 +31,7 @@ import (
 
 	eventtypes "github.com/containerd/containerd/api/events"
 	containerd "github.com/containerd/containerd/v2/client"
+	runtimev2 "github.com/containerd/containerd/v2/core/runtime/v2"
 	"github.com/containerd/containerd/v2/core/sandbox"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	"github.com/containerd/containerd/v2/internal/cri/constants"
@@ -89,8 +92,11 @@ func init() {
 			if err != nil {
 				return nil, fmt.Errorf("unable to load shim plugin dependency: %w", err)
 			}
+			shims, _ := shimPlugin.(checkpointShimManager)
 			checkpointService, err := NewCheckpointService(CheckpointServiceOptions{
 				Client:        client,
+				RuntimeRoot:   filepath.Dir(ic.Properties[plugins.PropertyRootDir]),
+				Shims:         shims,
 				RootDir:       filepath.Join(ic.Properties[plugins.PropertyRootDir], "checkpoint"),
 				ShimPath:      ctrdutil.ShimPath(shimPlugin),
 				OperationsDir: filepath.Join(criRuntimePlugin.(interface{ Config() criconfig.Config }).Config().RootDir, "pod-operations"),
@@ -129,6 +135,10 @@ func init() {
 	})
 }
 
+type checkpointShimManager interface {
+	Get(context.Context, string) (runtimev2.ShimInstance, error)
+}
+
 type Controller struct {
 	// config contains all configurations.
 	config criconfig.Config
@@ -146,7 +156,9 @@ type Controller struct {
 
 	store *Store
 
-	checkpoint *CheckpointService
+	checkpoint       *CheckpointService
+	retirementMu     sync.RWMutex
+	retireOperations func(context.Context, string) (bool, error)
 }
 
 var _ sandbox.Controller = (*Controller)(nil)
@@ -237,7 +249,7 @@ func (c *Controller) waitSandboxExit(ctx context.Context, p *types.PodSandbox, e
 		log.G(ctx).WithField("monitor_name", "podsandbox").
 			Infof("received sandbox exit event %+v", event)
 
-		if err := handleSandboxTaskExit(dctx, p, event); err != nil {
+		if err := c.handleSandboxTaskExit(dctx, p, event); err != nil {
 			log.G(ctx).WithError(err).Errorf("failed to handle sandbox exit event %+v", event)
 			c.eventMonitor.Backoff(p.ID, event)
 		}
@@ -248,7 +260,22 @@ func (c *Controller) waitSandboxExit(ctx context.Context, p *types.PodSandbox, e
 }
 
 // handleSandboxTaskExit handles TaskExit event for sandbox.
-func handleSandboxTaskExit(ctx context.Context, sb *types.PodSandbox, e *eventtypes.TaskExit) error {
+func (c *Controller) handleSandboxTaskExit(ctx context.Context, sb *types.PodSandbox, e *eventtypes.TaskExit) error {
+	c.retirementMu.RLock()
+	retire := c.retireOperations
+	c.retirementMu.RUnlock()
+	if retire != nil {
+		retain, err := retire(ctx, sb.ID)
+		if err != nil {
+			return err
+		}
+		if retain {
+			// Normal stop still needs this exact native owner to acknowledge
+			// destructive cancellation after application grace has completed.
+			return sb.Exit(e.ExitStatus, protobuf.FromTimestamp(e.ExitedAt))
+		}
+	}
+
 	// No stream attached to sandbox container.
 	task, err := sb.Container.Task(ctx, nil)
 	if err != nil {
@@ -283,9 +310,34 @@ func (c *Controller) CancelRestore(ctx context.Context, sandboxID, operationID s
 	return c.checkpoint.CancelRestore(ctx, sandboxID, operationID)
 }
 
-// PodOperationCancellationSupported remains false until the selected backend
-// implements durable fencing and joins shim-level restore work.
-func (c *Controller) PodOperationCancellationSupported() bool { return false }
+func (c *Controller) PodOperationCancellationSupported() bool {
+	return runtime.GOOS == "linux" && c.checkpoint != nil
+}
+
+func (c *Controller) CheckpointCapabilities(ctx context.Context, selected sandbox.RuntimeOpts, handler, sandboxID string) (sandbox.CheckpointCapabilities, error) {
+	if c.checkpoint == nil {
+		return sandbox.CheckpointCapabilities{}, nil
+	}
+	return c.checkpoint.CheckpointCapabilities(ctx, selected, handler, sandboxID)
+}
+
+func (c *Controller) SetPodOperationRetirer(retire func(context.Context, string) (bool, error)) {
+	c.retirementMu.Lock()
+	defer c.retirementMu.Unlock()
+	c.retireOperations = retire
+}
+func (c *Controller) QuiesceCheckpoint(ctx context.Context, sandboxID, operationID string) error {
+	if c.checkpoint == nil {
+		return errdefs.ErrNotImplemented
+	}
+	return c.checkpoint.QuiesceCheckpoint(ctx, sandboxID, operationID)
+}
+func (c *Controller) QuiesceRestore(ctx context.Context, sandboxID, operationID string) error {
+	if c.checkpoint == nil {
+		return errdefs.ErrNotImplemented
+	}
+	return c.checkpoint.QuiesceRestore(ctx, sandboxID, operationID)
+}
 
 func (c *Controller) Checkpoint(ctx context.Context, sandboxID string, opts sandbox.CheckpointOptions) (sandbox.CheckpointResult, error) {
 	pod, err := sandbox.PodCheckpointFromOptions(opts)

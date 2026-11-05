@@ -58,14 +58,24 @@ func init() {
 
 // CreateContainer creates a new container in the given PodSandbox.
 func (c *criService) CreateContainer(ctx context.Context, r *runtime.CreateContainerRequest) (*runtime.CreateContainerResponse, error) {
-	return c.createContainerFromCRI(ctx, r, false)
+	sb, err := c.sandboxStore.Get(r.GetPodSandboxId())
+	if err != nil {
+		return c.createContainerFromCRI(ctx, r, false, "")
+	}
+	var response *runtime.CreateContainerResponse
+	err = c.withPodResource(ctx, sb.ID, func(ctx context.Context) error {
+		var err error
+		response, err = c.createContainerFromCRI(ctx, r, false, "")
+		return err
+	})
+	return response, err
 }
 
-func (c *criService) createContainerForRestore(ctx context.Context, r *runtime.CreateContainerRequest) (*runtime.CreateContainerResponse, error) {
-	return c.createContainerFromCRI(ctx, r, true)
+func (c *criService) createContainerForRestore(ctx context.Context, r *runtime.CreateContainerRequest, id string) (*runtime.CreateContainerResponse, error) {
+	return c.createContainerFromCRI(ctx, r, true, id)
 }
 
-func (c *criService) createContainerFromCRI(ctx context.Context, r *runtime.CreateContainerRequest, restorePending bool) (_ *runtime.CreateContainerResponse, retErr error) {
+func (c *criService) createContainerFromCRI(ctx context.Context, r *runtime.CreateContainerRequest, restorePending bool, id string) (_ *runtime.CreateContainerResponse, retErr error) {
 	span := tracing.SpanFromContext(ctx)
 	config := r.GetConfig()
 	log.G(ctx).Debugf("Container config %+v", config)
@@ -103,7 +113,9 @@ func (c *criService) createContainerFromCRI(ctx context.Context, r *runtime.Crea
 	// Generate unique id and name for the container and reserve the name.
 	// Reserve the container name to avoid concurrent `CreateContainer` request creating
 	// the same container.
-	id := util.GenerateID()
+	if id == "" {
+		id = util.GenerateID()
+	}
 	metadata := config.GetMetadata()
 	if metadata == nil {
 		return nil, errors.New("container config must include metadata")

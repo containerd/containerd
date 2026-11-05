@@ -685,8 +685,9 @@ func (c *CheckpointService) cleanupInterruptedCheckpointOutputAt(marker podCheck
 	if marker.OutputInode == 0 || marker.OutputDevice != output.device || marker.OutputInode != output.inode {
 		return nil
 	}
+	complete := false
 	if _, err := output.root.Lstat(podCheckpointManifestFile); err == nil {
-		return nil
+		complete = true
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("failed to inspect interrupted checkpoint output %q: %w", marker.OutputPath, err)
 	}
@@ -706,6 +707,15 @@ func (c *CheckpointService) cleanupInterruptedCheckpointOutputAt(marker podCheck
 	var cleanupErrors []error
 	for _, entry := range entries {
 		name := entry.Name()
+		if strings.HasPrefix(name, checkpointWorkDirPrefix) {
+			if err := output.root.RemoveAll(name); err != nil {
+				cleanupErrors = append(cleanupErrors, err)
+			}
+			continue
+		}
+		if complete {
+			continue
+		}
 		if _, ok := owned[name]; !ok && !strings.HasPrefix(name, checkpointArchiveTempPrefix) && !strings.HasPrefix(name, checkpointMetadataTempPrefix) {
 			continue
 		}

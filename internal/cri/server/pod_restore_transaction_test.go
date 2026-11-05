@@ -156,7 +156,7 @@ func TestPodRestoreRecoveryKeepsUnloadedResources(t *testing.T) {
 	}
 }
 
-func TestSaveContainerTaskCheckpointCompletesPreparation(t *testing.T) {
+func TestSaveContainerTaskCheckpointRetainsPendingPreparation(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		image   string
@@ -189,13 +189,13 @@ func TestSaveContainerTaskCheckpointCompletesPreparation(t *testing.T) {
 			status, err := containerstore.LoadStatus(root, cntr.ID)
 			require.NoError(t, err)
 			assert.Equal(t, cntr.Status.Get(), status, "checkpoint ownership and preparation must be saved together")
-			assert.Equal(t, test.saveErr != nil, status.RestorePending)
+			assert.True(t, status.RestorePending, "saving an image does not prepare the native task")
 			if test.saveErr != nil {
 				assert.Empty(t, status.TaskCheckpointImage)
 				require.ErrorIs(t, setContainerStarting(cntr), errdefs.ErrFailedPrecondition)
 			} else {
 				assert.Equal(t, test.image, status.TaskCheckpointImage)
-				require.NoError(t, setContainerStarting(cntr))
+				require.ErrorIs(t, setContainerStarting(cntr), errdefs.ErrFailedPrecondition)
 			}
 		})
 	}
@@ -259,7 +259,7 @@ func TestPodRestoreRetainsSandboxAfterLeaseCleanupFailure(t *testing.T) {
 		Linux:    &runtime.LinuxPodSandboxConfig{SecurityContext: &runtime.LinuxSandboxSecurityContext{NamespaceOptions: &runtime.NamespaceOption{Network: runtime.NamespaceMode_NODE}}},
 		Windows:  &runtime.WindowsPodSandboxConfig{SecurityContext: &runtime.WindowsSandboxSecurityContext{HostProcess: true}},
 	}
-	_, err = c.runPodSandboxForRestore(ctx, &runtime.RunPodSandboxRequest{Config: config, RuntimeHandler: "restore"})
+	_, err = c.runPodSandboxForRestore(ctx, &runtime.RunPodSandboxRequest{Config: config, RuntimeHandler: "restore"}, nil)
 	require.ErrorContains(t, err, "injected sandbox creation failure")
 	records, err := c.client.SandboxStore().List(ctx)
 	require.NoError(t, err)
