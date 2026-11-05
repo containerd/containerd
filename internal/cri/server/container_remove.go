@@ -26,6 +26,7 @@ import (
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
 	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
+	shimoperation "github.com/containerd/containerd/v2/pkg/shim/podoperation"
 	"github.com/containerd/containerd/v2/pkg/tracing"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
@@ -45,6 +46,15 @@ func (c *criService) RemoveContainer(ctx context.Context, r *runtime.RemoveConta
 		// Do not return error if container metadata doesn't exist.
 		log.G(ctx).Tracef("RemoveContainer called for container %q that does not exist", ctrID)
 		return &runtime.RemoveContainerResponse{}, nil
+	}
+	lifetimeID := container.PodRestoreOperationID
+	if lifetimeID == "" {
+		if sb, err := c.sandboxStore.Get(container.SandboxID); err == nil {
+			lifetimeID = sb.PodRestoreOperationID
+		}
+	}
+	if lifetimeID != "" {
+		ctx = shimoperation.With(ctx, shimoperation.Restore, lifetimeID)
 	}
 	removing := false
 	defer func() {
@@ -74,7 +84,7 @@ func (c *criService) RemoveContainer(ctx context.Context, r *runtime.RemoveConta
 			if err != nil {
 				return nil, err
 			}
-			if record.ResourceID != container.SandboxID || !record.Succeeded || record.Canceled || record.Uncertain || record.Active {
+			if record.ResourceID != container.SandboxID || !record.Succeeded || (record.Canceled && !record.BackendSettled) || record.Uncertain || record.Active {
 				return nil, fmt.Errorf("restore operation %q has not settled its task work: %w", record.ID, errdefs.ErrFailedPrecondition)
 			}
 		}

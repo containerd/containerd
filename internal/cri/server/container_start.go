@@ -36,10 +36,25 @@ import (
 	ctrdutil "github.com/containerd/containerd/v2/internal/cri/util"
 	containerdio "github.com/containerd/containerd/v2/pkg/cio"
 	cioutil "github.com/containerd/containerd/v2/pkg/ioutil"
+	shimoperation "github.com/containerd/containerd/v2/pkg/shim/podoperation"
 )
 
-// StartContainer joins restored task creation to the restore operation owner.
+// Retirement must also join ordinary cold starts after a restore.
 func (c *criService) StartContainer(ctx context.Context, r *runtime.StartContainerRequest) (*runtime.StartContainerResponse, error) {
+	cntr, err := c.containerStore.Get(r.GetContainerId())
+	if err != nil {
+		return c.startContainer(ctx, r)
+	}
+	var response *runtime.StartContainerResponse
+	err = c.withPodResource(ctx, cntr.SandboxID, func(ctx context.Context) error {
+		var err error
+		response, err = c.startContainerForCRI(ctx, r)
+		return err
+	})
+	return response, err
+}
+
+func (c *criService) startContainerForCRI(ctx context.Context, r *runtime.StartContainerRequest) (*runtime.StartContainerResponse, error) {
 	cntr, err := c.containerStore.Get(r.GetContainerId())
 	if err != nil {
 		return c.startContainer(ctx, r)
@@ -54,6 +69,7 @@ func (c *criService) StartContainer(ctx context.Context, r *runtime.StartContain
 	var response *runtime.StartContainerResponse
 	err = m.Attach(ctx, podoperation.Restore, cntr.PodRestoreOperationID, func(ctx context.Context) error {
 		var err error
+		ctx = shimoperation.With(ctx, shimoperation.Restore, cntr.PodRestoreOperationID)
 		response, err = c.startContainer(ctx, r)
 		return err
 	})

@@ -303,6 +303,16 @@ func NewCRIService(options *CRIServiceOptions) (CRIService, runtime.RuntimeServi
 		UserNamespacesHostNetwork: goruntime.GOOS == "linux",
 	}
 
+	// The built-in controller must preserve upper journal ownership before its
+	// exit handler deletes the shim; it must not call back into CRI removal.
+	for _, controller := range options.SandboxControllers {
+		if owner, ok := controller.(interface {
+			SetPodOperationRetirer(func(context.Context, string) (bool, error))
+		}); ok {
+			owner.SetPodOperationRetirer(c.retireSandboxTask)
+		}
+	}
+
 	return c, c, nil
 }
 
@@ -379,10 +389,8 @@ func (c *criService) Run(ready func()) error {
 	if err := c.recoverPodRestores(ctrdutil.NamespacedContext()); err != nil {
 		return fmt.Errorf("failed to recover Pod restores: %w", err)
 	}
-	if goruntime.GOOS == "linux" {
-		if err := c.recoverPodOperations(ctrdutil.NamespacedContext()); err != nil {
-			return fmt.Errorf("failed to recover Pod operation ownership: %w", err)
-		}
+	if err := c.recoverPodOperations(ctrdutil.NamespacedContext()); err != nil {
+		log.L.WithError(err).Error("Failed to recover Pod operation ownership")
 	}
 
 	// Set the server as initialized. GRPC services could start serving traffic.

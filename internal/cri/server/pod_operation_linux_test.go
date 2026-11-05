@@ -22,6 +22,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -96,7 +98,9 @@ func TestCanceledRestoreRejectsStartHoldingContainerMetadata(t *testing.T) {
 	require.NoError(t, err)
 	_, err = m.Run(context.Background(), 2, "restore", "request", func(context.Context) ([]byte, error) { return nil, nil })
 	require.NoError(t, err)
-	cntr, err := containerstore.NewContainer(containerstore.Metadata{ID: "container", PodRestoreOperationID: "restore"}, containerstore.WithFakeStatus(containerstore.Status{}))
+	sb := sandboxstore.NewSandbox(sandboxstore.Metadata{ID: "sandbox"}, sandboxstore.Status{State: sandboxstore.StateReady})
+	require.NoError(t, c.sandboxStore.Add(sb))
+	cntr, err := containerstore.NewContainer(containerstore.Metadata{ID: "container", SandboxID: sb.ID, PodRestoreOperationID: "restore"}, containerstore.WithFakeStatus(containerstore.Status{}))
 	require.NoError(t, err)
 	require.NoError(t, c.containerStore.Add(cntr))
 	// This callback is a manager fixture; no runtime resources were created.
@@ -191,36 +195,51 @@ func TestRestoreDuplicateCannotClaimOrCleanAnOrdinarySandbox(t *testing.T) {
 }
 
 func TestCancellationReleasesReservationAfterUnloadedCreateFailure(t *testing.T) {
-	c, ctx := newRestoreTransactionTestService(t)
-	t.Cleanup(c.stopPodOperationRecovery)
-	request := restoreTransactionRequest(t)
-	target := `["default","pod","new-uid",0]`
-	const resource = "reserved-but-not-created"
-	require.NoError(t, c.sandboxNameIndex.Reserve(makeSandboxName(request.Config.Metadata), resource))
-	c.sandboxService = &checkpointSandboxService{controller: &checkpointControllerStub{supportsCancellation: true, cancelRestore: func(_ context.Context, sandboxID, operationID string) error {
-		require.Equal(t, resource, sandboxID)
-		require.Equal(t, "restore-operation", operationID)
-		return nil
-	}}}
-	manager, err := c.podOperationManager(ctx)
-	require.NoError(t, err)
-	createErr := errors.New("sandbox creation failed")
-	_, err = manager.RunWithMetadata(ctx, 2, "restore-operation", "request", target, func(owner context.Context) ([]byte, error) {
-		require.NoError(t, podoperation.SetReservation(owner, resource))
-		require.NoError(t, podoperation.SetResource(owner, resource, "test-backend"))
-		return nil, createErr
-	})
-	require.ErrorIs(t, err, createErr)
-	cancelCtx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	err = c.cancelPodOperation(cancelCtx, podoperation.Restore, "restore-operation")
-	require.NoError(t, err)
-	require.NoError(t, c.sandboxNameIndex.Reserve(makeSandboxName(request.Config.Metadata), "replacement"))
-	_, err = manager.RunWithMetadata(ctx, 2, "fresh", "request", target, func(context.Context) ([]byte, error) { return nil, nil })
-	require.NoError(t, err)
-	err = c.cancelPodOperation(cancelCtx, podoperation.Restore, "restore-operation")
-	require.NoError(t, err)
-	require.NoError(t, c.sandboxNameIndex.Reserve(makeSandboxName(request.Config.Metadata), "replacement"))
+	for _, dispatched := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dispatched=%t", dispatched), func(t *testing.T) {
+			c, ctx := newRestoreTransactionTestService(t)
+			t.Cleanup(c.stopPodOperationRecovery)
+			request := restoreTransactionRequest(t)
+			target := `["default","pod","new-uid",0]`
+			const resource = "reserved-but-not-created"
+			require.NoError(t, c.sandboxNameIndex.Reserve(makeSandboxName(request.Config.Metadata), resource))
+			c.sandboxService = &checkpointSandboxService{controller: &checkpointControllerStub{supportsCancellation: true, cancelRestore: func(_ context.Context, sandboxID, operationID string) error {
+				require.True(t, dispatched, "local failure dispatched native cancellation")
+				require.Equal(t, resource, sandboxID)
+				require.Equal(t, "restore-operation", operationID)
+				return nil
+			}}}
+			manager, err := c.podOperationManager(ctx)
+			require.NoError(t, err)
+			createErr := errors.New("sandbox creation failed")
+			_, err = manager.RunWithMetadata(ctx, 2, "restore-operation", "request", target, func(owner context.Context) ([]byte, error) {
+				require.NoError(t, podoperation.SetReservation(owner, resource))
+				require.NoError(t, podoperation.BindRestoreSandbox(owner, resource, "test-backend"))
+				if dispatched {
+					require.NoError(t, podoperation.StartRestoreBackend(owner))
+				}
+				return nil, createErr
+			})
+			require.ErrorIs(t, err, createErr)
+			// Recover the durable pre-dispatch state as a fresh daemon would.
+			c.podOperations.Delete(podOperationNamespace(ctx))
+			manager, err = c.podOperationManager(ctx)
+			require.NoError(t, err)
+			cancelCtx, cancel := context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			err = c.cancelPodOperation(cancelCtx, podoperation.Restore, "restore-operation")
+			require.NoError(t, err)
+			entries, err := os.ReadDir(filepath.Join(manager.StateDirectory(), "retired-sandboxes"))
+			require.NoError(t, err)
+			require.Empty(t, entries)
+			require.NoError(t, c.sandboxNameIndex.Reserve(makeSandboxName(request.Config.Metadata), "replacement"))
+			_, err = manager.RunWithMetadata(ctx, 2, "fresh", "request", target, func(context.Context) ([]byte, error) { return nil, nil })
+			require.NoError(t, err)
+			err = c.cancelPodOperation(cancelCtx, podoperation.Restore, "restore-operation")
+			require.NoError(t, err)
+			require.NoError(t, c.sandboxNameIndex.Reserve(makeSandboxName(request.Config.Metadata), "replacement"))
+		})
+	}
 }
 
 type operationRemovalSandboxService struct {
@@ -357,6 +376,58 @@ func TestRestoredRemovalCannotOvertakeStartingContainer(t *testing.T) {
 	require.True(t, cntr.Status.Get().Starting)
 	require.False(t, cntr.Status.Get().Removing)
 	require.Equal(t, "checkpoint", cntr.Status.Get().TaskCheckpointImage)
+}
+
+func TestDisabledPodOperationStartupLeavesFreshRootAlone(t *testing.T) {
+	c := newTestCRIService()
+	disabled := false
+	c.config.EnableCheckpointRestore = &disabled
+	c.config.RootDir = t.TempDir()
+	require.NoError(t, c.recoverPodOperations(t.Context()))
+	require.NoDirExists(t, filepath.Join(c.config.RootDir, "pod-operations"))
+}
+
+func TestPodOperationStartupIsolatesUnreadableRecords(t *testing.T) {
+	c, ctx := newRestoreTransactionTestService(t)
+	t.Cleanup(c.stopPodOperationRecovery)
+	disabled := false
+	c.config.EnableCheckpointRestore = &disabled
+	dir := podoperation.Directory(filepath.Join(c.config.RootDir, "pod-operations"), podOperationNamespace(ctx))
+	m, err := podoperation.New(dir, "old-boot")
+	require.NoError(t, err)
+	_, err = m.Run(ctx, podoperation.Checkpoint, "source", "request", func(context.Context) ([]byte, error) { return nil, errors.New("interrupted") })
+	require.Error(t, err)
+	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	require.NoError(t, os.WriteFile(files[0], []byte("{"), 0600))
+	_, err = m.Run(ctx, podoperation.Restore, "other", "request", func(context.Context) ([]byte, error) { return nil, errors.New("interrupted") })
+	require.Error(t, err)
+	addSandbox := func(id string) {
+		_, err := c.client.SandboxStore().Create(ctx, sandbox.Sandbox{ID: id, Runtime: sandbox.RuntimeOpts{Name: "io.containerd.runc.v2"}, Sandboxer: "podsandbox"})
+		require.NoError(t, err)
+		require.NoError(t, c.sandboxStore.Add(sandboxstore.NewSandbox(sandboxstore.Metadata{ID: id}, sandboxstore.Status{State: sandboxstore.StateReady})))
+	}
+	addSandbox("old")
+	require.NoError(t, c.recoverPodOperations(ctx))
+	require.Error(t, c.RetirePodOperations(ctx, "old"))
+	require.Eventually(t, func() bool {
+		r, err := podoperation.Read(dir, podoperation.Restore, "other")
+		return err == nil && r.Settled
+	}, time.Second, time.Millisecond)
+	addSandbox("new")
+	require.NoError(t, c.withPodResource(ctx, "new", func(context.Context) error { return nil }))
+	require.NoError(t, c.RetirePodOperations(ctx, "new"))
+	reopened, err := c.podOperationManager(ctx)
+	require.NoError(t, err)
+	_, err = reopened.Run(ctx, podoperation.Checkpoint, "another", "request", func(context.Context) ([]byte, error) {
+		t.Fatal("admitted a checkpoint with unreadable state")
+		return nil, nil
+	})
+	require.Error(t, err)
+	saved, err := os.ReadFile(files[0])
+	require.NoError(t, err)
+	require.Equal(t, "{", string(saved))
 }
 
 func TestPodOperationStartupResumesCleanupWithoutRequests(t *testing.T) {

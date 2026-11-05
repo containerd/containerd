@@ -71,7 +71,10 @@ func (c *criService) checkpointPod(ctx context.Context, r *runtime.CheckpointPod
 	if err != nil {
 		return nil, err
 	}
-	if err := podoperation.SetResource(ctx, sb.ID, sb.Sandboxer); err != nil {
+	if err := podoperation.BindCheckpoint(ctx, sb.ID, sb.Sandboxer, func() error {
+		_, err := c.sandboxStore.Get(sb.ID)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	release, err := c.reserveContainerCheckpoints(containerIDs)

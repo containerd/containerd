@@ -58,7 +58,17 @@ func init() {
 
 // CreateContainer creates a new container in the given PodSandbox.
 func (c *criService) CreateContainer(ctx context.Context, r *runtime.CreateContainerRequest) (*runtime.CreateContainerResponse, error) {
-	return c.createContainerFromCRI(ctx, r, false)
+	sb, err := c.sandboxStore.Get(r.GetPodSandboxId())
+	if err != nil {
+		return c.createContainerFromCRI(ctx, r, false)
+	}
+	var response *runtime.CreateContainerResponse
+	err = c.withPodResource(ctx, sb.ID, func(ctx context.Context) error {
+		var err error
+		response, err = c.createContainerFromCRI(ctx, r, false)
+		return err
+	})
+	return response, err
 }
 
 func (c *criService) createContainerForRestore(ctx context.Context, r *runtime.CreateContainerRequest) (*runtime.CreateContainerResponse, error) {

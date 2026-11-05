@@ -195,6 +195,8 @@ func TestStartContainerFailureState(t *testing.T) {
 				&startFailureTasksClient{deleteErr: test.deleteErr},
 				containerd.WithContainerStore(&fakeContainersStore{}),
 			)
+			c.config.RootDir = t.TempDir()
+			t.Cleanup(c.stopPodOperationRecovery)
 
 			require.NoError(t, c.sandboxStore.Add(sandboxstore.NewSandbox(
 				sandboxstore.Metadata{ID: sandboxID, Config: &runtime.PodSandboxConfig{}},

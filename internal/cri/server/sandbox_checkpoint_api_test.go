@@ -40,6 +40,7 @@ type checkpointControllerStub struct {
 	checkpoint           func(context.Context, string, sandbox.PodCheckpointOptions) error
 	restore              func(context.Context, string, sandbox.PodRestoreOptions) (sandbox.PodRestoreResult, error)
 	supportsCancellation bool
+	cancelCheckpoint     func(context.Context, string, string) error
 	cancelRestore        func(context.Context, string, string) error
 }
 
@@ -583,7 +584,10 @@ func TestRestorePodResourcesRollsBackCommitFailure(t *testing.T) {
 func (c *checkpointControllerStub) PodOperationCancellationSupported() bool {
 	return c.supportsCancellation
 }
-func (c *checkpointControllerStub) CancelCheckpoint(context.Context, string, string) error {
+func (c *checkpointControllerStub) CancelCheckpoint(ctx context.Context, sandboxID, operationID string) error {
+	if c.cancelCheckpoint != nil {
+		return c.cancelCheckpoint(ctx, sandboxID, operationID)
+	}
 	return errdefs.ErrNotImplemented
 }
 func (c *checkpointControllerStub) CancelRestore(ctx context.Context, sandboxID, operationID string) error {
@@ -592,3 +596,7 @@ func (c *checkpointControllerStub) CancelRestore(ctx context.Context, sandboxID,
 	}
 	return errdefs.ErrNotImplemented
 }
+func (c *checkpointControllerStub) QuiesceCheckpoint(context.Context, string, string) error {
+	return nil
+}
+func (c *checkpointControllerStub) QuiesceRestore(context.Context, string, string) error { return nil }

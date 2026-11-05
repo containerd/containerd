@@ -62,6 +62,10 @@ func (c *criService) stopPodSandbox(ctx context.Context, sandbox sandboxstore.Sa
 	// Use the full sandbox id.
 	id := sandbox.ID
 
+	if err := c.RetirePodOperations(ctx, id); err != nil {
+		return fmt.Errorf("failed to retire sandbox operations: %w", err)
+	}
+
 	// Stop all containers inside the sandbox. This terminates the container forcibly,
 	// and container may still be created, so production should not rely on this behavior.
 	// TODO(random-liu): Introduce a state in sandbox to avoid future container creation.
@@ -77,6 +81,10 @@ func (c *criService) stopPodSandbox(ctx context.Context, sandbox sandboxstore.Sa
 		if err := c.stopContainerRetryOnConnectionClosed(ctx, container, 0); err != nil {
 			return fmt.Errorf("failed to stop container %q: %w", container.ID, err)
 		}
+	}
+
+	if err := c.settleStoppedPodOperations(ctx, id); err != nil {
+		return fmt.Errorf("failed to settle stopped sandbox operations: %w", err)
 	}
 
 	// Only stop sandbox container when it's running or unknown.
