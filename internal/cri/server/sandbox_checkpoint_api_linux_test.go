@@ -20,16 +20,21 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/containerd/containerd/v2/core/sandbox"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
+	cio "github.com/containerd/containerd/v2/internal/cri/io"
 	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
 	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
+	containerdio "github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/typeurl/v2"
@@ -45,11 +50,23 @@ import (
 func TestCheckpointPodPassesDataToSelectedController(t *testing.T) {
 	var gotID string
 	var gotOptions sandbox.PodCheckpointOptions
+	logPath := filepath.Join(t.TempDir(), "source.log")
+	const history = "2026-11-05T10:00:00Z stdout F 224\n"
+	require.NoError(t, os.WriteFile(logPath, []byte(history), 0640))
 	controller := &checkpointControllerStub{
 		supportsCancellation: true,
 		checkpoint: func(_ context.Context, id string, options sandbox.PodCheckpointOptions) error {
 			gotID = id
 			gotOptions = options
+			require.NoError(t, os.MkdirAll(options.OutputPath, 0700))
+			entries, err := os.ReadDir(options.OutputPath)
+			require.NoError(t, err)
+			require.Empty(t, entries, "CRI logs must not occupy the backend's initial output")
+			file, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0)
+			require.NoError(t, err)
+			_, err = file.WriteString("2026-11-05T10:00:01Z stdout F post-snapshot-source\n")
+			require.NoError(t, err)
+			require.NoError(t, file.Close())
 			return nil
 		},
 	}
@@ -70,6 +87,13 @@ func TestCheckpointPodPassesDataToSelectedController(t *testing.T) {
 	require.NoError(t, cri.sandboxStore.Add(sb))
 	_, err := cri.client.SandboxStore().Create(namespaces.WithNamespace(t.Context(), "k8s.io"), sandbox.Sandbox{ID: sb.ID, Runtime: sandbox.RuntimeOpts{Name: "selected.runtime"}})
 	require.NoError(t, err)
+	stdout, stderr, err := cri.createContainerLoggers(logPath, false)
+	require.NoError(t, err)
+	t.Cleanup(func() { stdout.Close(); stderr.Close() })
+	containerIO, err := cio.NewContainerIO("container-1", cio.WithFIFOs(containerdio.NewFIFOSet(containerdio.Config{}, nil)))
+	require.NoError(t, err)
+	t.Cleanup(func() { containerIO.Close() })
+	containerIO.AddOutput("log", stdout, stderr)
 
 	containerConfig := &runtime.ContainerConfig{
 		Metadata: &runtime.ContainerMetadata{Name: "app"},
@@ -81,7 +105,9 @@ func TestCheckpointPodPassesDataToSelectedController(t *testing.T) {
 			SandboxID: sb.ID,
 			Config:    containerConfig,
 			ImageRef:  "sha256:image",
+			LogPath:   logPath,
 		},
+		containerstore.WithContainerIO(containerIO),
 		containerstore.WithFakeStatus(containerstore.Status{
 			CreatedAt: 1,
 			StartedAt: 2,
@@ -118,7 +144,14 @@ func TestCheckpointPodPassesDataToSelectedController(t *testing.T) {
 		})
 	}
 
-	outputPath := filepath.Join(t.TempDir(), "controller-owned", "output")
+	missingParent := filepath.Join(t.TempDir(), "missing")
+	_, err = cri.CheckpointPod(checkpointAPIContext(t), &runtime.CheckpointPodRequest{
+		PodSandboxId: sb.ID, ContainerIds: []string{cntr.ID}, OutputPath: filepath.Join(missingParent, "output"),
+	})
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoDirExists(t, missingParent)
+	require.Empty(t, gotID)
+	outputPath := t.TempDir()
 	_, err = cri.CheckpointPod(checkpointAPIContext(t), &runtime.CheckpointPodRequest{
 		PodSandboxId: sb.ID,
 		OutputPath:   outputPath,
@@ -128,8 +161,20 @@ func TestCheckpointPodPassesDataToSelectedController(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, sb.ID, gotID)
 	assert.Equal(t, "custom-controller", sandboxService.sandboxer)
-	assert.Equal(t, outputPath, gotOptions.OutputPath)
+	assert.Equal(t, outputPath, filepath.Dir(gotOptions.OutputPath))
+	assert.NoDirExists(t, gotOptions.OutputPath)
+	published, err := publishedPodCheckpointPath(outputPath)
+	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"controller-specific": "value"}, gotOptions.Options)
+	data, err := os.ReadFile(filepath.Join(published, "cri-logs", "manifest.json"))
+	require.NoError(t, err)
+	var logManifest struct{ Containers []struct{ Name, File string } }
+	require.NoError(t, json.Unmarshal(data, &logManifest))
+	require.Len(t, logManifest.Containers, 1)
+	require.Equal(t, "app", logManifest.Containers[0].Name)
+	saved, err := os.ReadFile(filepath.Join(published, "cri-logs", logManifest.Containers[0].File))
+	require.NoError(t, err)
+	require.Equal(t, history, string(saved))
 
 	decodedSandbox := new(runtime.PodSandboxConfig)
 	require.NoError(t, typeurl.UnmarshalTo(gotOptions.SandboxConfig, decodedSandbox))
@@ -145,6 +190,30 @@ func TestCheckpointPodPassesDataToSelectedController(t *testing.T) {
 	require.NoError(t, typeurl.UnmarshalTo(gotOptions.Containers[0].Status, decodedStatus))
 	assert.Equal(t, runtime.ContainerState_CONTAINER_RUNNING, decodedStatus.State)
 	assert.Equal(t, "sha256:image", decodedStatus.ImageRef)
+	t.Run("caller cancellation settles the runtime operation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(checkpointAPIContext(t))
+		defer cancel()
+		var operationID string
+		controller.cancelCheckpoint = func(context.Context, string, string) error { return nil }
+		controller.checkpoint = func(_ context.Context, _ string, options sandbox.PodCheckpointOptions) error {
+			operationID = options.OperationID
+			cancel()
+			return context.Canceled
+		}
+		output := t.TempDir()
+		_, err := cri.CheckpointPod(ctx, &runtime.CheckpointPodRequest{PodSandboxId: sb.ID, ContainerIds: []string{cntr.ID}, OutputPath: output})
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotEmpty(t, operationID)
+		manager, err := cri.podOperationManager(checkpointAPIContext(t))
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			record, err := podoperation.Read(manager.StateDirectory(), podoperation.Checkpoint, operationID)
+			return err == nil && record.Settled
+		}, 5*time.Second, 10*time.Millisecond)
+		entries, err := os.ReadDir(output)
+		require.NoError(t, err)
+		require.Empty(t, entries)
+	})
 }
 
 func TestCheckpointPodDoesNotInterpretControllerOptions(t *testing.T) {
@@ -185,7 +254,7 @@ func TestCheckpointPodDoesNotInterpretControllerOptions(t *testing.T) {
 	require.NoError(t, cri.containerStore.Add(cntr))
 
 	_, err = cri.CheckpointPod(checkpointAPIContext(t), &runtime.CheckpointPodRequest{PodSandboxId: sb.ID,
-		OutputPath:   filepath.Join(t.TempDir(), "opaque"),
+		OutputPath:   t.TempDir(),
 		ContainerIds: []string{cntr.ID},
 		Options:      map[string]string{"unknown-to-cri": "value"},
 	})
@@ -320,7 +389,7 @@ func TestRestorePodResourcesRetainsTasksWhenPreparationFails(t *testing.T) {
 			owner, err := podoperation.New(t.TempDir(), "boot")
 			require.NoError(t, err)
 			_, err = owner.Run(t.Context(), 2, "restore", "request", func(ctx context.Context) ([]byte, error) {
-				response, err := restorePodResources(ctx, request, options, controller, operations, false)
+				response, err := restorePodResources(ctx, request, options, controller, operations, false, nil)
 				require.Nil(t, response)
 				return nil, err
 			})

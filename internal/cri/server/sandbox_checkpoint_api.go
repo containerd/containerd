@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -79,17 +80,34 @@ func (c *criService) checkpointPod(ctx context.Context, r *runtime.CheckpointPod
 			return nil, err
 		}
 	}
+	release, err := c.reserveContainerCheckpoints(containerIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	output, err := openPodCheckpointLogOutput(opts.OutputPath)
+	if err != nil {
+		return nil, err
+	}
+	defer output.Close()
 	if err := podoperation.BindCheckpoint(ctx, sb.ID, sb.Sandboxer, func() error {
 		_, err := c.sandboxStore.Get(sb.ID)
 		return err
 	}); err != nil {
 		return nil, err
 	}
-	release, err := c.reserveContainerCheckpoints(containerIDs)
+	stage, err := stagePodCheckpointOutput(ctx, output)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	defer stage.Close()
+	opts.OutputPath = stage.Name()
+	logs, err := c.capturePodCheckpointLogs(ctx, stage, opts.Containers)
+	if err != nil {
+		return nil, err
+	}
+	defer logs.Close()
 
 	capture, err := opts.SandboxOptions()
 	if err != nil {
@@ -101,7 +119,39 @@ func (c *criService) checkpointPod(ctx context.Context, r *runtime.CheckpointPod
 	}); err != nil {
 		return nil, err
 	}
+	if err := logs.Publish(ctx, stage); err != nil {
+		return nil, fmt.Errorf("publish Pod checkpoint logs: %w", err)
+	}
+	if err := publishPodCheckpointOutput(output, stage); err != nil {
+		return nil, err
+	}
 	return &runtime.CheckpointPodResponse{}, nil
+}
+
+func (c *criService) capturePodCheckpointLogs(ctx context.Context, output *os.File, containers []sandbox.PodCheckpointContainer) (*podCheckpointLogsArchive, error) {
+	sources := make([]podCheckpointLogSource, 0, len(containers))
+	for _, selected := range containers {
+		container, err := c.containerStore.Get(selected.ID)
+		if err != nil {
+			return nil, err
+		}
+		source := podCheckpointLogSource{Name: selected.Name}
+		if container.LogPath != "" {
+			if container.IO == nil {
+				return nil, fmt.Errorf("container %q has no active log IO: %w", selected.Name, errdefs.ErrFailedPrecondition)
+			}
+			reader, size, err := container.IO.SnapshotLog(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("snapshot container %q log: %w", selected.Name, err)
+			}
+			defer reader.Close()
+			source.Reader, source.Size = reader, size
+		}
+		sources = append(sources, source)
+	}
+	// Backends can resume the source before returning. Seal the history first
+	// so output produced after the process snapshot cannot enter the archive.
+	return stagePodCheckpointLogs(ctx, output, sources)
 }
 
 // RestorePod owns sandbox and container creation and asks the selected
@@ -157,7 +207,20 @@ func (c *criService) restorePod(ctx context.Context, r *runtime.RestorePodReques
 	if err := c.resolveRestoreImages(r, opts.Containers); err != nil {
 		return nil, err
 	}
-	return restorePodResources(ctx, r, opts, controller, c, ociRuntime.Sandboxer != string(criconfig.ModePodSandbox))
+	names := make([]string, 0, len(opts.Containers))
+	for _, container := range opts.Containers {
+		names = append(names, container.Name)
+	}
+	opts.CheckpointPath, err = publishedPodCheckpointPath(opts.CheckpointPath)
+	if err != nil {
+		return nil, fmt.Errorf("read Pod checkpoint logs: %w", err)
+	}
+	logs, err := loadPodCheckpointLogs(ctx, opts.CheckpointPath, names)
+	if err != nil {
+		return nil, fmt.Errorf("read Pod checkpoint logs: %w", err)
+	}
+	defer logs.Close()
+	return restorePodResources(ctx, r, opts, controller, c, ociRuntime.Sandboxer != string(criconfig.ModePodSandbox), logs)
 }
 
 // podRestoreOperations is the CRI-owned side of the restore transaction. It is
@@ -172,6 +235,7 @@ type podRestoreOperations interface {
 	prepareContainerTaskForRestore(context.Context, string) error
 	containerImageRefForRestore(string) (string, error)
 	deleteTaskCheckpoint(context.Context, string) error
+	containerLogPathsForRestore(string) (string, string, error)
 }
 
 func restorePodResources(
@@ -181,6 +245,7 @@ func restorePodResources(
 	controller sandbox.Controller,
 	operations podRestoreOperations,
 	nativeRuntime bool,
+	logs *podCheckpointLogHistory,
 ) (_ *runtime.RestorePodResponse, retErr error) {
 	if len(request.GetContainerConfigs()) != len(opts.Containers) {
 		return nil, fmt.Errorf("restore options contain %d containers, but request contains %d", len(opts.Containers), len(request.GetContainerConfigs()))
@@ -323,6 +388,22 @@ func restorePodResources(
 		}
 	}
 
+	if logs != nil {
+		for _, container := range opts.Containers {
+			path, ownerPath, err := operations.containerLogPathsForRestore(container.ID)
+			if err != nil {
+				return nil, fmt.Errorf("read restored container %q log path: %w", container.Name, err)
+			}
+			log, err := logs.Restore(ctx, container.Name, path, ownerPath)
+			if err != nil {
+				return nil, fmt.Errorf("restore container %q log: %w", container.Name, err)
+			}
+			if log != nil {
+				log.Close()
+			}
+		}
+	}
+
 	for _, container := range opts.Containers {
 		if err := podoperation.Join(ctx, func(joined context.Context) error {
 			return operations.prepareContainerTaskForRestore(joined, container.ID)
@@ -358,6 +439,14 @@ func (c *criService) containerImageRefForRestore(containerID string) (string, er
 		return "", err
 	}
 	return cntr.ImageRef, nil
+}
+
+func (c *criService) containerLogPathsForRestore(containerID string) (string, string, error) {
+	container, err := c.containerStore.Get(containerID)
+	if err != nil {
+		return "", "", err
+	}
+	return container.LogPath, filepath.Join(c.getContainerRootDir(containerID), "restore-log.json"), nil
 }
 
 func (c *criService) deleteTaskCheckpoint(ctx context.Context, image string) error {

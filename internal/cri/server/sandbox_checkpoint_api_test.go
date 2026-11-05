@@ -223,18 +223,22 @@ func TestValidateRestoreResult(t *testing.T) {
 }
 
 type restoreOperationsStub struct {
-	calls        []string
-	containerIDs []string
-	prepared     []sandbox.PodRestoreContainer
-	createCalls  int
-	createErrAt  int
-	prepareCalls int
-	prepareErrAt int
-	imageRefs    map[string]string
-	saveErr      error
-	commitErr    error
-	saved        map[string]string
-	deleted      []string
+	logPaths      map[string]string
+	logOwnerPaths map[string]string
+	logErr        error
+	onPrepare     func(string) error
+	calls         []string
+	containerIDs  []string
+	prepared      []sandbox.PodRestoreContainer
+	createCalls   int
+	createErrAt   int
+	prepareCalls  int
+	prepareErrAt  int
+	imageRefs     map[string]string
+	saveErr       error
+	commitErr     error
+	saved         map[string]string
+	deleted       []string
 }
 
 func (o *restoreOperationsStub) runPodSandboxForRestore(_ context.Context, request *runtime.RunPodSandboxRequest, _ *nativePodRestore, prepare ...sandbox.PrepareRestoreOptions) (*runtime.RunPodSandboxResponse, error) {
@@ -284,11 +288,19 @@ func (o *restoreOperationsStub) containerImageRefForRestore(containerID string) 
 	return "sha256:" + containerID, nil
 }
 
+func (o *restoreOperationsStub) containerLogPathsForRestore(containerID string) (string, string, error) {
+	o.calls = append(o.calls, "log:"+containerID)
+	return o.logPaths[containerID], o.logOwnerPaths[containerID], o.logErr
+}
+
 func (o *restoreOperationsStub) prepareContainerTaskForRestore(_ context.Context, containerID string) error {
 	o.prepareCalls++
 	o.calls = append(o.calls, "task:"+containerID)
 	if o.prepareErrAt == o.prepareCalls {
 		return errors.New("task preparation failed")
+	}
+	if o.onPrepare != nil {
+		return o.onPrepare(containerID)
 	}
 	return nil
 }
@@ -324,7 +336,7 @@ func TestRestorePodResourcesKeepsSequencingInCRI(t *testing.T) {
 		},
 	}
 
-	response, err := restorePodResources(context.Background(), request, options, controller, operations, false)
+	response, err := restorePodResources(context.Background(), request, options, controller, operations, false, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "new-sandbox", response.GetPodSandboxId())
 	require.Len(t, operations.prepared, 2)
@@ -358,7 +370,7 @@ func TestRestorePodResourcesRejectsChangedImageIdentity(t *testing.T) {
 		t.Fatal("restore accepted an image different from the prepared sandbox")
 		return sandbox.PodRestoreResult{}, nil
 	}}
-	response, err := restorePodResources(t.Context(), request, options, controller, operations, false)
+	response, err := restorePodResources(t.Context(), request, options, controller, operations, false, nil)
 	require.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
 	require.ErrorContains(t, err, "image identity changed")
 	assert.Nil(t, response)
@@ -379,7 +391,7 @@ func TestRestorePodResourcesRollsBackRejectedOptions(t *testing.T) {
 		},
 	}
 
-	response, err := restorePodResources(checkpointAPIContext(t), request, options, controller, operations, false)
+	response, err := restorePodResources(checkpointAPIContext(t), request, options, controller, operations, false, nil)
 	require.ErrorIs(t, err, errdefs.ErrInvalidArgument)
 	assert.Nil(t, response)
 	assert.Empty(t, operations.saved)
@@ -409,7 +421,7 @@ func TestRestorePodResourcesRollsBackControllerArtifacts(t *testing.T) {
 		},
 	}
 
-	_, err = restorePodResources(context.Background(), request, options, controller, operations, false)
+	_, err = restorePodResources(context.Background(), request, options, controller, operations, false, nil)
 	require.ErrorContains(t, err, "unexpected container")
 	assert.Equal(t, []string{
 		"run:vm-runtime",
@@ -445,7 +457,7 @@ func TestRestorePodResourcesRollsBackMismatchedContainerIDs(t *testing.T) {
 				},
 			}
 
-			response, err := restorePodResources(context.Background(), request, options, controller, operations, false)
+			response, err := restorePodResources(context.Background(), request, options, controller, operations, false, nil)
 			require.ErrorContains(t, err, "sandbox controller")
 			assert.Nil(t, response)
 			assert.Empty(t, operations.saved)
@@ -482,7 +494,7 @@ func TestRestorePodResourcesCleansTransferredTaskCheckpoint(t *testing.T) {
 		},
 	}
 
-	_, err = restorePodResources(context.Background(), request, options, controller, operations, false)
+	_, err = restorePodResources(context.Background(), request, options, controller, operations, false, nil)
 	require.ErrorContains(t, err, "save failed")
 	assert.Equal(t, []string{
 		"run:vm-runtime",
@@ -507,7 +519,7 @@ func TestRestorePodResourcesRollsBackCreateFailure(t *testing.T) {
 		},
 	}
 
-	_, err = restorePodResources(context.Background(), request, options, controller, operations, false)
+	_, err = restorePodResources(context.Background(), request, options, controller, operations, false, nil)
 	require.ErrorContains(t, err, "create failed")
 	assert.Equal(t, []string{
 		"run:vm-runtime",
@@ -641,7 +653,7 @@ func TestRestorePodResourcesRollsBackCommitFailure(t *testing.T) {
 			return sandbox.PodRestoreResult{RestoredContainers: []sandbox.RestoredContainer{{ID: "new-app", Name: "app", TaskCheckpointImage: "prepared-image"}}}, nil
 		},
 	}
-	response, err := restorePodResources(t.Context(), request, options, controller, operations, false)
+	response, err := restorePodResources(t.Context(), request, options, controller, operations, false, nil)
 	require.ErrorContains(t, err, "injected commit failure")
 	assert.Nil(t, response)
 	assert.Equal(t, []string{"run:vm-runtime", "create:app", "save:new-app", "task:new-app", "commit:new-sandbox", "delete:prepared-image", "remove:new-sandbox"}, operations.calls)
@@ -696,7 +708,7 @@ func TestRestorePodResourcesRequiresResolvedImageIdentity(t *testing.T) {
 		t.Fatal("restore used the mutable image tag instead of a resolved image identity")
 		return sandbox.PodRestoreResult{}, nil
 	}}
-	response, err := restorePodResources(t.Context(), request, options, controller, operations, false)
+	response, err := restorePodResources(t.Context(), request, options, controller, operations, false, nil)
 	require.ErrorContains(t, err, "no resolved image identity")
 	require.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
 	require.Nil(t, response)
@@ -753,7 +765,7 @@ func TestNativePodRestoreUsesReservedContainerIDs(t *testing.T) {
 	options.OperationID = "restore"
 	controller := &nativeRestoreControllerStub{checkpointControllerStub: &checkpointControllerStub{}}
 	operations := &nativeRestoreOperationsStub{controller: controller}
-	response, err := restorePodResources(checkpointAPIContext(t), request, options, controller, operations, true)
+	response, err := restorePodResources(checkpointAPIContext(t), request, options, controller, operations, true, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, controller.calls)
 	require.Equal(t, options.CheckpointPath, controller.request.Path)

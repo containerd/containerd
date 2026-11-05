@@ -67,7 +67,7 @@ func TestPodCheckpointRestore(t *testing.T) {
 		ContainerIds: []string{containerID},
 		OutputPath:   checkpointDir,
 	}))
-	assert.FileExists(t, filepath.Join(checkpointDir, "checkpoint-manifest.json"))
+	assert.FileExists(t, filepath.Join(checkpointDir, "containerd-checkpoint", "checkpoint-manifest.json"))
 
 	t.Log("Check that the source container was resumed")
 	afterCheckpoint := readPodCheckpointCounter(t, containerID)
