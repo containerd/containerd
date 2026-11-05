@@ -442,3 +442,55 @@ func ValidateOperationID(id string) error {
 	}
 	return nil
 }
+
+// PodCheckpointExtension identifies CRI checkpoint metadata on the Sandbox API.
+const PodCheckpointExtension = "io.containerd.cri.pod-checkpoint"
+
+func (o PodCheckpointOptions) SandboxOptions() (CheckpointOptions, error) {
+	if err := ValidateOperationID(o.OperationID); err != nil {
+		return CheckpointOptions{}, err
+	}
+	metadata := &types.PodCheckpointMetadata{OperationID: o.OperationID, SandboxConfig: typeurl.MarshalProto(o.SandboxConfig), Containers: make(map[string]*types.PodCheckpointMetadata_Container, len(o.Containers))}
+	result := CheckpointOptions{Path: o.OutputPath, Annotations: o.Options}
+	for _, c := range o.Containers {
+		result.Containers = append(result.Containers, CheckpointContainer{ID: c.ID, Name: c.Name})
+		metadata.Containers[c.ID] = &types.PodCheckpointMetadata_Container{Config: typeurl.MarshalProto(c.Config), Status: typeurl.MarshalProto(c.Status)}
+	}
+	extension, err := anypb.New(metadata)
+	if err != nil {
+		return CheckpointOptions{}, err
+	}
+	result.Extensions = map[string]typeurl.Any{PodCheckpointExtension: extension}
+	return result, nil
+}
+
+// PodCheckpointFromOptions decodes the CRI extension on a generic sandbox checkpoint.
+func PodCheckpointFromOptions(o CheckpointOptions) (PodCheckpointOptions, error) {
+	extension := typeurl.MarshalProto(o.Extensions[PodCheckpointExtension])
+	if extension == nil {
+		return PodCheckpointOptions{}, errdefs.ErrNotImplemented
+	}
+	var m types.PodCheckpointMetadata
+	if err := extension.UnmarshalTo(&m); err != nil {
+		return PodCheckpointOptions{}, fmt.Errorf("invalid CRI checkpoint metadata: %v: %w", err, errdefs.ErrInvalidArgument)
+	}
+	if err := ValidateOperationID(m.OperationID); err != nil {
+		return PodCheckpointOptions{}, err
+	}
+	result := PodCheckpointOptions{OperationID: m.OperationID, OutputPath: o.Path, Options: o.Annotations, SandboxConfig: m.SandboxConfig}
+	for _, c := range o.Containers {
+		data := m.Containers[c.ID]
+		if data == nil {
+			return PodCheckpointOptions{}, fmt.Errorf("missing checkpoint metadata for container %q: %w", c.ID, errdefs.ErrInvalidArgument)
+		}
+		result.Containers = append(result.Containers, PodCheckpointContainer{ID: c.ID, Name: c.Name, Config: data.Config, Status: data.Status})
+		delete(m.Containers, c.ID)
+	}
+	if len(m.Containers) != 0 {
+		return PodCheckpointOptions{}, fmt.Errorf("unselected containers in checkpoint metadata: %w", errdefs.ErrInvalidArgument)
+	}
+	return result, nil
+}
+
+// PodRestoreExtension carries CRI's deferred-start requirements on RestoreSandbox.
+const PodRestoreExtension = "io.containerd.cri.pod-restore"

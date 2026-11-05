@@ -288,7 +288,11 @@ func (c *Controller) CancelRestore(ctx context.Context, sandboxID, operationID s
 func (c *Controller) PodOperationCancellationSupported() bool { return false }
 
 func (c *Controller) Checkpoint(ctx context.Context, sandboxID string, opts sandbox.CheckpointOptions) (sandbox.CheckpointResult, error) {
-	return sandbox.CheckpointResult{}, fmt.Errorf("checkpoint is not supported by the podsandbox controller: %w", errdefs.ErrNotImplemented)
+	pod, err := sandbox.PodCheckpointFromOptions(opts)
+	if err != nil {
+		return sandbox.CheckpointResult{}, err
+	}
+	return sandbox.CheckpointResult{}, c.CheckpointPod(ctx, sandboxID, pod)
 }
 
 func (c *Controller) Restore(ctx context.Context, sandboxID string, opts sandbox.RestoreOptions) (sandbox.RestoreResult, error) {
