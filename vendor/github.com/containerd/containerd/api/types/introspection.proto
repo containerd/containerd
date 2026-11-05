@@ -19,6 +19,7 @@ syntax = "proto3";
 package containerd.types;
 
 import "google/protobuf/any.proto";
+import "types/sandbox.proto";
 
 option go_package = "github.com/containerd/containerd/api/types;types";
 
@@ -43,4 +44,6 @@ message RuntimeInfo {
   google.protobuf.Any features = 4;
   // Annotations of the shim. Irrelevant to features.Annotations.
   map<string, string> annotations = 5;
+  // Evaluated for the supplied runtime options before a restore creates a shim.
+  SandboxCheckpointCapabilities sandbox_checkpoint_capabilities = 6;
 }

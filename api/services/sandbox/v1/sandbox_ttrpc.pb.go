@@ -302,3 +302,119 @@ func (c *ttrpccontrollerClient) Restore(ctx context.Context, req *ControllerRest
 	}
 	return &resp, nil
 }
+
+type TTRPCCheckpointService interface {
+	PrepareRestoreContainers(context.Context, *ControllerPrepareRestoreContainersRequest) (*ControllerPrepareRestoreContainersResponse, error)
+	QuiesceCheckpoint(context.Context, *ControllerCancelOperationRequest) (*ControllerCancelOperationResponse, error)
+	QuiesceRestore(context.Context, *ControllerCancelOperationRequest) (*ControllerCancelOperationResponse, error)
+	CancelCheckpoint(context.Context, *ControllerCancelOperationRequest) (*ControllerCancelOperationResponse, error)
+	CancelRestore(context.Context, *ControllerCancelOperationRequest) (*ControllerCancelOperationResponse, error)
+	Capabilities(context.Context, *ControllerCheckpointCapabilitiesRequest) (*ControllerCheckpointCapabilitiesResponse, error)
+}
+
+func RegisterTTRPCCheckpointService(srv *ttrpc.Server, svc TTRPCCheckpointService) {
+	srv.RegisterService("containerd.services.sandbox.v1.Checkpoint", &ttrpc.ServiceDesc{
+		Methods: map[string]ttrpc.Method{
+			"PrepareRestoreContainers": func(ctx context.Context, unmarshal func(interface{}) error) (interface{}, error) {
+				var req ControllerPrepareRestoreContainersRequest
+				if err := unmarshal(&req); err != nil {
+					return nil, err
+				}
+				return svc.PrepareRestoreContainers(ctx, &req)
+			},
+			"QuiesceCheckpoint": func(ctx context.Context, unmarshal func(interface{}) error) (interface{}, error) {
+				var req ControllerCancelOperationRequest
+				if err := unmarshal(&req); err != nil {
+					return nil, err
+				}
+				return svc.QuiesceCheckpoint(ctx, &req)
+			},
+			"QuiesceRestore": func(ctx context.Context, unmarshal func(interface{}) error) (interface{}, error) {
+				var req ControllerCancelOperationRequest
+				if err := unmarshal(&req); err != nil {
+					return nil, err
+				}
+				return svc.QuiesceRestore(ctx, &req)
+			},
+			"CancelCheckpoint": func(ctx context.Context, unmarshal func(interface{}) error) (interface{}, error) {
+				var req ControllerCancelOperationRequest
+				if err := unmarshal(&req); err != nil {
+					return nil, err
+				}
+				return svc.CancelCheckpoint(ctx, &req)
+			},
+			"CancelRestore": func(ctx context.Context, unmarshal func(interface{}) error) (interface{}, error) {
+				var req ControllerCancelOperationRequest
+				if err := unmarshal(&req); err != nil {
+					return nil, err
+				}
+				return svc.CancelRestore(ctx, &req)
+			},
+			"Capabilities": func(ctx context.Context, unmarshal func(interface{}) error) (interface{}, error) {
+				var req ControllerCheckpointCapabilitiesRequest
+				if err := unmarshal(&req); err != nil {
+					return nil, err
+				}
+				return svc.Capabilities(ctx, &req)
+			},
+		},
+	})
+}
+
+type ttrpccheckpointClient struct {
+	client *ttrpc.Client
+}
+
+func NewTTRPCCheckpointClient(client *ttrpc.Client) TTRPCCheckpointService {
+	return &ttrpccheckpointClient{
+		client: client,
+	}
+}
+
+func (c *ttrpccheckpointClient) PrepareRestoreContainers(ctx context.Context, req *ControllerPrepareRestoreContainersRequest) (*ControllerPrepareRestoreContainersResponse, error) {
+	var resp ControllerPrepareRestoreContainersResponse
+	if err := c.client.Call(ctx, "containerd.services.sandbox.v1.Checkpoint", "PrepareRestoreContainers", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *ttrpccheckpointClient) QuiesceCheckpoint(ctx context.Context, req *ControllerCancelOperationRequest) (*ControllerCancelOperationResponse, error) {
+	var resp ControllerCancelOperationResponse
+	if err := c.client.Call(ctx, "containerd.services.sandbox.v1.Checkpoint", "QuiesceCheckpoint", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *ttrpccheckpointClient) QuiesceRestore(ctx context.Context, req *ControllerCancelOperationRequest) (*ControllerCancelOperationResponse, error) {
+	var resp ControllerCancelOperationResponse
+	if err := c.client.Call(ctx, "containerd.services.sandbox.v1.Checkpoint", "QuiesceRestore", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *ttrpccheckpointClient) CancelCheckpoint(ctx context.Context, req *ControllerCancelOperationRequest) (*ControllerCancelOperationResponse, error) {
+	var resp ControllerCancelOperationResponse
+	if err := c.client.Call(ctx, "containerd.services.sandbox.v1.Checkpoint", "CancelCheckpoint", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *ttrpccheckpointClient) CancelRestore(ctx context.Context, req *ControllerCancelOperationRequest) (*ControllerCancelOperationResponse, error) {
+	var resp ControllerCancelOperationResponse
+	if err := c.client.Call(ctx, "containerd.services.sandbox.v1.Checkpoint", "CancelRestore", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *ttrpccheckpointClient) Capabilities(ctx context.Context, req *ControllerCheckpointCapabilitiesRequest) (*ControllerCheckpointCapabilitiesResponse, error) {
+	var resp ControllerCheckpointCapabilitiesResponse
+	if err := c.client.Call(ctx, "containerd.services.sandbox.v1.Checkpoint", "Capabilities", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
