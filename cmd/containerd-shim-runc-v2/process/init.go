@@ -26,6 +26,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +36,7 @@ import (
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	google_protobuf "github.com/containerd/containerd/v2/pkg/protobuf/types"
+	"github.com/containerd/containerd/v2/pkg/shim/podoperation"
 	"github.com/containerd/containerd/v2/pkg/stdio"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/fifo"
@@ -111,7 +113,8 @@ type Init struct {
 	CriuWorkPath string
 
 	// restoreWorkPath is private to this restore. Remove it only while empty.
-	restoreWorkPath string
+	restoreWorkPath      string
+	ownedCheckpointInput string
 }
 
 // NewRunc returns a new runc instance for a process
@@ -168,6 +171,9 @@ func (p *Init) Create(ctx context.Context, r *CreateConfig) (retError error) {
 		}()
 	}
 	if r.Checkpoint != "" {
+		if r.OwnedCheckpoint {
+			p.ownedCheckpointInput = r.Checkpoint
+		}
 		return p.createCheckpointedState(r, pidFile)
 	}
 	opts := &runc.CreateOpts{
@@ -182,6 +188,9 @@ func (p *Init) Create(ctx context.Context, r *CreateConfig) (retError error) {
 		opts.ConsoleSocket = socket
 	}
 
+	if err := podoperation.MarkDispatched(ctx); err != nil {
+		return err
+	}
 	if err := p.runtime.Create(ctx, r.ID, r.Bundle, opts); err != nil {
 		return p.runtimeError(err, "OCI runtime create failed")
 	}
@@ -382,6 +391,9 @@ func (p *Init) Start(ctx context.Context) error {
 }
 
 func (p *Init) start(ctx context.Context) error {
+	if err := podoperation.MarkDispatched(ctx); err != nil {
+		return err
+	}
 	err := p.runtime.Start(ctx, p.id)
 	return p.runtimeError(err, "OCI runtime start failed")
 }
@@ -498,29 +510,52 @@ func (p *Init) restoreCheckpoint(ctx context.Context, opts *runc.RestoreOpts) (r
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	_, operationOwned, err := podoperation.FromContext(ctx)
+	if err != nil {
+		return err
+	}
+	if operationOwned {
+		ctx = context.WithoutCancel(ctx)
+	}
 	// A shim crash or canceled runc command can leave CRIU work alive. Persist
 	// that possibility before dispatch, and retain it when completion is unknown.
-	if err := p.writeRestorePending(); err != nil {
+	if err := p.writeRestorePending(ctx); err != nil {
 		return err
 	}
 	restoreCtx, cancel := context.WithCancel(ctx)
-	restore := &checkpointRestore{cancel: cancel, done: make(chan struct{})}
+	nativeCancel := cancel
+	if operationOwned {
+		// An operation fence joins native completion. Killing only runc here
+		// would orphan the CRIU worker that it is responsible for joining.
+		nativeCancel = func() {}
+	}
+	restore := &checkpointRestore{cancel: nativeCancel, done: make(chan struct{})}
 	p.checkpointRestore = restore
 	completed := false
 	p.mu.Unlock()
 	defer func() {
 		p.mu.Lock()
 		p.checkpointRestore = nil
-		if !completed || restoreCtx.Err() != nil {
+		if !completed || restoreCtx.Err() != nil || (operationOwned && retErr != nil) {
 			p.restoreUncertain = true
 			retErr = errors.Join(retErr, restoreCtx.Err())
 		} else if err := p.clearRestorePending(); err != nil {
 			p.restoreUncertain = true
 			retErr = errors.Join(retErr, err)
 		}
+		if completed && retErr == nil && p.ownedCheckpointInput != "" {
+			if err := os.RemoveAll(p.ownedCheckpointInput); err != nil {
+				log.G(ctx).WithError(err).Warn("retaining completed restore input for cleanup")
+			} else {
+				p.ownedCheckpointInput = ""
+			}
+		}
 		close(restore.done)
 		cancel()
 	}()
+	if err := podoperation.MarkDispatched(restoreCtx); err != nil {
+		return err
+	}
 	_, retErr = p.runtime.Restore(restoreCtx, p.id, p.Bundle, opts)
 	completed = true
 	return retErr
@@ -528,7 +563,7 @@ func (p *Init) restoreCheckpoint(ctx context.Context, opts *runc.RestoreOpts) (r
 
 func (p *Init) restorePendingPath() string { return filepath.Join(p.Bundle, "restore.pending") }
 
-func (p *Init) writeRestorePending() error {
+func (p *Init) writeRestorePending(ctx context.Context) error {
 	if p.Bundle == "" {
 		return errors.New("checkpoint restore requires a bundle directory")
 	}
@@ -536,7 +571,20 @@ func (p *Init) writeRestorePending() error {
 	if err != nil {
 		return fmt.Errorf("cannot record checkpoint restore dispatch: %w", err)
 	}
-	if _, err = f.WriteString(p.id + "\n"); err == nil {
+	operation, present, metadataErr := podoperation.FromContext(ctx)
+	if metadataErr != nil {
+		_ = f.Close()
+		return metadataErr
+	}
+	marker := struct {
+		ContainerID     string                  `json:"containerID"`
+		CheckpointInput string                  `json:"checkpointInput,omitempty"`
+		Operation       *podoperation.Operation `json:"operation,omitempty"`
+	}{ContainerID: p.id, CheckpointInput: p.ownedCheckpointInput}
+	if present {
+		marker.Operation = &operation
+	}
+	if err = json.NewEncoder(f).Encode(marker); err == nil {
 		err = f.Sync()
 	}
 	closeErr := f.Close()
@@ -605,6 +653,13 @@ func (p *Init) delete(ctx context.Context) error {
 		// from a restore attempt or files in the configured parent directory.
 		if err2 := os.Remove(p.restoreWorkPath); err2 != nil && !errors.Is(err2, os.ErrNotExist) && !errors.Is(err2, unix.ENOTEMPTY) {
 			err = fmt.Errorf("failed to remove empty CRIU restore work directory: %w", err2)
+		}
+	}
+	if err == nil && p.ownedCheckpointInput != "" {
+		if removeErr := os.RemoveAll(p.ownedCheckpointInput); removeErr != nil {
+			err = fmt.Errorf("remove owned restore input: %w", removeErr)
+		} else {
+			p.ownedCheckpointInput = ""
 		}
 	}
 	return err
@@ -728,6 +783,13 @@ func (p *Init) Checkpoint(ctx context.Context, r *CheckpointConfig) error {
 }
 
 func (p *Init) checkpoint(ctx context.Context, r *CheckpointConfig) error {
+	_, operationOwned, metadataErr := podoperation.FromContext(ctx)
+	if metadataErr != nil {
+		return metadataErr
+	}
+	if operationOwned && (!filepath.IsAbs(r.WorkDir) || !filepath.IsAbs(r.Path)) {
+		return fmt.Errorf("pod checkpoint requires absolute image and work directories: %w", errdefs.ErrInvalidArgument)
+	}
 	var actions []runc.CheckpointAction
 	if !r.Exit {
 		actions = append(actions, runc.LeaveRunning)
@@ -737,6 +799,9 @@ func (p *Init) checkpoint(ctx context.Context, r *CheckpointConfig) error {
 	if work == "" {
 		work = filepath.Join(p.WorkDir, "criu-work")
 		defer os.RemoveAll(work)
+	}
+	if err := podoperation.MarkDispatched(ctx); err != nil {
+		return err
 	}
 	if err := p.runtime.Checkpoint(ctx, p.id, &runc.CheckpointOpts{
 		WorkDir:                  work,
@@ -748,13 +813,42 @@ func (p *Init) checkpoint(ctx context.Context, r *CheckpointConfig) error {
 		EmptyNamespaces:          r.EmptyNamespaces,
 		ParentPath:               r.ParentPath,
 	}, actions...); err != nil {
-		dumpLog := filepath.Join(p.Bundle, "criu-dump.log")
-		if cerr := copyFile(dumpLog, filepath.Join(work, "dump.log")); cerr != nil {
-			log.G(ctx).WithError(cerr).Error("failed to copy dump.log to criu-dump.log")
+		if operationOwned && !r.Exit && checkpointCommandExited(p.runtime.Command, err) {
+			// The foreground dump has returned. Cancellation can now resume
+			// the source and discard partial images in the owned directory.
+			podoperation.MarkSettled(ctx)
+		}
+		dumpLog := filepath.Join(work, "dump.log")
+		// Pod checkpoint scratch belongs to the caller's bounded filesystem.
+		// Copying an ENOSPC diagnostic into the bundle would escape that limit.
+		if !operationOwned {
+			dumpLog = filepath.Join(p.Bundle, "criu-dump.log")
+			if cerr := copyFile(dumpLog, filepath.Join(work, "dump.log")); cerr != nil {
+				log.G(ctx).WithError(cerr).Error("failed to copy dump.log to criu-dump.log")
+			}
 		}
 		return fmt.Errorf("%s path= %s", criuError(err), dumpLog)
 	}
 	return nil
+}
+
+// go-runc's Checkpoint flattens the monitor's ExitError and appends command
+// output. Match only its leading exit diagnostic. The shim reaper reports
+// signals as 128 + signal; a killed runc may have left CRIU running.
+func checkpointCommandExited(command string, err error) bool {
+	if command == "" {
+		command = runc.DefaultCommand
+	}
+	status, ok := strings.CutPrefix(err.Error(), command+" did not terminate successfully: exit status ")
+	if !ok {
+		return false
+	}
+	status, _, ok = strings.Cut(status, ": ")
+	if !ok {
+		return false
+	}
+	code, parseErr := strconv.Atoi(status)
+	return parseErr == nil && code > 0 && code < 128
 }
 
 // Update the processes resource configuration
@@ -768,6 +862,9 @@ func (p *Init) Update(ctx context.Context, r *google_protobuf.Any) error {
 func (p *Init) update(ctx context.Context, r *google_protobuf.Any) error {
 	var resources specs.LinuxResources
 	if err := json.Unmarshal(r.Value, &resources); err != nil {
+		return err
+	}
+	if err := podoperation.MarkDispatched(ctx); err != nil {
 		return err
 	}
 	return p.runtime.Update(ctx, p.id, &resources)

@@ -57,6 +57,7 @@ import (
 	"github.com/containerd/containerd/v2/pkg/protobuf/proto"
 	ptypes "github.com/containerd/containerd/v2/pkg/protobuf/types"
 	client "github.com/containerd/containerd/v2/pkg/shim"
+	"github.com/containerd/containerd/v2/pkg/shim/podoperation"
 	"github.com/containerd/containerd/v2/pkg/timeout"
 )
 
@@ -646,6 +647,12 @@ func (s *shimTask) PID(ctx context.Context) (uint32, error) {
 }
 
 func (s *shimTask) delete(ctx context.Context, removeTask func(ctx context.Context, id string)) (*runtime.Exit, error) {
+	var forwardErr error
+	ctx, forwardErr = podoperation.Forward(ctx)
+	if forwardErr != nil {
+		return nil, forwardErr
+	}
+
 	response, shimErr := s.task.Delete(ctx, &task.DeleteRequest{
 		ID: s.ID(),
 	})
@@ -715,6 +722,11 @@ func (s *shimTask) delete(ctx context.Context, removeTask func(ctx context.Conte
 }
 
 func (s *shimTask) Create(ctx context.Context, opts runtime.CreateOpts) (runtime.Task, error) {
+	var err error
+	ctx, err = podoperation.Forward(ctx)
+	if err != nil {
+		return nil, err
+	}
 	topts := opts.TaskOptions
 	if topts == nil || topts.GetValue() == nil {
 		topts = opts.RuntimeOptions
@@ -738,7 +750,7 @@ func (s *shimTask) Create(ctx context.Context, opts runtime.CreateOpts) (runtime
 		})
 	}
 
-	_, err := s.task.Create(ctx, request)
+	_, err = s.task.Create(ctx, request)
 	if err != nil {
 		return nil, errgrpc.ToNative(err)
 	}
@@ -791,6 +803,11 @@ func (s *shimTask) Create(ctx context.Context, opts runtime.CreateOpts) (runtime
 }
 
 func (s *shimTask) Pause(ctx context.Context) error {
+	var err error
+	ctx, err = podoperation.Forward(ctx)
+	if err != nil {
+		return err
+	}
 	if _, err := s.task.Pause(ctx, &task.PauseRequest{
 		ID: s.ID(),
 	}); err != nil {
@@ -800,6 +817,11 @@ func (s *shimTask) Pause(ctx context.Context) error {
 }
 
 func (s *shimTask) Resume(ctx context.Context) error {
+	var err error
+	ctx, err = podoperation.Forward(ctx)
+	if err != nil {
+		return err
+	}
 	if _, err := s.task.Resume(ctx, &task.ResumeRequest{
 		ID: s.ID(),
 	}); err != nil {
@@ -809,7 +831,12 @@ func (s *shimTask) Resume(ctx context.Context) error {
 }
 
 func (s *shimTask) Start(ctx context.Context) error {
-	_, err := s.task.Start(ctx, &task.StartRequest{
+	var err error
+	ctx, err = podoperation.Forward(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = s.task.Start(ctx, &task.StartRequest{
 		ID: s.ID(),
 	})
 	if err != nil {
@@ -910,6 +937,11 @@ func (s *shimTask) Wait(ctx context.Context) (*runtime.Exit, error) {
 }
 
 func (s *shimTask) Checkpoint(ctx context.Context, path string, options *ptypes.Any) error {
+	var err error
+	ctx, err = podoperation.Forward(ctx)
+	if err != nil {
+		return err
+	}
 	request := &task.CheckpointTaskRequest{
 		ID:      s.ID(),
 		Path:    path,

@@ -22,12 +22,14 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/containerd/cgroups/v3"
 	"github.com/containerd/cgroups/v3/cgroup1"
 	cgroupsv2 "github.com/containerd/cgroups/v3/cgroup2"
 	eventstypes "github.com/containerd/containerd/api/events"
+	operationapi "github.com/containerd/containerd/api/runtime/podoperation/v1"
 	taskAPI "github.com/containerd/containerd/api/runtime/task/v3"
 	"github.com/containerd/containerd/api/types/runc/options"
 	"github.com/containerd/containerd/api/types/task"
@@ -49,6 +51,7 @@ import (
 	"github.com/containerd/containerd/v2/pkg/protobuf"
 	ptypes "github.com/containerd/containerd/v2/pkg/protobuf/types"
 	"github.com/containerd/containerd/v2/pkg/shim"
+	"github.com/containerd/containerd/v2/pkg/shim/podoperation"
 	"github.com/containerd/containerd/v2/pkg/shutdown"
 	"github.com/containerd/containerd/v2/pkg/stdio"
 	"github.com/containerd/containerd/v2/pkg/sys/reaper"
@@ -86,6 +89,18 @@ func NewTaskService(ctx context.Context, publisher shim.Publisher, sd shutdown.S
 		execCountSubscribers: make(map[*runc.Container]chan<- int),
 		containerInitExit:    make(map[*runc.Container]runcC.Exit),
 		exitSubscribers:      make(map[*map[int][]runcC.Exit]struct{}),
+	}
+	directory, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	s.podOperations, err = podoperation.NewManager(filepath.Join(directory, "pod-operations"))
+	if err != nil {
+		return nil, fmt.Errorf("load shim Pod operations: %w", err)
+	}
+	s.podGate, err = podoperation.NewGate(filepath.Join(directory, "pod-operations", "sandbox-admission"))
+	if err != nil {
+		return nil, fmt.Errorf("load sandbox task admission: %w", err)
 	}
 	go s.processExits()
 	runcC.Monitor = reaper.Default
@@ -137,7 +152,13 @@ type service struct {
 	// lifecycleMu.
 	exitSubscribers map[*map[int][]runcC.Exit]struct{}
 
-	shutdown shutdown.Service
+	podOperations *podoperation.Manager
+	podGate       *podoperation.Gate
+	podCancelMu   sync.Mutex
+	podCancelGate chan struct{}
+	podPauseMu    sync.Mutex
+	podPauseGate  chan struct{}
+	shutdown      shutdown.Service
 }
 
 type containerProcess struct {
@@ -219,7 +240,7 @@ func (s *service) preStart(c *runc.Container) (handleStarted func(*runc.Containe
 }
 
 // Create a new initial process and container with the underlying OCI runtime
-func (s *service) Create(ctx context.Context, r *taskAPI.CreateTaskRequest) (_ *taskAPI.CreateTaskResponse, err error) {
+func (s *service) create(ctx context.Context, r *taskAPI.CreateTaskRequest) (_ *taskAPI.CreateTaskResponse, err error) {
 	s.lifecycleMu.Lock()
 	handleStarted, cleanup := s.preStart(nil)
 	s.lifecycleMu.Unlock()
@@ -288,11 +309,12 @@ func (s *service) Create(ctx context.Context, r *taskAPI.CreateTaskRequest) (_ *
 
 func (s *service) RegisterTTRPC(server *ttrpc.Server) error {
 	taskAPI.RegisterTTRPCTaskService(server, s)
+	operationapi.RegisterTTRPCPodOperationService(server, &podOperationService{service: s})
 	return nil
 }
 
 // Start a process
-func (s *service) Start(ctx context.Context, r *taskAPI.StartRequest) (*taskAPI.StartResponse, error) {
+func (s *service) start(ctx context.Context, r *taskAPI.StartRequest) (*taskAPI.StartResponse, error) {
 	container, err := s.getContainer(r.ID)
 	if err != nil {
 		return nil, err
@@ -350,7 +372,7 @@ func (s *service) Start(ctx context.Context, r *taskAPI.StartRequest) (*taskAPI.
 }
 
 // Delete the initial process and container
-func (s *service) Delete(ctx context.Context, r *taskAPI.DeleteRequest) (*taskAPI.DeleteResponse, error) {
+func (s *service) deleteTask(ctx context.Context, r *taskAPI.DeleteRequest) (*taskAPI.DeleteResponse, error) {
 	container, err := s.getContainer(r.ID)
 	if err != nil {
 		return nil, err
@@ -382,7 +404,7 @@ func (s *service) Delete(ctx context.Context, r *taskAPI.DeleteRequest) (*taskAP
 }
 
 // Exec an additional process inside the container
-func (s *service) Exec(ctx context.Context, r *taskAPI.ExecProcessRequest) (*ptypes.Empty, error) {
+func (s *service) exec(ctx context.Context, r *taskAPI.ExecProcessRequest) (*ptypes.Empty, error) {
 	container, err := s.getContainer(r.ID)
 	if err != nil {
 		return nil, err
@@ -459,7 +481,7 @@ func (s *service) State(ctx context.Context, r *taskAPI.StateRequest) (*taskAPI.
 }
 
 // Pause the container
-func (s *service) Pause(ctx context.Context, r *taskAPI.PauseRequest) (*ptypes.Empty, error) {
+func (s *service) pause(ctx context.Context, r *taskAPI.PauseRequest) (*ptypes.Empty, error) {
 	container, err := s.getContainer(r.ID)
 	if err != nil {
 		return nil, err
@@ -474,7 +496,7 @@ func (s *service) Pause(ctx context.Context, r *taskAPI.PauseRequest) (*ptypes.E
 }
 
 // Resume the container
-func (s *service) Resume(ctx context.Context, r *taskAPI.ResumeRequest) (*ptypes.Empty, error) {
+func (s *service) resume(ctx context.Context, r *taskAPI.ResumeRequest) (*ptypes.Empty, error) {
 	container, err := s.getContainer(r.ID)
 	if err != nil {
 		return nil, err
@@ -548,7 +570,7 @@ func (s *service) CloseIO(ctx context.Context, r *taskAPI.CloseIORequest) (*ptyp
 }
 
 // Checkpoint the container
-func (s *service) Checkpoint(ctx context.Context, r *taskAPI.CheckpointTaskRequest) (*ptypes.Empty, error) {
+func (s *service) checkpoint(ctx context.Context, r *taskAPI.CheckpointTaskRequest) (*ptypes.Empty, error) {
 	container, err := s.getContainer(r.ID)
 	if err != nil {
 		return nil, err
@@ -560,7 +582,7 @@ func (s *service) Checkpoint(ctx context.Context, r *taskAPI.CheckpointTaskReque
 }
 
 // Update a running container
-func (s *service) Update(ctx context.Context, r *taskAPI.UpdateTaskRequest) (*ptypes.Empty, error) {
+func (s *service) updateForNative(ctx context.Context, r *taskAPI.UpdateTaskRequest) (*ptypes.Empty, error) {
 	container, err := s.getContainer(r.ID)
 	if err != nil {
 		return nil, err

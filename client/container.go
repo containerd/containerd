@@ -39,6 +39,7 @@ import (
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/oci"
+	"github.com/containerd/containerd/v2/pkg/shim/podoperation"
 	"github.com/containerd/containerd/v2/pkg/tracing"
 )
 
@@ -226,12 +227,17 @@ func (c *container) Image(ctx context.Context) (Image, error) {
 func (c *container) NewTask(ctx context.Context, ioCreate cio.Creator, opts ...NewTaskOpts) (_ Task, retErr error) {
 	ctx, span := tracing.StartSpan(ctx, "container.NewTask")
 	defer span.End()
+	operation, identified, err := podoperation.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	retainRestoreIO := false
 	i, err := ioCreate(c.id)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
-		if retErr != nil && i != nil {
+		if retErr != nil && i != nil && !retainRestoreIO {
 			i.Cancel()
 			i.Close()
 		}
@@ -294,6 +300,9 @@ func (c *container) NewTask(ctx context.Context, ioCreate cio.Creator, opts ...N
 		tracing.Attribute("task.request.options", request.Options.String()),
 		tracing.Attribute("task.runtime.name", info.runtime),
 	)
+	// An admitted restore can keep using its FIFOs after a lost reply. Its
+	// operation owner closes them after confirming native completion.
+	retainRestoreIO = identified && operation.Kind == podoperation.Restore
 	response, err := c.client.TaskService().Create(ctx, request)
 	if err != nil {
 		return nil, errgrpc.ToNative(err)
