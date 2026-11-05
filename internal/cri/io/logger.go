@@ -58,7 +58,15 @@ func NewCRILogger(path string, w io.Writer, stream StreamType, maxLen int) (io.W
 		redirectLogs(path, prc, w, stream, maxLen)
 		close(stop)
 	}()
+	if f, ok := w.(*LogFile); ok {
+		return &criLogger{WriteCloser: pwc, file: f}, stop
+	}
 	return pwc, stop
+}
+
+type criLogger struct {
+	io.WriteCloser
+	file *LogFile
 }
 
 // bufio.ReadLine in golang eats both read errors and tailing newlines
