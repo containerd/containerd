@@ -17,20 +17,84 @@
 package v2
 
 import (
+	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	bootapi "github.com/containerd/containerd/api/runtime/bootstrap/v1"
 	apitypes "github.com/containerd/containerd/api/types"
 	"github.com/containerd/containerd/v2/pkg/protobuf/proto"
 	"github.com/containerd/errdefs"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/connectivity"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/health"
+	healthapi "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/protobuf/encoding/prototext"
 	googleproto "google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 )
+
+func TestGRPCConnectionLifecycle(t *testing.T) {
+	for _, connect := range []bool{false, true} {
+		name := "close before first RPC"
+		if connect {
+			name = "disconnect after first RPC"
+		}
+		t.Run(name, func(t *testing.T) {
+			directory, err := os.MkdirTemp("", "grpc-shim-")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = os.RemoveAll(directory) })
+			address := filepath.Join(directory, "shim.sock")
+			listener, err := net.Listen("unix", address)
+			require.NoError(t, err)
+			server := grpc.NewServer()
+			healthapi.RegisterHealthServer(server, health.NewServer())
+			go func() { _ = server.Serve(listener) }()
+			t.Cleanup(server.Stop)
+
+			closed := make(chan struct{})
+			var callbacks atomic.Int32
+			client, err := grpcDialContext(address, func() {
+				callbacks.Add(1)
+				close(closed)
+			}, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithIdleTimeout(50*time.Millisecond))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = client.Close() })
+			require.Equal(t, connectivity.Idle, client.GetState())
+			select {
+			case <-closed:
+				t.Fatal("fresh idle client was treated as a disconnected shim")
+			case <-time.After(50 * time.Millisecond):
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if connect {
+				reply, err := healthapi.NewHealthClient(client).Check(ctx, &healthapi.HealthCheckRequest{})
+				require.NoError(t, err)
+				require.Equal(t, healthapi.HealthCheckResponse_SERVING, reply.Status)
+				select {
+				case <-closed:
+					t.Fatal("healthy client was treated as a disconnected shim")
+				case <-time.After(200 * time.Millisecond):
+					require.Equal(t, connectivity.Ready, client.GetState())
+				}
+				server.Stop()
+			} else {
+				require.NoError(t, client.Close())
+			}
+			require.NoError(t, client.UserOnCloseWait(ctx))
+			require.EqualValues(t, 1, callbacks.Load())
+		})
+	}
+}
 
 // requireProtoEqual compares two protobuf messages by value. Comparing them
 // with reflect-based deep equality is not sound, as the generated types carry

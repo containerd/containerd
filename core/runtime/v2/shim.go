@@ -428,16 +428,20 @@ func grpcDialContext(
 	conn.Close()
 
 	target := dialer.DialAddress(address)
+	// An established transport entering Idle signals a disconnect below. Disable
+	// client-initiated idling so quiet, healthy shims keep their transport.
+	gopts = append(gopts, grpc.WithIdleTimeout(0))
 	client, err := grpc.NewClient(target, gopts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create GRPC connection: %w", err)
 	}
 
 	done := make(chan struct{})
-	go func() {
+	// NewClient stays idle until its first RPC. Capture that state before
+	// returning the client so initial idleness cannot trigger shim cleanup.
+	go func(sourceState connectivity.State) {
 		gctx := context.Background()
-		sourceState := connectivity.Ready
-		for {
+		for sourceState != connectivity.Shutdown {
 			if client.WaitForStateChange(gctx, sourceState) {
 				state := client.GetState()
 				if state == connectivity.Idle || state == connectivity.Shutdown {
@@ -454,7 +458,7 @@ func grpcDialContext(
 		}
 		onClose()
 		close(done)
-	}()
+	}(client.GetState())
 
 	return &grpcConn{
 		ClientConn:  client,
