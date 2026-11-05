@@ -107,6 +107,18 @@ service Controller {
   rpc Restore(ControllerRestoreRequest) returns (ControllerRestoreResponse);
 }
 
+// Additional Pod operation lifecycle and deferred container preparation.
+service Checkpoint {
+  rpc PrepareRestoreContainers(ControllerPrepareRestoreContainersRequest) returns (ControllerPrepareRestoreContainersResponse);
+  // Fence and join native work while preserving workloads for ordinary stop.
+  rpc QuiesceCheckpoint(ControllerCancelOperationRequest) returns (ControllerCancelOperationResponse);
+  rpc QuiesceRestore(ControllerCancelOperationRequest) returns (ControllerCancelOperationResponse);
+  // Success fences delayed requests and confirms backend work and recovery ended.
+  rpc CancelCheckpoint(ControllerCancelOperationRequest) returns (ControllerCancelOperationResponse);
+  rpc CancelRestore(ControllerCancelOperationRequest) returns (ControllerCancelOperationResponse);
+  rpc Capabilities(ControllerCheckpointCapabilitiesRequest) returns (ControllerCheckpointCapabilitiesResponse);
+}
+
 message ControllerCreateRequest {
   string sandbox_id = 1;
   repeated containerd.types.Mount rootfs = 2;
@@ -114,6 +126,7 @@ message ControllerCreateRequest {
   string netns_path = 4;
   map<string, string> annotations = 5;
   containerd.types.Sandbox sandbox = 6;
+  containerd.types.SandboxPrepareRestoreOptions prepare_restore = 7;
   string sandboxer = 10;
 }
 
@@ -211,6 +224,59 @@ message ControllerUpdateRequest {
 }
 
 message ControllerUpdateResponse {}
+
+message ControllerRestoreContainer {
+  string id = 1;
+  string name = 2;
+  google.protobuf.Any config = 3;
+  // Immutable resolved destination image identity.
+  string image_ref = 4;
+}
+
+message ControllerPrepareRestoreContainersRequest {
+  string sandbox_id = 1;
+  string checkpoint_path = 2;
+  google.protobuf.Any sandbox_config = 3;
+  repeated ControllerRestoreContainer containers = 4;
+  map<string, string> options = 5;
+  string sandboxer = 10;
+  string operation_id = 6;
+}
+
+message ControllerRestoredContainer {
+  string name = 1;
+  // Ownership transfers from the controller to the caller when Restore
+  // succeeds. Empty when no containerd task checkpoint is required.
+  string task_checkpoint_image = 2;
+  string id = 3;
+}
+
+message ControllerPrepareRestoreContainersResponse {
+  repeated ControllerRestoredContainer containers = 1;
+}
+
+// The namespace is transported using the ordinary containerd namespace metadata.
+// Cancellation of an unknown operation must persist a fence before succeeding.
+message ControllerCancelOperationRequest {
+  string sandbox_id = 1;
+  string operation_id = 2;
+  string sandboxer = 10;
+}
+
+message ControllerCancelOperationResponse {}
+
+message ControllerCheckpointCapabilitiesRequest {
+  // For capture, verify capabilities against this running sandbox as well.
+  string sandbox_id = 4;
+  string runtime_name = 1;
+  string runtime_handler = 2;
+  google.protobuf.Any runtime_options = 3;
+  string sandboxer = 10;
+}
+
+message ControllerCheckpointCapabilitiesResponse {
+  containerd.types.SandboxCheckpointCapabilities capabilities = 1;
+}
 
 message ControllerCheckpointRequest {
   string sandbox_id = 1;

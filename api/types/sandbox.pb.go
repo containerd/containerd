@@ -37,6 +37,250 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// SandboxPrepareRestoreOptions contains the runtime-independent information
+// needed to prepare a sandbox before StartSandbox during a restore.
+type SandboxPrepareRestoreOptions struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	CheckpointPath string            `protobuf:"bytes,1,opt,name=checkpoint_path,json=checkpointPath,proto3" json:"checkpoint_path,omitempty"`
+	Options        map[string]string `protobuf:"bytes,2,rep,name=options,proto3" json:"options,omitempty" protobuf_key:"bytes,1,opt,name=key,proto3" protobuf_val:"bytes,2,opt,name=value,proto3"`
+	// Identifies the restore before the destination sandbox or shim exists.
+	OperationID    string                     `protobuf:"bytes,3,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
+	SandboxConfig  *anypb.Any                 `protobuf:"bytes,4,opt,name=sandbox_config,json=sandboxConfig,proto3" json:"sandbox_config,omitempty"`
+	Containers     []*SandboxRestoreContainer `protobuf:"bytes,5,rep,name=containers,proto3" json:"containers,omitempty"`
+	RuntimeHandler string                     `protobuf:"bytes,6,opt,name=runtime_handler,json=runtimeHandler,proto3" json:"runtime_handler,omitempty"`
+}
+
+func (x *SandboxPrepareRestoreOptions) Reset() {
+	*x = SandboxPrepareRestoreOptions{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_types_sandbox_proto_msgTypes[0]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *SandboxPrepareRestoreOptions) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SandboxPrepareRestoreOptions) ProtoMessage() {}
+
+func (x *SandboxPrepareRestoreOptions) ProtoReflect() protoreflect.Message {
+	mi := &file_types_sandbox_proto_msgTypes[0]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SandboxPrepareRestoreOptions.ProtoReflect.Descriptor instead.
+func (*SandboxPrepareRestoreOptions) Descriptor() ([]byte, []int) {
+	return file_types_sandbox_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *SandboxPrepareRestoreOptions) GetCheckpointPath() string {
+	if x != nil {
+		return x.CheckpointPath
+	}
+	return ""
+}
+
+func (x *SandboxPrepareRestoreOptions) GetOptions() map[string]string {
+	if x != nil {
+		return x.Options
+	}
+	return nil
+}
+
+func (x *SandboxPrepareRestoreOptions) GetOperationID() string {
+	if x != nil {
+		return x.OperationID
+	}
+	return ""
+}
+
+func (x *SandboxPrepareRestoreOptions) GetSandboxConfig() *anypb.Any {
+	if x != nil {
+		return x.SandboxConfig
+	}
+	return nil
+}
+
+func (x *SandboxPrepareRestoreOptions) GetContainers() []*SandboxRestoreContainer {
+	if x != nil {
+		return x.Containers
+	}
+	return nil
+}
+
+func (x *SandboxPrepareRestoreOptions) GetRuntimeHandler() string {
+	if x != nil {
+		return x.RuntimeHandler
+	}
+	return ""
+}
+
+// Destination configuration is known before container IDs are allocated.
+type SandboxRestoreContainer struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	Name     string     `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Config   *anypb.Any `protobuf:"bytes,2,opt,name=config,proto3" json:"config,omitempty"`
+	ImageRef string     `protobuf:"bytes,3,opt,name=image_ref,json=imageRef,proto3" json:"image_ref,omitempty"`
+}
+
+func (x *SandboxRestoreContainer) Reset() {
+	*x = SandboxRestoreContainer{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_types_sandbox_proto_msgTypes[1]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *SandboxRestoreContainer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SandboxRestoreContainer) ProtoMessage() {}
+
+func (x *SandboxRestoreContainer) ProtoReflect() protoreflect.Message {
+	mi := &file_types_sandbox_proto_msgTypes[1]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SandboxRestoreContainer.ProtoReflect.Descriptor instead.
+func (*SandboxRestoreContainer) Descriptor() ([]byte, []int) {
+	return file_types_sandbox_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *SandboxRestoreContainer) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *SandboxRestoreContainer) GetConfig() *anypb.Any {
+	if x != nil {
+		return x.Config
+	}
+	return nil
+}
+
+func (x *SandboxRestoreContainer) GetImageRef() string {
+	if x != nil {
+		return x.ImageRef
+	}
+	return ""
+}
+
+// Capabilities apply to the selected runtime and its options, not all handlers
+// served by the same controller. Unset fields mean unsupported.
+type SandboxCheckpointCapabilities struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	Checkpoint            bool `protobuf:"varint,1,opt,name=checkpoint,proto3" json:"checkpoint,omitempty"`
+	Restore               bool `protobuf:"varint,2,opt,name=restore,proto3" json:"restore,omitempty"`
+	OperationCancellation bool `protobuf:"varint,3,opt,name=operation_cancellation,json=operationCancellation,proto3" json:"operation_cancellation,omitempty"`
+	PrepareRestore        bool `protobuf:"varint,4,opt,name=prepare_restore,json=prepareRestore,proto3" json:"prepare_restore,omitempty"`
+	DeferredStart         bool `protobuf:"varint,5,opt,name=deferred_start,json=deferredStart,proto3" json:"deferred_start,omitempty"`
+	// Checkpoint bulk writes, scratch and error logs stay on caller-owned storage.
+	CheckpointStorageIsolation bool `protobuf:"varint,6,opt,name=checkpoint_storage_isolation,json=checkpointStorageIsolation,proto3" json:"checkpoint_storage_isolation,omitempty"`
+}
+
+func (x *SandboxCheckpointCapabilities) Reset() {
+	*x = SandboxCheckpointCapabilities{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_types_sandbox_proto_msgTypes[2]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *SandboxCheckpointCapabilities) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SandboxCheckpointCapabilities) ProtoMessage() {}
+
+func (x *SandboxCheckpointCapabilities) ProtoReflect() protoreflect.Message {
+	mi := &file_types_sandbox_proto_msgTypes[2]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SandboxCheckpointCapabilities.ProtoReflect.Descriptor instead.
+func (*SandboxCheckpointCapabilities) Descriptor() ([]byte, []int) {
+	return file_types_sandbox_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *SandboxCheckpointCapabilities) GetCheckpoint() bool {
+	if x != nil {
+		return x.Checkpoint
+	}
+	return false
+}
+
+func (x *SandboxCheckpointCapabilities) GetRestore() bool {
+	if x != nil {
+		return x.Restore
+	}
+	return false
+}
+
+func (x *SandboxCheckpointCapabilities) GetOperationCancellation() bool {
+	if x != nil {
+		return x.OperationCancellation
+	}
+	return false
+}
+
+func (x *SandboxCheckpointCapabilities) GetPrepareRestore() bool {
+	if x != nil {
+		return x.PrepareRestore
+	}
+	return false
+}
+
+func (x *SandboxCheckpointCapabilities) GetDeferredStart() bool {
+	if x != nil {
+		return x.DeferredStart
+	}
+	return false
+}
+
+func (x *SandboxCheckpointCapabilities) GetCheckpointStorageIsolation() bool {
+	if x != nil {
+		return x.CheckpointStorageIsolation
+	}
+	return false
+}
+
 // Sandbox represents a sandbox metadata object that keeps all info required by controller to
 // work with a particular instance.
 type Sandbox struct {
@@ -66,7 +310,7 @@ type Sandbox struct {
 func (x *Sandbox) Reset() {
 	*x = Sandbox{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_types_sandbox_proto_msgTypes[0]
+		mi := &file_types_sandbox_proto_msgTypes[3]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -79,7 +323,7 @@ func (x *Sandbox) String() string {
 func (*Sandbox) ProtoMessage() {}
 
 func (x *Sandbox) ProtoReflect() protoreflect.Message {
-	mi := &file_types_sandbox_proto_msgTypes[0]
+	mi := &file_types_sandbox_proto_msgTypes[3]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -92,7 +336,7 @@ func (x *Sandbox) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Sandbox.ProtoReflect.Descriptor instead.
 func (*Sandbox) Descriptor() ([]byte, []int) {
-	return file_types_sandbox_proto_rawDescGZIP(), []int{0}
+	return file_types_sandbox_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *Sandbox) GetSandboxID() string {
@@ -168,7 +412,7 @@ type CheckpointSandboxContainer struct {
 func (x *CheckpointSandboxContainer) Reset() {
 	*x = CheckpointSandboxContainer{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_types_sandbox_proto_msgTypes[1]
+		mi := &file_types_sandbox_proto_msgTypes[4]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -181,7 +425,7 @@ func (x *CheckpointSandboxContainer) String() string {
 func (*CheckpointSandboxContainer) ProtoMessage() {}
 
 func (x *CheckpointSandboxContainer) ProtoReflect() protoreflect.Message {
-	mi := &file_types_sandbox_proto_msgTypes[1]
+	mi := &file_types_sandbox_proto_msgTypes[4]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -194,7 +438,7 @@ func (x *CheckpointSandboxContainer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckpointSandboxContainer.ProtoReflect.Descriptor instead.
 func (*CheckpointSandboxContainer) Descriptor() ([]byte, []int) {
-	return file_types_sandbox_proto_rawDescGZIP(), []int{1}
+	return file_types_sandbox_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *CheckpointSandboxContainer) GetID() string {
@@ -231,7 +475,7 @@ type RestoreSandboxContainer struct {
 func (x *RestoreSandboxContainer) Reset() {
 	*x = RestoreSandboxContainer{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_types_sandbox_proto_msgTypes[2]
+		mi := &file_types_sandbox_proto_msgTypes[5]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -244,7 +488,7 @@ func (x *RestoreSandboxContainer) String() string {
 func (*RestoreSandboxContainer) ProtoMessage() {}
 
 func (x *RestoreSandboxContainer) ProtoReflect() protoreflect.Message {
-	mi := &file_types_sandbox_proto_msgTypes[2]
+	mi := &file_types_sandbox_proto_msgTypes[5]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -257,7 +501,7 @@ func (x *RestoreSandboxContainer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestoreSandboxContainer.ProtoReflect.Descriptor instead.
 func (*RestoreSandboxContainer) Descriptor() ([]byte, []int) {
-	return file_types_sandbox_proto_rawDescGZIP(), []int{2}
+	return file_types_sandbox_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *RestoreSandboxContainer) GetID() string {
@@ -281,6 +525,71 @@ func (x *RestoreSandboxContainer) GetSpec() *anypb.Any {
 	return nil
 }
 
+// PodCheckpointMetadata transports CRI-owned data through the sandbox
+// checkpoint extension. Container IDs match the selection in the request.
+type PodCheckpointMetadata struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	OperationID   string                                      `protobuf:"bytes,1,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
+	SandboxConfig *anypb.Any                                  `protobuf:"bytes,2,opt,name=sandbox_config,json=sandboxConfig,proto3" json:"sandbox_config,omitempty"`
+	Containers    map[string]*PodCheckpointMetadata_Container `protobuf:"bytes,3,rep,name=containers,proto3" json:"containers,omitempty" protobuf_key:"bytes,1,opt,name=key,proto3" protobuf_val:"bytes,2,opt,name=value,proto3"`
+}
+
+func (x *PodCheckpointMetadata) Reset() {
+	*x = PodCheckpointMetadata{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_types_sandbox_proto_msgTypes[6]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *PodCheckpointMetadata) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PodCheckpointMetadata) ProtoMessage() {}
+
+func (x *PodCheckpointMetadata) ProtoReflect() protoreflect.Message {
+	mi := &file_types_sandbox_proto_msgTypes[6]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PodCheckpointMetadata.ProtoReflect.Descriptor instead.
+func (*PodCheckpointMetadata) Descriptor() ([]byte, []int) {
+	return file_types_sandbox_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *PodCheckpointMetadata) GetOperationID() string {
+	if x != nil {
+		return x.OperationID
+	}
+	return ""
+}
+
+func (x *PodCheckpointMetadata) GetSandboxConfig() *anypb.Any {
+	if x != nil {
+		return x.SandboxConfig
+	}
+	return nil
+}
+
+func (x *PodCheckpointMetadata) GetContainers() map[string]*PodCheckpointMetadata_Container {
+	if x != nil {
+		return x.Containers
+	}
+	return nil
+}
+
 type Sandbox_Runtime struct {
 	state         protoimpl.MessageState
 	sizeCache     protoimpl.SizeCache
@@ -296,7 +605,7 @@ type Sandbox_Runtime struct {
 func (x *Sandbox_Runtime) Reset() {
 	*x = Sandbox_Runtime{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_types_sandbox_proto_msgTypes[3]
+		mi := &file_types_sandbox_proto_msgTypes[8]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -309,7 +618,7 @@ func (x *Sandbox_Runtime) String() string {
 func (*Sandbox_Runtime) ProtoMessage() {}
 
 func (x *Sandbox_Runtime) ProtoReflect() protoreflect.Message {
-	mi := &file_types_sandbox_proto_msgTypes[3]
+	mi := &file_types_sandbox_proto_msgTypes[8]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -322,7 +631,7 @@ func (x *Sandbox_Runtime) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Sandbox_Runtime.ProtoReflect.Descriptor instead.
 func (*Sandbox_Runtime) Descriptor() ([]byte, []int) {
-	return file_types_sandbox_proto_rawDescGZIP(), []int{0, 0}
+	return file_types_sandbox_proto_rawDescGZIP(), []int{3, 0}
 }
 
 func (x *Sandbox_Runtime) GetName() string {
@@ -339,6 +648,61 @@ func (x *Sandbox_Runtime) GetOptions() *anypb.Any {
 	return nil
 }
 
+type PodCheckpointMetadata_Container struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	Config *anypb.Any `protobuf:"bytes,1,opt,name=config,proto3" json:"config,omitempty"`
+	Status *anypb.Any `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+}
+
+func (x *PodCheckpointMetadata_Container) Reset() {
+	*x = PodCheckpointMetadata_Container{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_types_sandbox_proto_msgTypes[11]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *PodCheckpointMetadata_Container) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PodCheckpointMetadata_Container) ProtoMessage() {}
+
+func (x *PodCheckpointMetadata_Container) ProtoReflect() protoreflect.Message {
+	mi := &file_types_sandbox_proto_msgTypes[11]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PodCheckpointMetadata_Container.ProtoReflect.Descriptor instead.
+func (*PodCheckpointMetadata_Container) Descriptor() ([]byte, []int) {
+	return file_types_sandbox_proto_rawDescGZIP(), []int{6, 0}
+}
+
+func (x *PodCheckpointMetadata_Container) GetConfig() *anypb.Any {
+	if x != nil {
+		return x.Config
+	}
+	return nil
+}
+
+func (x *PodCheckpointMetadata_Container) GetStatus() *anypb.Any {
+	if x != nil {
+		return x.Status
+	}
+	return nil
+}
+
 var File_types_sandbox_proto protoreflect.FileDescriptor
 
 var file_types_sandbox_proto_rawDesc = []byte{
@@ -348,7 +712,60 @@ var file_types_sandbox_proto_rawDesc = []byte{
 	0x70, 0x72, 0x6f, 0x74, 0x6f, 0x62, 0x75, 0x66, 0x2f, 0x61, 0x6e, 0x79, 0x2e, 0x70, 0x72, 0x6f,
 	0x74, 0x6f, 0x1a, 0x1f, 0x67, 0x6f, 0x6f, 0x67, 0x6c, 0x65, 0x2f, 0x70, 0x72, 0x6f, 0x74, 0x6f,
 	0x62, 0x75, 0x66, 0x2f, 0x74, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61, 0x6d, 0x70, 0x2e, 0x70, 0x72,
-	0x6f, 0x74, 0x6f, 0x22, 0x8c, 0x05, 0x0a, 0x07, 0x53, 0x61, 0x6e, 0x64, 0x62, 0x6f, 0x78, 0x12,
+	0x6f, 0x74, 0x6f, 0x22, 0xae, 0x03, 0x0a, 0x1c, 0x53, 0x61, 0x6e, 0x64, 0x62, 0x6f, 0x78, 0x50,
+	0x72, 0x65, 0x70, 0x61, 0x72, 0x65, 0x52, 0x65, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x4f, 0x70, 0x74,
+	0x69, 0x6f, 0x6e, 0x73, 0x12, 0x27, 0x0a, 0x0f, 0x63, 0x68, 0x65, 0x63, 0x6b, 0x70, 0x6f, 0x69,
+	0x6e, 0x74, 0x5f, 0x70, 0x61, 0x74, 0x68, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0e, 0x63,
+	0x68, 0x65, 0x63, 0x6b, 0x70, 0x6f, 0x69, 0x6e, 0x74, 0x50, 0x61, 0x74, 0x68, 0x12, 0x55, 0x0a,
+	0x07, 0x6f, 0x70, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x18, 0x02, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x3b,
+	0x2e, 0x63, 0x6f, 0x6e, 0x74, 0x61, 0x69, 0x6e, 0x65, 0x72, 0x64, 0x2e, 0x74, 0x79, 0x70, 0x65,
+	0x73, 0x2e, 0x53, 0x61, 0x6e, 0x64, 0x62, 0x6f, 0x78, 0x50, 0x72, 0x65, 0x70, 0x61, 0x72, 0x65,
+	0x52, 0x65, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x4f, 0x70, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x2e, 0x4f,
+	0x70, 0x74, 0x69, 0x6f, 0x6e, 0x73, 0x45, 0x6e, 0x74, 0x72, 0x79, 0x52, 0x07, 0x6f, 0x70, 0x74,
+	0x69, 0x6f, 0x6e, 0x73, 0x12, 0x21, 0x0a, 0x0c, 0x6f, 0x70, 0x65, 0x72, 0x61, 0x74, 0x69, 0x6f,
+	0x6e, 0x5f, 0x69, 0x64, 0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x6f, 0x70, 0x65, 0x72,
+	0x61, 0x74, 0x69, 0x6f, 0x6e, 0x49, 0x64, 0x12, 0x3b, 0x0a, 0x0e, 0x73, 0x61, 0x6e, 0x64, 0x62,
+	0x6f, 0x78, 0x5f, 0x63, 0x6f, 0x6e, 0x66, 0x69, 0x67, 0x18, 0x04, 0x20, 0x01, 0x28, 0x0b, 0x32,
+	0x14, 0x2e, 0x67, 0x6f, 0x6f, 0x67, 0x6c, 0x65, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x62, 0x75,
+	0x66, 0x2e, 0x41, 0x6e, 0x79, 0x52, 0x0d, 0x73, 0x61, 0x6e, 0x64, 0x62, 0x6f, 0x78, 0x43, 0x6f,
+	0x6e, 0x66, 0x69, 0x67, 0x12, 0x49, 0x0a, 0x0a, 0x63, 0x6f, 0x6e, 0x74, 0x61, 0x69, 0x6e, 0x65,
+	0x72, 0x73, 0x18, 0x05, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x29, 0x2e, 0x63, 0x6f, 0x6e, 0x74, 0x61,
+	0x69, 0x6e, 0x65, 0x72, 0x64, 0x2e, 0x74, 0x79, 0x70, 0x65, 0x73, 0x2e, 0x53, 0x61, 0x6e, 0x64,
+	0x62, 0x6f, 0x78, 0x52, 0x65, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x43, 0x6f, 0x6e, 0x74, 0x61, 0x69,
+	0x6e, 0x65, 0x72, 0x52, 0x0a, 0x63, 0x6f, 0x6e, 0x74, 0x61, 0x69, 0x6e, 0x65, 0x72, 0x73, 0x12,
+	0x27, 0x0a, 0x0f, 0x72, 0x75, 0x6e, 0x74, 0x69, 0x6d, 0x65, 0x5f, 0x68, 0x61, 0x6e, 0x64, 0x6c,
+	0x65, 0x72, 0x18, 0x06, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0e, 0x72, 0x75, 0x6e, 0x74, 0x69, 0x6d,
+	0x65, 0x48, 0x61, 0x6e, 0x64, 0x6c, 0x65, 0x72, 0x1a, 0x3a, 0x0a, 0x0c, 0x4f, 0x70, 0x74, 0x69,
+	0x6f, 0x6e, 0x73, 0x45, 0x6e, 0x74, 0x72, 0x79, 0x12, 0x10, 0x0a, 0x03, 0x6b, 0x65, 0x79, 0x18,
+	0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x03, 0x6b, 0x65, 0x79, 0x12, 0x14, 0x0a, 0x05, 0x76, 0x61,
+	0x6c, 0x75, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x05, 0x76, 0x61, 0x6c, 0x75, 0x65,
+	0x3a, 0x02, 0x38, 0x01, 0x22, 0x78, 0x0a, 0x17, 0x53, 0x61, 0x6e, 0x64, 0x62, 0x6f, 0x78, 0x52,
+	0x65, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x43, 0x6f, 0x6e, 0x74, 0x61, 0x69, 0x6e, 0x65, 0x72, 0x12,
+	0x12, 0x0a, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x6e,
+	0x61, 0x6d, 0x65, 0x12, 0x2c, 0x0a, 0x06, 0x63, 0x6f, 0x6e, 0x66, 0x69, 0x67, 0x18, 0x02, 0x20,
+	0x01, 0x28, 0x0b, 0x32, 0x14, 0x2e, 0x67, 0x6f, 0x6f, 0x67, 0x6c, 0x65, 0x2e, 0x70, 0x72, 0x6f,
+	0x74, 0x6f, 0x62, 0x75, 0x66, 0x2e, 0x41, 0x6e, 0x79, 0x52, 0x06, 0x63, 0x6f, 0x6e, 0x66, 0x69,
+	0x67, 0x12, 0x1b, 0x0a, 0x09, 0x69, 0x6d, 0x61, 0x67, 0x65, 0x5f, 0x72, 0x65, 0x66, 0x18, 0x03,
+	0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x69, 0x6d, 0x61, 0x67, 0x65, 0x52, 0x65, 0x66, 0x22, 0xa2,
+	0x02, 0x0a, 0x1d, 0x53, 0x61, 0x6e, 0x64, 0x62, 0x6f, 0x78, 0x43, 0x68, 0x65, 0x63, 0x6b, 0x70,
+	0x6f, 0x69, 0x6e, 0x74, 0x43, 0x61, 0x70, 0x61, 0x62, 0x69, 0x6c, 0x69, 0x74, 0x69, 0x65, 0x73,
+	0x12, 0x1e, 0x0a, 0x0a, 0x63, 0x68, 0x65, 0x63, 0x6b, 0x70, 0x6f, 0x69, 0x6e, 0x74, 0x18, 0x01,
+	0x20, 0x01, 0x28, 0x08, 0x52, 0x0a, 0x63, 0x68, 0x65, 0x63, 0x6b, 0x70, 0x6f, 0x69, 0x6e, 0x74,
+	0x12, 0x18, 0x0a, 0x07, 0x72, 0x65, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28,
+	0x08, 0x52, 0x07, 0x72, 0x65, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x12, 0x35, 0x0a, 0x16, 0x6f, 0x70,
+	0x65, 0x72, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x63, 0x61, 0x6e, 0x63, 0x65, 0x6c, 0x6c, 0x61,
+	0x74, 0x69, 0x6f, 0x6e, 0x18, 0x03, 0x20, 0x01, 0x28, 0x08, 0x52, 0x15, 0x6f, 0x70, 0x65, 0x72,
+	0x61, 0x74, 0x69, 0x6f, 0x6e, 0x43, 0x61, 0x6e, 0x63, 0x65, 0x6c, 0x6c, 0x61, 0x74, 0x69, 0x6f,
+	0x6e, 0x12, 0x27, 0x0a, 0x0f, 0x70, 0x72, 0x65, 0x70, 0x61, 0x72, 0x65, 0x5f, 0x72, 0x65, 0x73,
+	0x74, 0x6f, 0x72, 0x65, 0x18, 0x04, 0x20, 0x01, 0x28, 0x08, 0x52, 0x0e, 0x70, 0x72, 0x65, 0x70,
+	0x61, 0x72, 0x65, 0x52, 0x65, 0x73, 0x74, 0x6f, 0x72, 0x65, 0x12, 0x25, 0x0a, 0x0e, 0x64, 0x65,
+	0x66, 0x65, 0x72, 0x72, 0x65, 0x64, 0x5f, 0x73, 0x74, 0x61, 0x72, 0x74, 0x18, 0x05, 0x20, 0x01,
+	0x28, 0x08, 0x52, 0x0d, 0x64, 0x65, 0x66, 0x65, 0x72, 0x72, 0x65, 0x64, 0x53, 0x74, 0x61, 0x72,
+	0x74, 0x12, 0x40, 0x0a, 0x1c, 0x63, 0x68, 0x65, 0x63, 0x6b, 0x70, 0x6f, 0x69, 0x6e, 0x74, 0x5f,
+	0x73, 0x74, 0x6f, 0x72, 0x61, 0x67, 0x65, 0x5f, 0x69, 0x73, 0x6f, 0x6c, 0x61, 0x74, 0x69, 0x6f,
+	0x6e, 0x18, 0x06, 0x20, 0x01, 0x28, 0x08, 0x52, 0x1a, 0x63, 0x68, 0x65, 0x63, 0x6b, 0x70, 0x6f,
+	0x69, 0x6e, 0x74, 0x53, 0x74, 0x6f, 0x72, 0x61, 0x67, 0x65, 0x49, 0x73, 0x6f, 0x6c, 0x61, 0x74,
+	0x69, 0x6f, 0x6e, 0x22, 0x8c, 0x05, 0x0a, 0x07, 0x53, 0x61, 0x6e, 0x64, 0x62, 0x6f, 0x78, 0x12,
 	0x1d, 0x0a, 0x0a, 0x73, 0x61, 0x6e, 0x64, 0x62, 0x6f, 0x78, 0x5f, 0x69, 0x64, 0x18, 0x01, 0x20,
 	0x01, 0x28, 0x09, 0x52, 0x09, 0x73, 0x61, 0x6e, 0x64, 0x62, 0x6f, 0x78, 0x49, 0x64, 0x12, 0x3b,
 	0x0a, 0x07, 0x72, 0x75, 0x6e, 0x74, 0x69, 0x6d, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0b, 0x32,
@@ -399,11 +816,38 @@ var file_types_sandbox_proto_rawDesc = []byte{
 	0x12, 0x0a, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x6e,
 	0x61, 0x6d, 0x65, 0x12, 0x28, 0x0a, 0x04, 0x73, 0x70, 0x65, 0x63, 0x18, 0x03, 0x20, 0x01, 0x28,
 	0x0b, 0x32, 0x14, 0x2e, 0x67, 0x6f, 0x6f, 0x67, 0x6c, 0x65, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f,
-	0x62, 0x75, 0x66, 0x2e, 0x41, 0x6e, 0x79, 0x52, 0x04, 0x73, 0x70, 0x65, 0x63, 0x42, 0x32, 0x5a,
-	0x30, 0x67, 0x69, 0x74, 0x68, 0x75, 0x62, 0x2e, 0x63, 0x6f, 0x6d, 0x2f, 0x63, 0x6f, 0x6e, 0x74,
-	0x61, 0x69, 0x6e, 0x65, 0x72, 0x64, 0x2f, 0x63, 0x6f, 0x6e, 0x74, 0x61, 0x69, 0x6e, 0x65, 0x72,
-	0x64, 0x2f, 0x61, 0x70, 0x69, 0x2f, 0x74, 0x79, 0x70, 0x65, 0x73, 0x3b, 0x74, 0x79, 0x70, 0x65,
-	0x73, 0x62, 0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
+	0x62, 0x75, 0x66, 0x2e, 0x41, 0x6e, 0x79, 0x52, 0x04, 0x73, 0x70, 0x65, 0x63, 0x22, 0xab, 0x03,
+	0x0a, 0x15, 0x50, 0x6f, 0x64, 0x43, 0x68, 0x65, 0x63, 0x6b, 0x70, 0x6f, 0x69, 0x6e, 0x74, 0x4d,
+	0x65, 0x74, 0x61, 0x64, 0x61, 0x74, 0x61, 0x12, 0x21, 0x0a, 0x0c, 0x6f, 0x70, 0x65, 0x72, 0x61,
+	0x74, 0x69, 0x6f, 0x6e, 0x5f, 0x69, 0x64, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0b, 0x6f,
+	0x70, 0x65, 0x72, 0x61, 0x74, 0x69, 0x6f, 0x6e, 0x49, 0x64, 0x12, 0x3b, 0x0a, 0x0e, 0x73, 0x61,
+	0x6e, 0x64, 0x62, 0x6f, 0x78, 0x5f, 0x63, 0x6f, 0x6e, 0x66, 0x69, 0x67, 0x18, 0x02, 0x20, 0x01,
+	0x28, 0x0b, 0x32, 0x14, 0x2e, 0x67, 0x6f, 0x6f, 0x67, 0x6c, 0x65, 0x2e, 0x70, 0x72, 0x6f, 0x74,
+	0x6f, 0x62, 0x75, 0x66, 0x2e, 0x41, 0x6e, 0x79, 0x52, 0x0d, 0x73, 0x61, 0x6e, 0x64, 0x62, 0x6f,
+	0x78, 0x43, 0x6f, 0x6e, 0x66, 0x69, 0x67, 0x12, 0x57, 0x0a, 0x0a, 0x63, 0x6f, 0x6e, 0x74, 0x61,
+	0x69, 0x6e, 0x65, 0x72, 0x73, 0x18, 0x03, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x37, 0x2e, 0x63, 0x6f,
+	0x6e, 0x74, 0x61, 0x69, 0x6e, 0x65, 0x72, 0x64, 0x2e, 0x74, 0x79, 0x70, 0x65, 0x73, 0x2e, 0x50,
+	0x6f, 0x64, 0x43, 0x68, 0x65, 0x63, 0x6b, 0x70, 0x6f, 0x69, 0x6e, 0x74, 0x4d, 0x65, 0x74, 0x61,
+	0x64, 0x61, 0x74, 0x61, 0x2e, 0x43, 0x6f, 0x6e, 0x74, 0x61, 0x69, 0x6e, 0x65, 0x72, 0x73, 0x45,
+	0x6e, 0x74, 0x72, 0x79, 0x52, 0x0a, 0x63, 0x6f, 0x6e, 0x74, 0x61, 0x69, 0x6e, 0x65, 0x72, 0x73,
+	0x1a, 0x67, 0x0a, 0x09, 0x43, 0x6f, 0x6e, 0x74, 0x61, 0x69, 0x6e, 0x65, 0x72, 0x12, 0x2c, 0x0a,
+	0x06, 0x63, 0x6f, 0x6e, 0x66, 0x69, 0x67, 0x18, 0x01, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x14, 0x2e,
+	0x67, 0x6f, 0x6f, 0x67, 0x6c, 0x65, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x62, 0x75, 0x66, 0x2e,
+	0x41, 0x6e, 0x79, 0x52, 0x06, 0x63, 0x6f, 0x6e, 0x66, 0x69, 0x67, 0x12, 0x2c, 0x0a, 0x06, 0x73,
+	0x74, 0x61, 0x74, 0x75, 0x73, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x14, 0x2e, 0x67, 0x6f,
+	0x6f, 0x67, 0x6c, 0x65, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x62, 0x75, 0x66, 0x2e, 0x41, 0x6e,
+	0x79, 0x52, 0x06, 0x73, 0x74, 0x61, 0x74, 0x75, 0x73, 0x1a, 0x70, 0x0a, 0x0f, 0x43, 0x6f, 0x6e,
+	0x74, 0x61, 0x69, 0x6e, 0x65, 0x72, 0x73, 0x45, 0x6e, 0x74, 0x72, 0x79, 0x12, 0x10, 0x0a, 0x03,
+	0x6b, 0x65, 0x79, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x03, 0x6b, 0x65, 0x79, 0x12, 0x47,
+	0x0a, 0x05, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0b, 0x32, 0x31, 0x2e,
+	0x63, 0x6f, 0x6e, 0x74, 0x61, 0x69, 0x6e, 0x65, 0x72, 0x64, 0x2e, 0x74, 0x79, 0x70, 0x65, 0x73,
+	0x2e, 0x50, 0x6f, 0x64, 0x43, 0x68, 0x65, 0x63, 0x6b, 0x70, 0x6f, 0x69, 0x6e, 0x74, 0x4d, 0x65,
+	0x74, 0x61, 0x64, 0x61, 0x74, 0x61, 0x2e, 0x43, 0x6f, 0x6e, 0x74, 0x61, 0x69, 0x6e, 0x65, 0x72,
+	0x52, 0x05, 0x76, 0x61, 0x6c, 0x75, 0x65, 0x3a, 0x02, 0x38, 0x01, 0x42, 0x32, 0x5a, 0x30, 0x67,
+	0x69, 0x74, 0x68, 0x75, 0x62, 0x2e, 0x63, 0x6f, 0x6d, 0x2f, 0x63, 0x6f, 0x6e, 0x74, 0x61, 0x69,
+	0x6e, 0x65, 0x72, 0x64, 0x2f, 0x63, 0x6f, 0x6e, 0x74, 0x61, 0x69, 0x6e, 0x65, 0x72, 0x64, 0x2f,
+	0x61, 0x70, 0x69, 0x2f, 0x74, 0x79, 0x70, 0x65, 0x73, 0x3b, 0x74, 0x79, 0x70, 0x65, 0x73, 0x62,
+	0x06, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x33,
 }
 
 var (
@@ -418,32 +862,48 @@ func file_types_sandbox_proto_rawDescGZIP() []byte {
 	return file_types_sandbox_proto_rawDescData
 }
 
-var file_types_sandbox_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_types_sandbox_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_types_sandbox_proto_goTypes = []interface{}{
-	(*Sandbox)(nil),                    // 0: containerd.types.Sandbox
-	(*CheckpointSandboxContainer)(nil), // 1: containerd.types.CheckpointSandboxContainer
-	(*RestoreSandboxContainer)(nil),    // 2: containerd.types.RestoreSandboxContainer
-	(*Sandbox_Runtime)(nil),            // 3: containerd.types.Sandbox.Runtime
-	nil,                                // 4: containerd.types.Sandbox.LabelsEntry
-	nil,                                // 5: containerd.types.Sandbox.ExtensionsEntry
-	(*anypb.Any)(nil),                  // 6: google.protobuf.Any
-	(*timestamppb.Timestamp)(nil),      // 7: google.protobuf.Timestamp
+	(*SandboxPrepareRestoreOptions)(nil),    // 0: containerd.types.SandboxPrepareRestoreOptions
+	(*SandboxRestoreContainer)(nil),         // 1: containerd.types.SandboxRestoreContainer
+	(*SandboxCheckpointCapabilities)(nil),   // 2: containerd.types.SandboxCheckpointCapabilities
+	(*Sandbox)(nil),                         // 3: containerd.types.Sandbox
+	(*CheckpointSandboxContainer)(nil),      // 4: containerd.types.CheckpointSandboxContainer
+	(*RestoreSandboxContainer)(nil),         // 5: containerd.types.RestoreSandboxContainer
+	(*PodCheckpointMetadata)(nil),           // 6: containerd.types.PodCheckpointMetadata
+	nil,                                     // 7: containerd.types.SandboxPrepareRestoreOptions.OptionsEntry
+	(*Sandbox_Runtime)(nil),                 // 8: containerd.types.Sandbox.Runtime
+	nil,                                     // 9: containerd.types.Sandbox.LabelsEntry
+	nil,                                     // 10: containerd.types.Sandbox.ExtensionsEntry
+	(*PodCheckpointMetadata_Container)(nil), // 11: containerd.types.PodCheckpointMetadata.Container
+	nil,                                     // 12: containerd.types.PodCheckpointMetadata.ContainersEntry
+	(*anypb.Any)(nil),                       // 13: google.protobuf.Any
+	(*timestamppb.Timestamp)(nil),           // 14: google.protobuf.Timestamp
 }
 var file_types_sandbox_proto_depIdxs = []int32{
-	3, // 0: containerd.types.Sandbox.runtime:type_name -> containerd.types.Sandbox.Runtime
-	6, // 1: containerd.types.Sandbox.spec:type_name -> google.protobuf.Any
-	4, // 2: containerd.types.Sandbox.labels:type_name -> containerd.types.Sandbox.LabelsEntry
-	7, // 3: containerd.types.Sandbox.created_at:type_name -> google.protobuf.Timestamp
-	7, // 4: containerd.types.Sandbox.updated_at:type_name -> google.protobuf.Timestamp
-	5, // 5: containerd.types.Sandbox.extensions:type_name -> containerd.types.Sandbox.ExtensionsEntry
-	6, // 6: containerd.types.RestoreSandboxContainer.spec:type_name -> google.protobuf.Any
-	6, // 7: containerd.types.Sandbox.Runtime.options:type_name -> google.protobuf.Any
-	6, // 8: containerd.types.Sandbox.ExtensionsEntry.value:type_name -> google.protobuf.Any
-	9, // [9:9] is the sub-list for method output_type
-	9, // [9:9] is the sub-list for method input_type
-	9, // [9:9] is the sub-list for extension type_name
-	9, // [9:9] is the sub-list for extension extendee
-	0, // [0:9] is the sub-list for field type_name
+	7,  // 0: containerd.types.SandboxPrepareRestoreOptions.options:type_name -> containerd.types.SandboxPrepareRestoreOptions.OptionsEntry
+	13, // 1: containerd.types.SandboxPrepareRestoreOptions.sandbox_config:type_name -> google.protobuf.Any
+	1,  // 2: containerd.types.SandboxPrepareRestoreOptions.containers:type_name -> containerd.types.SandboxRestoreContainer
+	13, // 3: containerd.types.SandboxRestoreContainer.config:type_name -> google.protobuf.Any
+	8,  // 4: containerd.types.Sandbox.runtime:type_name -> containerd.types.Sandbox.Runtime
+	13, // 5: containerd.types.Sandbox.spec:type_name -> google.protobuf.Any
+	9,  // 6: containerd.types.Sandbox.labels:type_name -> containerd.types.Sandbox.LabelsEntry
+	14, // 7: containerd.types.Sandbox.created_at:type_name -> google.protobuf.Timestamp
+	14, // 8: containerd.types.Sandbox.updated_at:type_name -> google.protobuf.Timestamp
+	10, // 9: containerd.types.Sandbox.extensions:type_name -> containerd.types.Sandbox.ExtensionsEntry
+	13, // 10: containerd.types.RestoreSandboxContainer.spec:type_name -> google.protobuf.Any
+	13, // 11: containerd.types.PodCheckpointMetadata.sandbox_config:type_name -> google.protobuf.Any
+	12, // 12: containerd.types.PodCheckpointMetadata.containers:type_name -> containerd.types.PodCheckpointMetadata.ContainersEntry
+	13, // 13: containerd.types.Sandbox.Runtime.options:type_name -> google.protobuf.Any
+	13, // 14: containerd.types.Sandbox.ExtensionsEntry.value:type_name -> google.protobuf.Any
+	13, // 15: containerd.types.PodCheckpointMetadata.Container.config:type_name -> google.protobuf.Any
+	13, // 16: containerd.types.PodCheckpointMetadata.Container.status:type_name -> google.protobuf.Any
+	11, // 17: containerd.types.PodCheckpointMetadata.ContainersEntry.value:type_name -> containerd.types.PodCheckpointMetadata.Container
+	18, // [18:18] is the sub-list for method output_type
+	18, // [18:18] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_types_sandbox_proto_init() }
@@ -453,7 +913,7 @@ func file_types_sandbox_proto_init() {
 	}
 	if !protoimpl.UnsafeEnabled {
 		file_types_sandbox_proto_msgTypes[0].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*Sandbox); i {
+			switch v := v.(*SandboxPrepareRestoreOptions); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -465,7 +925,7 @@ func file_types_sandbox_proto_init() {
 			}
 		}
 		file_types_sandbox_proto_msgTypes[1].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*CheckpointSandboxContainer); i {
+			switch v := v.(*SandboxRestoreContainer); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -477,7 +937,7 @@ func file_types_sandbox_proto_init() {
 			}
 		}
 		file_types_sandbox_proto_msgTypes[2].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*RestoreSandboxContainer); i {
+			switch v := v.(*SandboxCheckpointCapabilities); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -489,7 +949,67 @@ func file_types_sandbox_proto_init() {
 			}
 		}
 		file_types_sandbox_proto_msgTypes[3].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*Sandbox); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_types_sandbox_proto_msgTypes[4].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*CheckpointSandboxContainer); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_types_sandbox_proto_msgTypes[5].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*RestoreSandboxContainer); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_types_sandbox_proto_msgTypes[6].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*PodCheckpointMetadata); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_types_sandbox_proto_msgTypes[8].Exporter = func(v interface{}, i int) interface{} {
 			switch v := v.(*Sandbox_Runtime); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_types_sandbox_proto_msgTypes[11].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*PodCheckpointMetadata_Container); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -507,7 +1027,7 @@ func file_types_sandbox_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: file_types_sandbox_proto_rawDesc,
 			NumEnums:      0,
-			NumMessages:   6,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

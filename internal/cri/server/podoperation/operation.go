@@ -81,7 +81,13 @@ type entry struct {
 	nextAttach      uint64
 }
 
+const maxJournalRecords = 1024
+const maxJournalRecordSize = 1 << 20
+
+// The replay fence is retained even after success. Bound its population rather
+// than deleting old identities and allowing delayed requests to execute again.
 type Manager struct {
+	identities map[string]struct{}
 	dir        string
 	bootID     string
 	ownerStart string
@@ -139,6 +145,7 @@ func New(dir, bootID string) (*Manager, error) {
 		return nil, err
 	}
 	m := &Manager{dir: dir, bootID: bootID, ownerStart: start, entries: make(map[string]*entry), targets: make(map[string]string)}
+	m.identities = make(map[string]struct{})
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -170,6 +177,7 @@ func New(dir, bootID string) (*Manager, error) {
 		if err != nil || name != file.Name() {
 			return nil, errors.New("invalid Pod operation record filename")
 		}
+		m.identities[name] = struct{}{}
 		record, err := Read(dir, identity.Kind, identity.ID)
 		if err != nil {
 			return nil, err
@@ -266,6 +274,13 @@ func (m *Manager) load(kind int32, id string) (*entry, error) {
 	m.mu.Lock()
 	e := m.entries[name]
 	if e == nil {
+		if _, known := m.identities[name]; !known {
+			if len(m.identities) >= maxJournalRecords {
+				m.mu.Unlock()
+				return nil, errors.New("pod operation journal capacity reached; existing replay fences must be retained")
+			}
+			m.identities[name] = struct{}{}
+		}
 		e = &entry{}
 		m.entries[name] = e
 	}
@@ -319,13 +334,21 @@ func (m *Manager) save(e *entry) error {
 	if err != nil {
 		return err
 	}
+	data, err := json.Marshal(&e.record)
+	if err != nil {
+		return err
+	}
+	if len(data) > maxJournalRecordSize {
+		return errors.New("pod operation record exceeds size limit")
+	}
+
 	f, err := os.CreateTemp(m.dir, ".operation-")
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
 	defer os.Remove(tmp)
-	if err = json.NewEncoder(f).Encode(&e.record); err == nil {
+	if _, err = f.Write(data); err == nil {
 		err = f.Sync()
 	}
 	closeErr := f.Close()

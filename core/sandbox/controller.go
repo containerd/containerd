@@ -19,6 +19,7 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"time"
 
@@ -27,6 +28,8 @@ import (
 	"github.com/containerd/errdefs"
 	"github.com/containerd/typeurl/v2"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 type CreateOptions struct {
@@ -41,7 +44,8 @@ type CreateOptions struct {
 	// RuntimePath is an absolute path to the shim binary to start for the
 	// sandbox instead of resolving it from the runtime name, the same way a
 	// task can be created with a runtime path.
-	RuntimePath string
+	RuntimePath    string
+	PrepareRestore *PrepareRestoreOptions
 }
 
 type CreateOpt func(*CreateOptions) error
@@ -97,6 +101,116 @@ func WithAnnotations(annotations map[string]string) CreateOpt {
 	}
 }
 
+// PrepareRestoreOptions identifies a restore before destination container IDs
+// exist. A controller must retain the execution fence until each task is adopted
+// and explicitly started through the ordinary task lifecycle.
+type PrepareRestoreOptions struct {
+	OperationID    string
+	CheckpointPath string
+	Options        map[string]string
+	SandboxConfig  typeurl.Any
+	Containers     []PodRestoreContainer
+	RuntimeHandler string
+}
+
+// WithPrepareRestore keeps restore intent separate from ordinary runtime options.
+// Copy the data because sandbox creation can outlive its caller's request.
+func WithPrepareRestore(options PrepareRestoreOptions) CreateOpt {
+	return func(co *CreateOptions) error {
+		if err := ValidateOperationID(options.OperationID); err != nil {
+			return err
+		}
+		copied := options
+		copied.Options = maps.Clone(options.Options)
+		copied.SandboxConfig = cloneAny(options.SandboxConfig)
+		containers := make([]PodRestoreContainer, len(options.Containers))
+		for i, container := range options.Containers {
+			if container.ID != "" {
+				return fmt.Errorf("restore preparation includes an allocated container ID for %q: %w", container.Name, errdefs.ErrInvalidArgument)
+			}
+			containers[i] = PodRestoreContainer{Name: container.Name, Config: cloneAny(container.Config), ImageRef: container.ImageRef}
+		}
+		copied.Containers = containers
+		co.PrepareRestore = &copied
+		return nil
+	}
+}
+
+func cloneAny(value typeurl.Any) typeurl.Any {
+	if value == nil {
+		return nil
+	}
+	encoded := typeurl.MarshalProto(value)
+	if encoded == nil {
+		return nil
+	}
+	return proto.Clone(encoded).(*anypb.Any)
+}
+
+func (o *PrepareRestoreOptions) ToProto() *types.SandboxPrepareRestoreOptions {
+	if o == nil {
+		return nil
+	}
+	result := &types.SandboxPrepareRestoreOptions{
+		OperationID: o.OperationID, CheckpointPath: o.CheckpointPath,
+		Options: maps.Clone(o.Options), SandboxConfig: typeurl.MarshalProto(cloneAny(o.SandboxConfig)),
+		RuntimeHandler: o.RuntimeHandler,
+	}
+	for _, container := range o.Containers {
+		result.Containers = append(result.Containers, &types.SandboxRestoreContainer{
+			Name: container.Name, Config: typeurl.MarshalProto(cloneAny(container.Config)), ImageRef: container.ImageRef,
+		})
+	}
+	return result
+}
+
+func PrepareRestoreFromProto(options *types.SandboxPrepareRestoreOptions) PrepareRestoreOptions {
+	if options == nil {
+		return PrepareRestoreOptions{}
+	}
+	result := PrepareRestoreOptions{
+		OperationID: options.GetOperationID(), CheckpointPath: options.GetCheckpointPath(),
+		Options: maps.Clone(options.GetOptions()), SandboxConfig: cloneAny(options.GetSandboxConfig()),
+		RuntimeHandler: options.GetRuntimeHandler(),
+	}
+	for _, container := range options.GetContainers() {
+		result.Containers = append(result.Containers, PodRestoreContainer{Name: container.GetName(), Config: cloneAny(container.GetConfig()), ImageRef: container.GetImageRef()})
+	}
+	return result
+}
+
+// CheckpointQuiesceController fences native work before normal sandbox retirement
+// without terminating adopted tasks or removing the caller's stopped metadata.
+type CheckpointQuiesceController interface {
+	QuiesceCheckpoint(context.Context, string, string) error
+	QuiesceRestore(context.Context, string, string) error
+}
+
+// CheckpointCapabilityController reports support for the selected runtime and its
+// options. A controller serving several handlers must not infer support from one.
+type CheckpointCapabilityController interface {
+	CheckpointCapabilities(ctx context.Context, selected RuntimeOpts, handler, sandboxID string) (CheckpointCapabilities, error)
+}
+
+type CheckpointCapabilities struct {
+	Checkpoint                 bool
+	Restore                    bool
+	OperationCancellation      bool
+	PrepareRestore             bool
+	DeferredStart              bool
+	CheckpointStorageIsolation bool
+}
+
+func (c CheckpointCapabilities) ToProto() *types.SandboxCheckpointCapabilities {
+	return &types.SandboxCheckpointCapabilities{Checkpoint: c.Checkpoint, Restore: c.Restore,
+		OperationCancellation: c.OperationCancellation, PrepareRestore: c.PrepareRestore, DeferredStart: c.DeferredStart, CheckpointStorageIsolation: c.CheckpointStorageIsolation}
+}
+
+func CheckpointCapabilitiesFromProto(c *types.SandboxCheckpointCapabilities) CheckpointCapabilities {
+	return CheckpointCapabilities{Checkpoint: c.GetCheckpoint(), Restore: c.GetRestore(),
+		OperationCancellation: c.GetOperationCancellation(), PrepareRestore: c.GetPrepareRestore(), DeferredStart: c.GetDeferredStart(), CheckpointStorageIsolation: c.GetCheckpointStorageIsolation()}
+}
+
 type StopOptions struct {
 	Timeout *time.Duration
 }
@@ -139,6 +253,8 @@ type PodRestoreContainer struct {
 	ID     string
 	Name   string
 	Config typeurl.Any
+	// ImageRef is the immutable destination image identity, not its configured tag.
+	ImageRef string
 }
 
 // PodRestoreOptions contains the data needed by a controller implementation to
@@ -317,4 +433,12 @@ type ControllerStatus struct {
 	Extra     typeurl.Any
 	Address   string
 	Version   uint32
+}
+
+// ValidateOperationID applies the same opaque identity bound at every transport.
+func ValidateOperationID(id string) error {
+	if id == "" || len(id) > 128 {
+		return fmt.Errorf("pod operation ID must contain 1 to 128 bytes: %w", errdefs.ErrInvalidArgument)
+	}
+	return nil
 }

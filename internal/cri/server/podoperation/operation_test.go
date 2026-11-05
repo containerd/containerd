@@ -19,11 +19,14 @@ limitations under the License.
 package podoperation
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -585,4 +588,54 @@ func TestAttachedLocalRejectionKeepsRestoreUsable(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, record.Uncertain)
 	require.Zero(t, record.ChildWork)
+}
+
+func TestJournalCapacityRetainsExistingReplayFences(t *testing.T) {
+	directory := t.TempDir()
+	for i := range maxJournalRecords {
+		record := Record{Version: 1, ID: fmt.Sprint(i), Kind: 1, BootID: "boot", Canceled: true, Settled: true}
+		data, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name, err := key(record.Kind, record.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(directory, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manager, err := New(directory, "boot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.load(1, "new-operation"); err == nil || !strings.Contains(err.Error(), "capacity reached") {
+		t.Fatalf("expected journal capacity error, got %v", err)
+	}
+	existing, err := manager.load(1, "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !existing.record.Canceled || !existing.record.Settled {
+		t.Fatal("journal limit lost an existing replay fence")
+	}
+}
+
+func TestJournalRejectsRecordsLargerThanRecoveryCanRead(t *testing.T) {
+	manager, err := New(t.TempDir(), "boot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &entry{record: Record{Version: 1, ID: "oversized", Kind: 1, BootID: "boot", Response: bytes.Repeat([]byte("x"), maxJournalRecordSize)}}
+	if err := manager.save(e); err == nil || !strings.Contains(err.Error(), "size limit") {
+		t.Fatalf("expected record size error, got %v", err)
+	}
+	entries, err := os.ReadDir(manager.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatal("oversized response left durable or temporary records")
+	}
 }
