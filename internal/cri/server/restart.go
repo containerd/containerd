@@ -364,15 +364,22 @@ func (c *criService) loadContainer(ctx context.Context, cntr containerd.Containe
 			// Task status is found. Update container status based on the up-to-date task status.
 			switch s.Status {
 			case containerd.Created:
-				// Task has been created, but not started yet. This could only happen if containerd
-				// gets restarted during container start.
-				// Container must be in `CREATED` state.
-				if _, err := t.Delete(ctx, containerd.WithProcessKill); err != nil && !errdefs.IsNotFound(err) {
-					return fmt.Errorf("failed to delete task: %w", err)
+				// A restored task is prepared before RestorePod commits. Its
+				// owner will either start it or roll back the transaction.
+				if meta.PodRestoreOperationID == "" {
+					if _, err := t.Delete(ctx, containerd.WithProcessKill); err != nil && !errdefs.IsNotFound(err) {
+						return fmt.Errorf("failed to delete task: %w", err)
+					}
 				}
 				if status.State() != runtime.ContainerState_CONTAINER_CREATED {
 					return fmt.Errorf("unexpected container state for created task: %q", status.State())
 				}
+			case containerd.Paused:
+				// Checkpoint recovery resumes the source after store recovery.
+				if status.State() != runtime.ContainerState_CONTAINER_RUNNING {
+					return fmt.Errorf("unexpected container state for paused task: %q", status.State())
+				}
+				fallthrough
 			case containerd.Running:
 				// Task is running. Container must be in `RUNNING` state, based on our assumption that
 				// "task should not be started when containerd is down".
@@ -385,8 +392,9 @@ func (c *criService) loadContainer(ctx context.Context, cntr containerd.Containe
 					// before status is checkpointed.
 					status.StartedAt = time.Now().UnixNano()
 					status.Pid = t.Pid()
-					statusPid = t.Pid()
+
 				}
+				statusPid = t.Pid()
 				// Wait for the task for exit monitor.
 				// wait is a long running background request, no timeout needed.
 				exitCh, err = t.Wait(ctrdutil.NamespacedContext())

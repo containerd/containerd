@@ -122,6 +122,20 @@ func (c *criService) RemoveContainer(ctx context.Context, r *runtime.RemoveConta
 
 	}
 
+	if container.PodRestoreOperationID != "" && state == runtime.ContainerState_CONTAINER_CREATED {
+		// Prepared restore tasks exist before StartContainer. The owner check
+		// above ensures native work has settled before deleting their inputs.
+		task, err := container.Container.Task(ctx, nil)
+		if err != nil && !errdefs.IsNotFound(err) {
+			return nil, fmt.Errorf("failed to load prepared restore task %q: %w", id, err)
+		}
+		if err == nil {
+			if _, err := task.Delete(ctx, containerd.WithProcessKill); err != nil && !errdefs.IsNotFound(err) {
+				return nil, fmt.Errorf("failed to delete prepared restore task %q: %w", id, err)
+			}
+		}
+	}
+
 	// Set removing state to prevent other start/remove operations against this container
 	// while it's being removed.
 	if !removing {

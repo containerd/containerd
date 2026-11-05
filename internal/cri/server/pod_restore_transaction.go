@@ -38,8 +38,8 @@ func init() {
 }
 
 // podRestoreTransaction is saved with the initial record of a sandbox created
-// by RestorePod. It stays uncommitted until every restored container's task
-// checkpoint reference is saved; startup recovery removes uncommitted sandboxes.
+// by RestorePod. It stays uncommitted until every restored task is prepared;
+// startup recovery removes uncommitted sandboxes after backend settlement.
 type podRestoreTransaction struct {
 	Version     int
 	Committed   bool

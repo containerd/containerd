@@ -224,6 +224,8 @@ type restoreOperationsStub struct {
 	containerIDs []string
 	createCalls  int
 	createErrAt  int
+	prepareCalls int
+	prepareErrAt int
 	saveErr      error
 	commitErr    error
 	saved        map[string]string
@@ -273,6 +275,15 @@ func (o *restoreOperationsStub) deleteTaskCheckpoint(_ context.Context, image st
 	return nil
 }
 
+func (o *restoreOperationsStub) prepareContainerTaskForRestore(_ context.Context, containerID string) error {
+	o.prepareCalls++
+	o.calls = append(o.calls, "task:"+containerID)
+	if o.prepareErrAt == o.prepareCalls {
+		return errors.New("task preparation failed")
+	}
+	return nil
+}
+
 func TestRestorePodResourcesKeepsSequencingInCRI(t *testing.T) {
 	request := restoreTransactionRequest(t)
 	options, err := restoreOptionsFromCRI(request)
@@ -305,6 +316,8 @@ func TestRestorePodResourcesKeepsSequencingInCRI(t *testing.T) {
 		"controller:new-sandbox",
 		"save:new-app",
 		"save:new-sidecar",
+		"task:new-app",
+		"task:new-sidecar",
 		"commit:new-sandbox",
 	}, operations.calls)
 }
@@ -578,7 +591,7 @@ func TestRestorePodResourcesRollsBackCommitFailure(t *testing.T) {
 	response, err := restorePodResources(t.Context(), request, options, controller, operations)
 	require.ErrorContains(t, err, "injected commit failure")
 	assert.Nil(t, response)
-	assert.Equal(t, []string{"run:vm-runtime", "create:app", "save:new-app", "commit:new-sandbox", "delete:prepared-image", "remove:new-sandbox"}, operations.calls)
+	assert.Equal(t, []string{"run:vm-runtime", "create:app", "save:new-app", "task:new-app", "commit:new-sandbox", "delete:prepared-image", "remove:new-sandbox"}, operations.calls)
 }
 
 func (c *checkpointControllerStub) PodOperationCancellationSupported() bool {

@@ -137,6 +137,7 @@ type podRestoreOperations interface {
 	createContainerForRestore(context.Context, *runtime.CreateContainerRequest) (*runtime.CreateContainerResponse, error)
 	RemovePodSandbox(context.Context, *runtime.RemovePodSandboxRequest) (*runtime.RemovePodSandboxResponse, error)
 	saveContainerTaskCheckpoint(string, string) error
+	prepareContainerTaskForRestore(context.Context, string) error
 	deleteTaskCheckpoint(context.Context, string) error
 }
 
@@ -248,6 +249,14 @@ func restorePodResources(
 		}
 	}
 
+	for _, container := range opts.Containers {
+		if err := podoperation.Join(ctx, func(joined context.Context) error {
+			return operations.prepareContainerTaskForRestore(joined, container.ID)
+		}); err != nil {
+			return nil, fmt.Errorf("failed to prepare restored task %q: %w", container.Name, err)
+		}
+	}
+
 	if err := operations.commitPodRestore(ctx, sandboxID); err != nil {
 		return nil, fmt.Errorf("commit Pod restore: %w", err)
 	}
@@ -265,7 +274,6 @@ func (c *criService) saveContainerTaskCheckpoint(containerID, image string) erro
 			return status, fmt.Errorf("container %q is no longer awaiting restore preparation: %w", containerID, errdefs.ErrFailedPrecondition)
 		}
 		status.TaskCheckpointImage = image
-		status.RestorePending = false
 		return status, nil
 	})
 }

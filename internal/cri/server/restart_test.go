@@ -62,18 +62,64 @@ func (c *checkpointRecoveryContainer) Task(context.Context, cio.Attach) (contain
 
 type checkpointRecoveryTask struct {
 	containerd.Task
+	state   containerd.ProcessStatus
+	exit    chan containerd.ExitStatus
+	deleted bool
+}
+
+func (t *checkpointRecoveryTask) Delete(context.Context, ...containerd.ProcessDeleteOpts) (*containerd.ExitStatus, error) {
+	t.deleted = true
+	return nil, nil
 }
 
 func (t *checkpointRecoveryTask) Status(context.Context) (containerd.Status, error) {
+	if t.state != "" {
+		return containerd.Status{Status: t.state}, nil
+	}
 	return containerd.Status{Status: containerd.Running}, nil
 }
 
 func (t *checkpointRecoveryTask) Wait(context.Context) (<-chan containerd.ExitStatus, error) {
-	return nil, nil
+	return t.exit, nil
 }
 
 func (t *checkpointRecoveryTask) Pid() uint32 {
 	return 42
+}
+
+func TestLoadContainerPodOperationTask(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		task        containerd.ProcessStatus
+		owner       string
+		started     int64
+		wantDeleted bool
+	}{
+		{name: "prepared restore", task: containerd.Created, owner: "restore"},
+		{name: "interrupted ordinary start", task: containerd.Created, wantDeleted: true},
+		{name: "paused checkpoint source", task: containerd.Paused, started: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCRIService()
+			c.config.RootDir = t.TempDir()
+			c.config.StateDir = t.TempDir()
+			task := &checkpointRecoveryTask{state: tc.task, exit: make(chan containerd.ExitStatus)}
+			backend := &checkpointRecoveryContainer{metadata: containerstore.Metadata{ID: "container", SandboxID: "sandbox", PodRestoreOperationID: tc.owner, Config: &runtime.ContainerConfig{}}, task: task}
+			root := c.getContainerRootDir(backend.ID())
+			require.NoError(t, os.MkdirAll(root, 0700))
+			stored := containerstore.Status{CreatedAt: 1, StartedAt: tc.started}
+			_, err := containerstore.StoreStatus(root, backend.ID(), stored)
+			require.NoError(t, err)
+			recovered, exit, pid, err := c.loadContainer(t.Context(), backend)
+			require.NoError(t, err)
+			require.Equal(t, stored.State(), recovered.Status.Get().State())
+			require.Equal(t, tc.wantDeleted, task.deleted)
+			if tc.task == containerd.Paused {
+				require.Equal(t, (<-chan containerd.ExitStatus)(task.exit), exit)
+				require.Equal(t, task.Pid(), pid)
+			}
+		})
+	}
 }
 
 func TestLoadContainerTaskCheckpoint(t *testing.T) {
