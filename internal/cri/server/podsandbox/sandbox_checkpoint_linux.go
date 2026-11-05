@@ -19,6 +19,7 @@
 package podsandbox
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -26,29 +27,43 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
 	"sync"
 	"syscall"
 
+	tasksapi "github.com/containerd/containerd/api/services/tasks/v1"
+	apitypes "github.com/containerd/containerd/api/types"
 	runcoptions "github.com/containerd/containerd/api/types/runc/options"
 	"github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/containers"
+	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/images"
 	imagearchive "github.com/containerd/containerd/v2/core/images/archive"
 	"github.com/containerd/containerd/v2/core/sandbox"
 	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
 	ctrdutil "github.com/containerd/containerd/v2/internal/cri/util"
+	"github.com/containerd/containerd/v2/pkg/archive"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/oci"
+	"github.com/containerd/containerd/v2/pkg/protobuf/proto"
+	"github.com/containerd/containerd/v2/pkg/rootfs"
+	shimpodoperation "github.com/containerd/containerd/v2/pkg/shim/podoperation"
 	"github.com/containerd/containerd/v2/plugins"
+	"github.com/containerd/containerd/v2/plugins/content/local"
+	"github.com/containerd/containerd/v2/plugins/diff/walking"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
+	"github.com/containerd/platforms"
 	"github.com/containerd/typeurl/v2"
+	digest "github.com/opencontainers/go-digest"
+	imagespecversion "github.com/opencontainers/image-spec/specs-go"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/opencontainers/selinux/go-selinux/label"
 	"golang.org/x/sys/unix"
+	"google.golang.org/protobuf/types/known/anypb"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
@@ -76,6 +91,7 @@ const (
 	podCheckpointConfigFile      = "pod-config.json"
 	checkpointArchiveTempPrefix  = ".checkpoint-image-"
 	checkpointMetadataTempPrefix = ".checkpoint-metadata-"
+	checkpointWorkDirPrefix      = ".checkpoint-work-"
 	checkpointRuntimeNameLabel   = "io.containerd.checkpoint.runtime"
 	checkpointSnapshotterLabel   = "io.containerd.checkpoint.snapshotter"
 
@@ -152,6 +168,15 @@ func (c *CheckpointService) CheckpointPod(ctx context.Context, sandboxID string,
 	if err != nil {
 		return err
 	}
+	ids := make([]string, 0, len(containers))
+	for _, container := range containers {
+		ids = append(ids, container.id)
+	}
+	if podoperation.ID(ctx) != "" {
+		if err := c.checkPodOperationShim(ctx, sandboxID, true, ids...); err != nil {
+			return err
+		}
+	}
 	// Check CRIU after the runtimes, so a runtime this backend cannot
 	// checkpoint is reported as such rather than as missing CRIU.
 	if err := c.checkCriu(); err != nil {
@@ -205,33 +230,7 @@ func (c *CheckpointService) CheckpointPod(ctx context.Context, sandboxID string,
 		if !markerActive {
 			return
 		}
-		if err := podoperation.CheckJoined(ctx); err != nil {
-			retErr = errors.Join(retErr, err)
-			return
-		}
-		cleanupCtx, cancel := podCheckpointCleanupContext(namespace)
-		cleanupCtx = podoperation.WithCleanup(cleanupCtx, ctx)
-		defer cancel()
-		// A remaining marker is recovered by the next checkpoint of this
-		// sandbox, by the background retry, or after a restart.
-		if err := podoperation.Join(podoperation.WithCleanup(cleanupCtx, ctx), func(joined context.Context) error { return recovery.recover(joined) }); err != nil {
-			log.G(ctx).WithError(err).Error("failed to recover Pod after checkpoint")
-			c.RecoverInBackground()
-			return
-		}
-		if !tasksResumed {
-			if err := c.markPodCheckpointResumed(marker); err != nil {
-				log.G(ctx).WithError(err).Error("failed to persist resumed Pod checkpoint marker")
-				c.RecoverInBackground()
-				return
-			}
-		}
-		if err := c.finishPodCheckpointCleanupAt(cleanupCtx, marker, output); err != nil {
-			log.G(ctx).WithError(err).Error("failed to clean up Pod checkpoint images")
-			c.RecoverInBackground()
-			return
-		}
-		markerActive = false
+		retErr = errors.Join(retErr, c.finishPodCheckpoint(ctx, marker, &recovery, tasksResumed, output))
 	}()
 	if markerErr != nil {
 		return markerErr
@@ -250,19 +249,22 @@ func (c *CheckpointService) CheckpointPod(ctx context.Context, sandboxID string,
 		return err
 	}
 
-	checkpointImages := make([]string, 0, len(containers))
+	checkpointImages := make([]*podCheckpointImage, 0, len(containers))
 	for _, container := range containers {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("pod checkpoint aborted: %w", err)
 		}
-		imageName := checkpointImageName(container.id)
-		checkpointImages = append(checkpointImages, imageName)
-		if err := c.createContainerCheckpointImage(ctx, container, imageName, &marker); err != nil {
+		image, err := c.createContainerCheckpointImage(ctx, container, outputPath)
+		if err != nil {
 			return fmt.Errorf("failed to checkpoint container %q: %w", container.name, err)
 		}
+		checkpointImages = append(checkpointImages, image)
 	}
 
 	cleanupCtx, cancel := podCheckpointCleanupContext(namespace)
+	if id := podoperation.ID(ctx); id != "" {
+		cleanupCtx = shimpodoperation.With(cleanupCtx, shimpodoperation.Checkpoint, id)
+	}
 	if err := podoperation.Join(podoperation.WithCleanup(cleanupCtx, ctx), func(joined context.Context) error { return recovery.recover(joined) }); err != nil {
 		cancel()
 		return fmt.Errorf("failed to resume pod after checkpoint: %w", err)
@@ -280,8 +282,8 @@ func (c *CheckpointService) CheckpointPod(ctx context.Context, sandboxID string,
 			return fmt.Errorf("pod checkpoint export aborted: %w", err)
 		}
 		if err := output.writeAtomic(container.manifest.Archive, checkpointArchiveTempPrefix, func(w io.Writer) error {
-			return c.client.Export(ctx, w,
-				imagearchive.WithImage(c.client.ImageService(), checkpointImages[i]),
+			return imagearchive.Export(ctx, checkpointImages[i].store, w,
+				imagearchive.WithManifest(checkpointImages[i].descriptor),
 				imagearchive.WithSkipDockerManifest(),
 			)
 		}); err != nil {
@@ -294,6 +296,34 @@ func (c *CheckpointService) CheckpointPod(ctx context.Context, sandboxID string,
 	}
 	if err := output.writeMetadata(podCheckpointManifestFile, manifestData); err != nil {
 		return fmt.Errorf("failed to write checkpoint manifest: %w", err)
+	}
+	return nil
+}
+
+func (c *CheckpointService) finishPodCheckpoint(ctx context.Context, marker podCheckpointRecoveryMarker, recovery *podCheckpointTaskRecovery, tasksResumed bool, output *podCheckpointOutput) error {
+	if err := podoperation.CheckJoined(ctx); err != nil {
+		return err
+	}
+	cleanupCtx, cancel := podCheckpointCleanupContext(marker.Namespace)
+	defer cancel()
+	cleanupCtx = podoperation.WithCleanup(cleanupCtx, ctx)
+	if marker.OperationID != "" {
+		cleanupCtx = shimpodoperation.With(cleanupCtx, shimpodoperation.Checkpoint, marker.OperationID)
+	}
+	err := podoperation.Join(cleanupCtx, recovery.recover)
+	if err == nil && !tasksResumed {
+		err = c.markPodCheckpointResumed(marker)
+	}
+	if err == nil {
+		err = c.finishPodCheckpointCleanupAt(cleanupCtx, marker, output)
+	}
+	if err != nil {
+		if marker.OperationID != "" {
+			// Only the operation owner can settle native work and retry cleanup.
+			return fmt.Errorf("finish Pod checkpoint for sandbox %q: %w", marker.SandboxID, err)
+		}
+		log.G(ctx).WithError(err).WithField("sandbox", marker.SandboxID).Error("Failed to finish Pod checkpoint")
+		c.RecoverInBackground()
 	}
 	return nil
 }
@@ -382,7 +412,7 @@ func (c *CheckpointService) prepareCheckpointContainers(ctx context.Context, san
 		if info.SandboxID != sandboxID {
 			return nil, nil, fmt.Errorf("checkpoint container %q belongs to sandbox %q, not %q: %w", input.ID, info.SandboxID, sandboxID, errdefs.ErrInvalidArgument)
 		}
-		if err := checkPodCheckpointRuntime(input.ID, info.Runtime.Name); err != nil {
+		if err := c.checkPodCheckpointRuntimeInfo(ctx, input.ID, info.Runtime); err != nil {
 			return nil, nil, err
 		}
 		if err := checkPodCgroupMember(ctx, container, sandboxConfig.GetLinux().GetCgroupParent()); err != nil {
@@ -435,6 +465,29 @@ func (c *CheckpointService) prepareCheckpointContainers(ctx context.Context, san
 	return sandboxConfig, containers, nil
 }
 
+// A configured executable path is distinct from the shim's canonical runtime
+// identity. Query it with its actual options rather than guessing from a name.
+func (c *CheckpointService) checkPodCheckpointRuntimeInfo(ctx context.Context, containerID string, selected containers.RuntimeInfo) error {
+	if selected.Name == plugins.RuntimeRuncV2 {
+		return nil
+	}
+	if filepath.IsAbs(selected.Name) {
+		provider, ok := c.shims.(interface {
+			RuntimeInfo(context.Context, *apitypes.RuntimeRequest) (*apitypes.RuntimeInfo, error)
+		})
+		if ok {
+			info, err := provider.RuntimeInfo(ctx, &apitypes.RuntimeRequest{RuntimePath: selected.Name, Options: typeurl.MarshalProto(selected.Options)})
+			if err != nil {
+				return err
+			}
+			if info != nil && info.Name == plugins.RuntimeRuncV2 {
+				return nil
+			}
+		}
+	}
+	return checkPodCheckpointRuntime(containerID, selected.Name)
+}
+
 // checkPodCheckpointRuntime rejects runtimes other than the runc v2 shim before
 // the Pod is frozen. Other shims need not implement task pause and checkpoint
 // in the way this backend uses them: the runsc shim, for example, cannot report
@@ -467,54 +520,170 @@ type podCgroupMember interface {
 	Spec(context.Context) (*oci.Spec, error)
 }
 
-func (c *CheckpointService) createContainerCheckpointImage(ctx context.Context, container checkpointContainer, imageName string, markers ...*podCheckpointRecoveryMarker) error {
-	workDir, err := os.MkdirTemp(c.rootDir, "checkpoint-work-")
-	if err != nil {
-		return fmt.Errorf("failed to create checkpoint work directory: %w", err)
-	}
-	defer func() {
-		if podoperation.CheckJoined(ctx) == nil {
-			_ = os.RemoveAll(workDir)
-		}
-	}()
-
-	if len(markers) != 0 && markers[0].OperationID != "" {
-		marker := markers[0]
-		marker.WorkDirs = append(marker.WorkDirs, workDir)
-		if err := writePodCheckpointMarkerFile(c.podCheckpointMarkerPath(marker.Namespace, marker.SandboxID), *marker); err != nil {
-			return err
-		}
-	}
-	spec, err := container.container.Spec(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to read checkpoint container spec: %w", err)
-	}
-	if spec.Linux != nil {
-		// CRIU passes its log fd to the parasite in the container process.
-		// Its files need the container's mount label so that process can write.
-		if err := label.Relabel(workDir, spec.Linux.MountLabel, false); err != nil {
-			return fmt.Errorf("failed to label checkpoint work directory: %w", err)
-		}
-	}
-
-	if err := c.client.ImageService().Delete(ctx, imageName, images.SynchronousDelete()); err != nil && !errdefs.IsNotFound(err) {
-		return fmt.Errorf("failed to replace temporary checkpoint image %q: %w", imageName, err)
-	}
-	return podoperation.Join(ctx, func(joined context.Context) error {
-		_, err := container.container.Checkpoint(joined, imageName,
-			withCheckpointWorkPath(workDir), client.WithCheckpointRuntime, client.WithCheckpointTask,
-			// Capture the writable layer after CRIU finishes seizing the tasks.
-			client.WithCheckpointRW,
-		)
-		return err
-	})
+// podCheckpointImage owns operation-local content. The global content store and
+// differ cannot be used here: they would escape the caller's filesystem limit.
+type podCheckpointImage struct {
+	store      content.Store
+	descriptor imagespec.Descriptor
 }
 
-func withCheckpointWorkPath(path string) client.CheckpointOpts {
-	return func(_ context.Context, _ *client.Client, _ *containers.Container, _ *imagespec.Index, opts *runcoptions.CheckpointOptions) error {
-		opts.WorkPath = path
-		return nil
+func (c *CheckpointService) createContainerCheckpointImage(ctx context.Context, container checkpointContainer, outputPath string) (_ *podCheckpointImage, retErr error) {
+	workDir, err := os.MkdirTemp(outputPath, checkpointWorkDirPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create checkpoint work directory: %w", err)
 	}
+	// Recovery owns this directory until native runtime work has joined. A
+	// successful image needs its local blobs until export finishes.
+	defer func() {
+		if retErr != nil && podoperation.CheckJoined(ctx) == nil {
+			retErr = errors.Join(retErr, os.RemoveAll(workDir))
+		}
+	}()
+	spec, err := container.container.Spec(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read checkpoint container spec: %w", err)
+	}
+	if spec.Linux != nil {
+		if err := label.Relabel(workDir, spec.Linux.MountLabel, false); err != nil {
+			return nil, fmt.Errorf("failed to label checkpoint work directory: %w", err)
+		}
+	}
+	store, err := local.NewLabeledStore(filepath.Join(workDir, "content"), &checkpointContentLabels{labels: make(map[digest.Digest]map[string]string)})
+	if err != nil {
+		return nil, err
+	}
+	imagePath := filepath.Join(workDir, "images")
+	if err := os.Mkdir(imagePath, 0700); err != nil {
+		return nil, err
+	}
+	opts := &runcoptions.CheckpointOptions{ImagePath: imagePath, WorkPath: workDir, FileLocks: true}
+	encoded, err := typeurl.MarshalAnyToProto(opts)
+	if err != nil {
+		return nil, err
+	}
+	info, err := container.container.Info(ctx)
+	if err != nil {
+		return nil, err
+	}
+	image, err := container.container.Image(ctx)
+	if err != nil {
+		return nil, err
+	}
+	index := imagespec.Index{
+		Versioned: imagespecversion.Versioned{SchemaVersion: 2},
+		Annotations: map[string]string{
+			imagespec.AnnotationRefName: image.Name(), checkpointRuntimeNameLabel: info.Runtime.Name, checkpointSnapshotterLabel: info.Snapshotter,
+		},
+	}
+	// Explicit ImagePath keeps the daemon task service from committing the CRIU
+	// archive into its own content store. Writable diffs use the local comparer too.
+	err = podoperation.Join(ctx, func(joined context.Context) error {
+		_, err := c.client.TaskService().Checkpoint(joined, &tasksapi.CheckpointTaskRequest{ContainerID: container.id, Options: encoded})
+		if err != nil {
+			return err
+		}
+		tar := archive.Diff(joined, "", imagePath)
+		desc, writeErr := writePodCheckpointBlob(joined, store, images.MediaTypeContainerd1Checkpoint, "task", tar)
+		closeErr := tar.Close()
+		if err := errors.Join(writeErr, closeErr); err != nil {
+			return err
+		}
+		index.Manifests = append(index.Manifests, desc)
+		for _, item := range []struct {
+			media, ref string
+			value      *anypb.Any
+		}{
+			{images.MediaTypeContainerd1CheckpointConfig, "spec", typeurl.MarshalProto(info.Spec)},
+			{images.MediaTypeContainerd1CheckpointOptions, "options", encoded},
+			{images.MediaTypeContainerd1CheckpointRuntimeOptions, "runtime", typeurl.MarshalProto(info.Runtime.Options)},
+		} {
+			if item.ref == "runtime" && info.Runtime.Options == nil {
+				continue
+			}
+			data, err := proto.Marshal(item.value)
+			if err != nil {
+				return err
+			}
+			desc, err := writePodCheckpointBlob(joined, store, item.media, item.ref, bytes.NewReader(data))
+			if err != nil {
+				return err
+			}
+			index.Manifests = append(index.Manifests, desc)
+		}
+		rw, err := rootfs.CreateDiff(joined, info.SnapshotKey, c.client.SnapshotService(info.Snapshotter), walking.NewWalkingDiff(store))
+		if err != nil {
+			return err
+		}
+		platform := platforms.DefaultSpec()
+		rw.Platform = &platform
+		index.Manifests = append(index.Manifests, rw)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(index)
+	if err != nil {
+		return nil, err
+	}
+	desc, err := writePodCheckpointBlob(ctx, store, imagespec.MediaTypeImageIndex, "index", bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	return &podCheckpointImage{store: store, descriptor: desc}, nil
+}
+
+// Labels are needed by the walking differ only until export. Keeping this small
+// index in memory avoids a second durable database and any writes outside output.
+type checkpointContentLabels struct {
+	mu     sync.Mutex
+	labels map[digest.Digest]map[string]string
+}
+
+func (l *checkpointContentLabels) Get(d digest.Digest) (map[string]string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return maps.Clone(l.labels[d]), nil
+}
+func (l *checkpointContentLabels) Set(d digest.Digest, labels map[string]string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.labels[d] = maps.Clone(labels)
+	return nil
+}
+func (l *checkpointContentLabels) Update(d digest.Digest, labels map[string]string) (map[string]string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	current := l.labels[d]
+	if current == nil {
+		current = make(map[string]string)
+	}
+	for key, value := range labels {
+		if value == "" {
+			delete(current, key)
+		} else {
+			current[key] = value
+		}
+	}
+	l.labels[d] = current
+	return maps.Clone(current), nil
+}
+
+func writePodCheckpointBlob(ctx context.Context, store content.Store, mediaType, ref string, data io.Reader) (imagespec.Descriptor, error) {
+	writer, err := store.Writer(ctx, content.WithRef(ref))
+	if err != nil {
+		return imagespec.Descriptor{}, err
+	}
+	defer writer.Close()
+	size, err := io.Copy(writer, data)
+	if err != nil {
+		return imagespec.Descriptor{}, err
+	}
+	if err := writer.Commit(ctx, size, ""); err != nil && !errdefs.IsAlreadyExists(err) {
+		return imagespec.Descriptor{}, err
+	}
+	platform := platforms.DefaultSpec()
+	return imagespec.Descriptor{MediaType: mediaType, Digest: writer.Digest(), Size: size, Platform: &platform}, nil
 }
 
 // writeCheckpointFileAtomic uses recognizable temporary names so recovery can

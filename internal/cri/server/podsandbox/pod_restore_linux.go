@@ -78,6 +78,11 @@ func (c *CheckpointService) PrepareRestoreContainers(ctx context.Context, sandbo
 	if err != nil {
 		return sandbox.PodRestoreResult{}, err
 	}
+	if podoperation.ID(ctx) != "" {
+		if err := c.checkPodOperationShim(ctx, sandboxID, false); err != nil {
+			return sandbox.PodRestoreResult{}, err
+		}
+	}
 	if err := c.checkCriu(); err != nil {
 		return sandbox.PodRestoreResult{}, err
 	}
@@ -306,7 +311,6 @@ func (c *CheckpointService) importContainerCheckpoint(ctx context.Context, sandb
 	if err := validateRestoreImageConfig(container.imageRef, restoreImageRef); err != nil {
 		return err
 	}
-
 	if info.Spec == nil {
 		return fmt.Errorf("restored container %q has no OCI spec: %w", container.id, errdefs.ErrFailedPrecondition)
 	}
@@ -1038,18 +1042,9 @@ func validateRestoreContainerConfig(checkpoint, restore *runtime.ContainerConfig
 	// The kubelet pins tagged source images to repository digests on restore.
 	// Compare the resolved image config digests in importContainerCheckpoint;
 	// the original user-supplied image strings need not be identical.
-	// These fields describe the process expected by the caller. CRIU resumes
-	// the original argv and environment, so detectable differences must fail
-	// rather than silently restoring a different process configuration.
-	if !slices.Equal(checkpoint.GetCommand(), restore.GetCommand()) {
-		return fmt.Errorf("restore command does not match the checkpointed container: %w", errdefs.ErrFailedPrecondition)
-	}
-	if !slices.Equal(checkpoint.GetArgs(), restore.GetArgs()) {
-		return fmt.Errorf("restore args do not match the checkpointed container: %w", errdefs.ErrFailedPrecondition)
-	}
-	if !slices.EqualFunc(checkpoint.GetEnvs(), restore.GetEnvs(), func(a, b *runtime.KeyValue) bool { return proto.Equal(a, b) }) {
-		return fmt.Errorf("restore environment does not match the checkpointed container: %w", errdefs.ErrFailedPrecondition)
-	}
+	// Kubelet resolves destination argv/environment again, including Downward
+	// API values. CRIU retains the captured process state instead of applying
+	// those newly resolved values to the restored process.
 	if checkpoint.GetWorkingDir() != restore.GetWorkingDir() {
 		return fmt.Errorf("restore working directory %q does not match checkpoint working directory %q: %w", restore.GetWorkingDir(), checkpoint.GetWorkingDir(), errdefs.ErrFailedPrecondition)
 	}

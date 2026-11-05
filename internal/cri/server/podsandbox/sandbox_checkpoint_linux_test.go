@@ -28,12 +28,20 @@ import (
 	"testing"
 	"time"
 
+	operationapi "github.com/containerd/containerd/api/runtime/podoperation/v1"
+	apitypes "github.com/containerd/containerd/api/types"
+	runcoptions "github.com/containerd/containerd/api/types/runc/options"
 	"github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/containers"
+	runtimev2 "github.com/containerd/containerd/v2/core/runtime/v2"
 	"github.com/containerd/containerd/v2/core/sandbox"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
+	shimoperation "github.com/containerd/containerd/v2/pkg/shim/podoperation"
 	"github.com/containerd/errdefs"
+	"github.com/containerd/typeurl/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 )
 
 func TestNewCheckpointServiceOwnsItsState(t *testing.T) {
@@ -98,7 +106,7 @@ func TestCheckpointSpecFailureCleansWorkDirectory(t *testing.T) {
 	service := &CheckpointService{rootDir: root}
 	container := checkpointContainer{container: &fakeContainer{}}
 
-	err := service.createContainerCheckpointImage(t.Context(), container, "checkpoint")
+	_, err := service.createContainerCheckpointImage(t.Context(), container, root)
 	require.ErrorIs(t, err, errdefs.ErrNotImplemented)
 	require.ErrorContains(t, err, "failed to read checkpoint container spec")
 	entries, err := os.ReadDir(root)
@@ -310,6 +318,81 @@ func resolvePodCheckpointOutput(checkpointDir string) (string, error) {
 	}
 	defer output.Close()
 	return output.path, nil
+}
+
+type checkpointRuntimeInfoProvider struct {
+	shim        runtimev2.ShimInstance
+	name        string
+	annotations map[string]string
+	request     *apitypes.RuntimeRequest
+}
+
+func (s *checkpointRuntimeInfoProvider) Get(context.Context, string) (runtimev2.ShimInstance, error) {
+	return s.shim, nil
+}
+
+type capabilityShim struct {
+	runtimev2.ShimInstance
+	grpc.ClientConnInterface
+	isolated bool
+}
+
+func (s *capabilityShim) Client() any             { return s }
+func (s *capabilityShim) Endpoint() (string, int) { return "shim", 3 }
+func (s *capabilityShim) Invoke(_ context.Context, _ string, _, reply any, _ ...grpc.CallOption) error {
+	response := reply.(*operationapi.CapabilitiesResponse)
+	response.CompletionBarrier = true
+	response.Quiescence = true
+	response.CheckpointStorageIsolation = s.isolated
+	return nil
+}
+
+func (s *checkpointRuntimeInfoProvider) RuntimeInfo(_ context.Context, request *apitypes.RuntimeRequest) (*apitypes.RuntimeInfo, error) {
+	s.request = request
+	return &apitypes.RuntimeInfo{Name: s.name, Annotations: s.annotations}, nil
+}
+
+func TestCheckpointCustomRuntimePathUsesActualShimIdentity(t *testing.T) {
+	runtimeOptions, err := typeurl.MarshalAny(&runcoptions.Options{BinaryName: "/custom/oci-runtime"})
+	require.NoError(t, err)
+	selected := containers.RuntimeInfo{Name: "/custom/containerd-shim-runc-v2", Options: runtimeOptions}
+	provider := &checkpointRuntimeInfoProvider{name: "io.containerd.runc.v2"}
+	service := &CheckpointService{shims: provider}
+	require.NoError(t, service.checkPodCheckpointRuntimeInfo(t.Context(), "container", selected))
+	require.Equal(t, selected.Name, provider.request.RuntimePath)
+	var received runcoptions.Options
+	require.NoError(t, typeurl.UnmarshalTo(provider.request.Options, &received))
+	require.Equal(t, "/custom/oci-runtime", received.BinaryName)
+	provider.name = "io.containerd.runsc.v1"
+	require.ErrorIs(t, service.checkPodCheckpointRuntimeInfo(t.Context(), "container", selected), errdefs.ErrNotImplemented, "a runc-looking filename does not establish runc semantics")
+}
+
+func TestCheckpointCapabilitiesRequireSelectedOperationAwareRunc(t *testing.T) {
+	selected := sandbox.RuntimeOpts{Name: "/custom/containerd-shim-runc-v2"}
+	provider := &checkpointRuntimeInfoProvider{name: "io.containerd.runc.v2"}
+	service := &CheckpointService{shims: provider}
+	capabilities, err := service.CheckpointCapabilities(t.Context(), selected, "gpu-handler", "")
+	require.NoError(t, err)
+	require.False(t, capabilities.OperationCancellation, "an old shim's ordinary runc identity does not provide an operation fence")
+	provider.annotations = map[string]string{shimoperation.CompletionBarrierAnnotation: "true"}
+	capabilities, err = service.CheckpointCapabilities(t.Context(), selected, "gpu-handler", "")
+	require.NoError(t, err)
+	require.True(t, capabilities.OperationCancellation)
+	require.True(t, capabilities.DeferredStart)
+	require.Equal(t, selected.Name, provider.request.RuntimePath)
+	shim := &capabilityShim{}
+	provider.shim = shim
+	_, err = service.CheckpointCapabilities(t.Context(), selected, "gpu-handler", "sandbox")
+	require.ErrorIs(t, err, errdefs.ErrNotImplemented)
+	require.NoError(t, service.checkPodOperationShim(t.Context(), "sandbox", false), "restore only needs the operation barriers")
+	shim.isolated = true
+	capabilities, err = service.CheckpointCapabilities(t.Context(), selected, "gpu-handler", "sandbox")
+	require.NoError(t, err)
+	require.True(t, capabilities.CheckpointStorageIsolation)
+	provider.name = "io.containerd.runsc.v1"
+	capabilities, err = service.CheckpointCapabilities(t.Context(), selected, "other-handler", "")
+	require.NoError(t, err)
+	require.False(t, capabilities.Checkpoint, "a filename or another handler's support cannot authorize a different engine")
 }
 
 func TestCheckpointMetadataSizeLimit(t *testing.T) {

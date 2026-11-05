@@ -896,14 +896,14 @@ func TestRestoreSecuritySpecTreatsGroupsAndCapabilitiesAsSets(t *testing.T) {
 	}
 }
 
-func TestRestoreRejectsProcessConfigMismatch(t *testing.T) {
+func TestRestoreAllowsDestinationResolvedProcessConfig(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		change func(*runtime.ContainerConfig)
 	}{
 		{name: "command", change: func(config *runtime.ContainerConfig) { config.Command = []string{"/different"} }},
-		{name: "args", change: func(config *runtime.ContainerConfig) { config.Args = []string{"different"} }},
-		{name: "environment", change: func(config *runtime.ContainerConfig) { config.Envs[0].Value = []byte("different") }},
+		{name: "args", change: func(config *runtime.ContainerConfig) { config.Args = []string{"restored-pod"} }},
+		{name: "environment", change: func(config *runtime.ContainerConfig) { config.Envs[0].Value = []byte("new-pod-uid") }},
 		{name: "missing environment", change: func(config *runtime.ContainerConfig) { config.Envs = nil }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -914,8 +914,13 @@ func TestRestoreRejectsProcessConfigMismatch(t *testing.T) {
 			options.Containers[0].Config, err = typeurl.MarshalAny(destination)
 			require.NoError(t, err)
 			containers, err := prepareRestoreContainers(options)
+			require.NoError(t, err)
 			defer closeRestoreContainers(containers)
-			require.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+			require.Len(t, containers, 1)
+			var captured runtime.ContainerConfig
+			require.NoError(t, json.Unmarshal(containers[0].manifest.Config, &captured))
+			require.True(t, proto.Equal(source, &captured), "destination resolution must not change captured process configuration")
+			require.True(t, proto.Equal(destination, containers[0].config), "destination configuration must remain available for resource binding")
 		})
 	}
 }
