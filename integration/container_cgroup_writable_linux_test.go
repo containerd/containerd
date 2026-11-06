@@ -19,6 +19,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -188,6 +189,12 @@ func TestContainerCgroupMountMode(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
+			if testCase.mountMode == runtime.CgroupMountMode_CGROUP_MOUNT_MODE_READ_WRITE {
+				if _, err := exec.LookPath("criu"); err == nil {
+					t.Skip("containerd refuses read-write cgroup mounts while CRIU is enabled")
+				}
+			}
+
 			t.Log("Create a pod sandbox")
 			sb, sbConfig := PodSandboxConfigWithCleanup(t, "sandbox", testCase.ns, WithPodSecurityContext(testCase.privileged))
 
