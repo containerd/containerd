@@ -512,6 +512,7 @@ func TestCgroupMountMode(t *testing.T) {
 		hostNetwork    bool
 		userns         bool
 		cgroupns       *runtime.CgroupNamespace
+		criuEnabled    bool
 		expectErr      string
 		expectWritable bool
 	}{
@@ -542,6 +543,21 @@ func TestCgroupMountMode(t *testing.T) {
 			mountMode:      runtime.CgroupMountMode_CGROUP_MOUNT_MODE_UNSPECIFIED,
 			configWritable: true,
 			hostMountOpts:  withoutNsdelegate,
+			expectWritable: true,
+		},
+		{
+			desc:          "read-write mount mode should be rejected when CRIU support is enabled",
+			mountMode:     runtime.CgroupMountMode_CGROUP_MOUNT_MODE_READ_WRITE,
+			hostMountOpts: withNsdelegate,
+			criuEnabled:   true,
+			expectErr:     "CRIU support is enabled",
+		},
+		{
+			desc:           "runtime handler CgroupWritable should apply to an unspecified mount mode when CRIU support is enabled",
+			mountMode:      runtime.CgroupMountMode_CGROUP_MOUNT_MODE_UNSPECIFIED,
+			configWritable: true,
+			hostMountOpts:  withNsdelegate,
+			criuEnabled:    true,
 			expectWritable: true,
 		},
 		{
@@ -683,6 +699,11 @@ func TestCgroupMountMode(t *testing.T) {
 			}
 
 			c := newTestCRIService()
+			c.config.EnableCRIU = &tt.criuEnabled
+			if tt.criuEnabled {
+				// Make checkCriu succeed without a criu binary.
+				c.checkCriuOnce.Do(func() {})
+			}
 			c.os.(*ostesting.FakeOS).LookupMountFn = func(path string) (mount.Info, error) {
 				if path == "/sys/fs/cgroup" {
 					return mount.Info{VFSOptions: tt.hostMountOpts}, nil
@@ -870,6 +891,7 @@ func TestCgroupNamespaceWithBaseRuntimeSpec(t *testing.T) {
 func TestCgroupNamespaceNodeWithWritableCgroup(t *testing.T) {
 	testPid := uint32(1234)
 	c := newTestCRIService()
+	c.config.EnableCRIU = func() *bool { v := false; return &v }()
 	c.os.(*ostesting.FakeOS).LookupMountFn = func(string) (mount.Info, error) {
 		return mount.Info{VFSOptions: "rw,nsdelegate"}, nil
 	}
