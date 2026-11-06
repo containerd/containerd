@@ -1002,6 +1002,11 @@ func (c *criService) checkWritableCgroupsSupported() error {
 	if !isUnifiedCgroupsMode() {
 		return errors.New("writable cgroups are only supported on cgroup v2")
 	}
+	// CRIU can clear nsdelegate from /sys/fs/cgroup.
+	// See https://github.com/checkpoint-restore/criu/issues/3029.
+	if c.checkCriu() == nil {
+		return errors.New("writable cgroups cannot be used while CRIU support is enabled, set enable_criu to false")
+	}
 	mountInfo, err := c.os.LookupMount("/sys/fs/cgroup")
 	if err != nil {
 		return fmt.Errorf("failed to look up the cgroup mount: %w", err)
