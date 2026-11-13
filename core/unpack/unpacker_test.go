@@ -118,10 +118,11 @@ func TestLayerSnapshotLabels(t *testing.T) {
 	// labels drive a host-side chown of the extracted layer in the snapshotter's
 	// Prepare, so they must be filtered out.
 	got := layerSnapshotLabels(map[string]string{
-		snapshots.LabelSnapshotUIDMapping: "0:1000:1",
-		snapshots.LabelSnapshotGIDMapping: "0:1000:1",
-		"containerd.io/snapshot/remote":   "keep",
-		"unrelated":                       "drop",
+		snapshots.LabelSnapshotUIDMapping:    "0:1000:1",
+		snapshots.LabelSnapshotGIDMapping:    "0:1000:1",
+		snapshots.LabelSnapshotErofsComposed: "true",
+		"containerd.io/snapshot/remote":      "keep",
+		"unrelated":                          "drop",
 	})
 
 	if _, ok := got[snapshots.LabelSnapshotUIDMapping]; ok {
@@ -129,6 +130,9 @@ func TestLayerSnapshotLabels(t *testing.T) {
 	}
 	if _, ok := got[snapshots.LabelSnapshotGIDMapping]; ok {
 		t.Errorf("gid mapping label from image annotations must be dropped, got %q", got[snapshots.LabelSnapshotGIDMapping])
+	}
+	if _, ok := got[snapshots.LabelSnapshotErofsComposed]; ok {
+		t.Error("erofs composed label from image annotations must be dropped")
 	}
 	if got["containerd.io/snapshot/remote"] != "keep" {
 		t.Errorf("inherited snapshot label must be preserved, got %q", got["containerd.io/snapshot/remote"])
@@ -297,48 +301,54 @@ func TestIsStaged(t *testing.T) {
 	}
 }
 
-func TestParentChainIDsForLayers(t *testing.T) {
-	layer := func(mt string) ocispec.Descriptor { return ocispec.Descriptor{MediaType: mt} }
-	const (
-		real = ocispec.MediaTypeImageLayerGzip
-		skip = images.MediaTypeErofsChunkIndex
-	)
+func TestLayerSnapshots(t *testing.T) {
+	layer := func(kind byte) ocispec.Descriptor {
+		switch kind {
+		case 's':
+			return ocispec.Descriptor{MediaType: images.MediaTypeErofsChunkIndex}
+		case 'd':
+			return ocispec.Descriptor{Annotations: map[string]string{images.AnnotationErofsRole: images.ErofsRoleDevice}}
+		case 'o':
+			return ocispec.Descriptor{MediaType: images.MediaTypeErofs, Annotations: map[string]string{images.AnnotationErofsRole: images.ErofsRoleOverlayData}}
+		}
+		return ocispec.Descriptor{MediaType: images.MediaTypeErofs}
+	}
 
+	// Layers are r (has a snapshot), s (chunk index), d (device) and o
+	// (overlay-data). parents holds the index of each parent snapshot's
+	// layer, or -1 for none.
 	for _, tc := range []struct {
-		name  string
-		types []string
+		layers     string
+		parents    []int
+		composed   [][]int
+		groupStart []int
 	}{
-		{name: "no skips", types: []string{real, real, real}},
-		{name: "skip in middle", types: []string{real, skip, real}},
-		{name: "consecutive skips in middle", types: []string{real, skip, skip, real}},
-		{name: "leading skip", types: []string{skip, real, real}},
-		{name: "trailing skip", types: []string{real, real, skip}},
-		{name: "all skip", types: []string{skip, skip, skip}},
-		{name: "single real layer", types: []string{real}},
-		{name: "single skip layer", types: []string{skip}},
-		{name: "empty", types: nil},
+		{"rrr", []int{-1, 0, 1}, [][]int{nil, nil, nil}, []int{0, 1, 2}},
+		{"rssr", []int{-1, -1, -1, 0}, [][]int{nil, nil, nil, nil}, []int{0, 1, 1, 1}},
+		{"rdsor", []int{-1, -1, -1, -1, 0}, [][]int{nil, nil, nil, nil, {1, 3}}, []int{0, 1, 1, 1, 1}},
+		{"drdr", []int{-1, -1, -1, 1}, [][]int{nil, {0}, nil, {2}}, []int{0, 0, 2, 2}},
+		{"", []int{}, [][]int{}, []int{}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			layers := make([]ocispec.Descriptor, len(tc.types))
-			diffIDs := make([]digest.Digest, len(tc.types))
-			for i, mt := range tc.types {
-				layers[i] = layer(mt)
+		t.Run(tc.layers, func(t *testing.T) {
+			layers := make([]ocispec.Descriptor, len(tc.layers))
+			diffIDs := make([]digest.Digest, len(tc.layers))
+			for i := range tc.layers {
+				layers[i] = layer(tc.layers[i])
 				diffIDs[i] = digest.FromString(fmt.Sprintf("layer-%d", i))
 			}
-			// chainIDs is always computed over every layer, skip or not,
-			// exactly as core/unpack.unpack does.
+			// ChainIDs are computed over every layer, as unpack does.
 			chainIDs := identity.ChainIDs(diffIDs)
 
-			got := parentChainIDsForLayers(layers, chainIDs)
-			assert.Len(t, got, len(layers))
-
-			var want string
-			for i, mt := range tc.types {
-				assert.Equal(t, want, got[i], "layer %d", i)
-				if mt != skip {
-					want = chainIDs[i].String()
+			parents, composed, groupStart := layerSnapshots(layers, chainIDs)
+			wantParents := make([]string, len(tc.parents))
+			for i, p := range tc.parents {
+				if p >= 0 {
+					wantParents[i] = chainIDs[p].String()
 				}
 			}
+			assert.Equal(t, wantParents, parents, "parents")
+			assert.Equal(t, tc.composed, composed, "composed")
+			assert.Equal(t, tc.groupStart, groupStart, "groupStart")
 		})
 	}
 }

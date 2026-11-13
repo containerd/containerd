@@ -262,7 +262,7 @@ func (u *Unpacker) Unpack(h images.Handler) images.Handler {
 				span.SetAttributes(
 					tracing.Attribute("descriptor.child."+strconv.Itoa(i), []string{child.MediaType, child.Digest.String()}),
 				)
-				if images.IsLayerType(child.MediaType) || layerTypes[child.MediaType] {
+				if images.IsRootFSLayer(child) || layerTypes[child.MediaType] {
 					manifestLayers = append(manifestLayers, child)
 				} else {
 					nonLayers = append(nonLayers, child)
@@ -355,7 +355,7 @@ type unpackStatus struct {
 // layerSnapshotLabels filters out containerd.io/snapshot/uidmapping and
 // .../gidmapping annotations from the (untrusted) image manifest to prevent
 // snapshotters from incorrectly chowning the extracted layer to the supplied
-// mapped host uid/gid.
+// mapped host uid/gid. The unpacker alone sets the EROFS composed label.
 func layerSnapshotLabels(annotations map[string]string) map[string]string {
 	labels := snapshots.FilterInheritedLabels(annotations)
 	if labels == nil {
@@ -363,20 +363,47 @@ func layerSnapshotLabels(annotations map[string]string) map[string]string {
 	}
 	delete(labels, snapshots.LabelSnapshotUIDMapping)
 	delete(labels, snapshots.LabelSnapshotGIDMapping)
+	delete(labels, snapshots.LabelSnapshotErofsComposed)
 	return labels
 }
 
-// parentChainIDsForLayers maps each layer to the preceding snapshot, skipping chunk indexes.
-func parentChainIDsForLayers(layers []ocispec.Descriptor, chainIDs []digest.Digest) []string {
-	parentChainIDs := make([]string, len(layers))
-	var lastChainID string
+// isComposedLayer returns true if a layer is applied into the snapshot of the
+// layer after it: an EROFS device or overlay-data layer (§3.8 of the EROFS
+// image layer format specification).
+func isComposedLayer(desc ocispec.Descriptor) bool {
+	role := desc.Annotations[images.AnnotationErofsRole]
+	return role == images.ErofsRoleDevice || role == images.ErofsRoleOverlayData
+}
+
+// layerSnapshots plans which layers get a snapshot. Chunk-index layers are
+// skipped, and composed layers are applied into the next layer's snapshot.
+// For each layer with a snapshot, parents holds the ChainID of the previous
+// snapshot and composed the layers applied into it first. groupStart holds,
+// for every layer, the index of the first layer after the previous snapshot.
+func layerSnapshots(layers []ocispec.Descriptor, chainIDs []digest.Digest) (parents []string, composed [][]int, groupStart []int) {
+	parents = make([]string, len(layers))
+	composed = make([][]int, len(layers))
+	groupStart = make([]int, len(layers))
+	var (
+		last    string
+		pending []int
+		start   int
+	)
 	for i, l := range layers {
-		parentChainIDs[i] = lastChainID
-		if !images.IsSkippableLayerType(l.MediaType) {
-			lastChainID = chainIDs[i].String()
+		groupStart[i] = start
+		switch {
+		case images.IsSkippableLayerType(l.MediaType):
+		case isComposedLayer(l):
+			pending = append(pending, i)
+		default:
+			parents[i] = last
+			composed[i] = pending
+			pending = nil
+			last = chainIDs[i].String()
+			start = i + 1
 		}
 	}
-	return parentChainIDs
+	return parents, composed, groupStart
 }
 
 func (u *Unpacker) unpack(
@@ -470,13 +497,25 @@ func (u *Unpacker) unpack(
 		// Each extraction still waits only for its own layer's download.
 		startFetch(0)
 	}
+	waitFetch := func(i int) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-fetchDone:
+			return fetchErr
+		case <-fetchC[i-fetchOffset]:
+			return nil
+		}
+	}
 
 	// pre-calculate chain ids for each layer
 	chainIDs := make([]digest.Digest, len(layerIDs))
-	copy(chainIDs, layerIDs)
+	for i, l := range layers {
+		chainIDs[i] = images.RootFSLayerID(l, layerIDs[i])
+	}
 	chainIDs = identity.ChainIDs(chainIDs)
 
-	parentChainIDs := parentChainIDsForLayers(layers, chainIDs)
+	parentChainIDs, composed, groupStart := layerSnapshots(layers, chainIDs)
 
 	topHalf := func(i int, desc ocispec.Descriptor, span *tracing.Span, startAt time.Time) (<-chan *unpackStatus, error) {
 		var (
@@ -504,6 +543,9 @@ func (u *Unpacker) unpack(
 		snapshotLabels := layerSnapshotLabels(desc.Annotations)
 		snapshotLabels[snapshots.LabelSnapshotRef] = chainID
 		snapshotLabels[snapshots.LabelSnapshotDiffID] = layerIDs[i].String()
+		if len(composed[i]) > 0 {
+			snapshotLabels[snapshots.LabelSnapshotErofsComposed] = "true"
+		}
 		if parentChainID != "" {
 			snapshotLabels[labelSnapshotParent] = parentChainID
 		}
@@ -516,6 +558,8 @@ func (u *Unpacker) unpack(
 			// write into its shared backing array from multiple goroutines.
 			opts   = append(slices.Clone(unpack.SnapshotOpts), snapshots.WithLabels(snapshotLabels))
 			staged bool
+			// applied are the layers applied into this snapshot, in order.
+			applied = append(slices.Clone(composed[i]), i)
 		)
 
 		for try := 1; try <= 3; try++ {
@@ -588,14 +632,16 @@ func (u *Unpacker) unpack(
 
 			// Set the uncompressed label after the uncompressed
 			// digest has been verified through apply.
-			cinfo := content.Info{
-				Digest: desc.Digest,
-				Labels: map[string]string{
-					labels.LabelUncompressed: layerIDs[i].String(),
-				},
-			}
-			if _, err := cs.Update(ctx, cinfo, "labels."+labels.LabelUncompressed); err != nil {
-				return err
+			for _, j := range applied {
+				cinfo := content.Info{
+					Digest: layers[j].Digest,
+					Labels: map[string]string{
+						labels.LabelUncompressed: layerIDs[j].String(),
+					},
+				}
+				if _, err := cs.Update(ctx, cinfo, "labels."+labels.LabelUncompressed); err != nil {
+					return err
+				}
 			}
 			return nil
 		}
@@ -615,7 +661,7 @@ func (u *Unpacker) unpack(
 			return resCh, nil
 		}
 
-		startFetch(i)
+		startFetch(groupStart[i])
 
 		if err = u.acquire(ctx, u.unpackLimiter); err != nil {
 			cleanup.Do(ctx, abort)
@@ -636,17 +682,12 @@ func (u *Unpacker) unpack(
 				bottomF: commitF,
 			}
 
-			select {
-			case <-ctx.Done():
-				status.err = ctx.Err()
-			case <-fetchDone:
-				status.err = fetchErr
-			case <-fetchC[i-fetchOffset]:
-			}
-			if status.err != nil {
-				cleanup.Do(ctx, abort)
-				resCh <- status
-				return
+			for _, j := range applied {
+				if status.err = waitFetch(j); status.err != nil {
+					cleanup.Do(ctx, abort)
+					resCh <- status
+					return
+				}
 			}
 
 			// In case of parallel unpack, the parent snapshot isn't provided to the snapshotter.
@@ -658,19 +699,22 @@ func (u *Unpacker) unpack(
 				mounts = bindToOverlay(mounts)
 			}
 
-			diff, err := a.Apply(ctx, desc, mounts, unpack.ApplyOpts...)
-			if err != nil {
-				cleanup.Do(ctx, abort)
-				status.err = fmt.Errorf("failed to extract layer (%s %s) to %s as %q: %w", desc.MediaType, desc.Digest, unpack.SnapshotterKey, key, err)
-				resCh <- status
-				return
-			}
+			for _, j := range applied {
+				l := layers[j]
+				diff, err := a.Apply(ctx, l, mounts, unpack.ApplyOpts...)
+				if err != nil {
+					cleanup.Do(ctx, abort)
+					status.err = fmt.Errorf("failed to extract layer (%s %s) to %s as %q: %w", l.MediaType, l.Digest, unpack.SnapshotterKey, key, err)
+					resCh <- status
+					return
+				}
 
-			if diff.Digest != layerIDs[i] {
-				cleanup.Do(ctx, abort)
-				status.err = fmt.Errorf("wrong layer id %q calculated on extraction %q, desc %q", diff.Digest, layerIDs[i], desc.Digest)
-				resCh <- status
-				return
+				if diff.Digest != layerIDs[j] {
+					cleanup.Do(ctx, abort)
+					status.err = fmt.Errorf("wrong layer id %q calculated on extraction %q, desc %q", diff.Digest, layerIDs[j], l.Digest)
+					resCh <- status
+					return
+				}
 			}
 
 			resCh <- status
@@ -711,13 +755,17 @@ func (u *Unpacker) unpack(
 	for i, desc := range layers {
 		if images.IsSkippableLayerType(desc.MediaType) {
 			// This layer contributes no content and gets no snapshot (see
-			// parentChainIDs above), but its blob must still be persisted,
+			// layerSnapshots), but its blob must still be persisted,
 			// for a future consumer that does understand it (e.g. a chunk
 			// store) and so that this image remains fully pushable and
 			// exportable. It is fetched with the other layers and waited on
 			// once every layer has been unpacked.
-			startFetch(i)
+			startFetch(groupStart[i])
 			skipped = append(skipped, i)
+			continue
+		}
+		if isComposedLayer(desc) {
+			// Fetched and applied with the layer after it.
 			continue
 		}
 
@@ -770,14 +818,8 @@ func (u *Unpacker) unpack(
 	}
 
 	for _, i := range skipped {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-fetchDone:
-			if fetchErr != nil {
-				return fetchErr
-			}
-		case <-fetchC[i-fetchOffset]:
+		if err := waitFetch(i); err != nil {
+			return err
 		}
 	}
 
