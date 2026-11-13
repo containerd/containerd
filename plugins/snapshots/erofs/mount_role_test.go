@@ -22,14 +22,17 @@ package erofs
 // mount_spec_test.go, they run without root or EROFS kernel support.
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/containerd/errdefs"
+	"github.com/opencontainers/go-digest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/core/snapshots/storage"
 	"github.com/containerd/containerd/v2/internal/dmverity"
@@ -202,4 +205,33 @@ func TestMountsMergedFsmetaSkippedForRoles(t *testing.T) {
 	require.Len(t, mounts, 3)
 	assert.Equal(t, metaBlob, mounts[0].Source)
 	assert.Contains(t, mounts[0].Options, "device="+dev)
+}
+
+// TestLookupCacheSkipsRoleLayers verifies that a device or overlay-data layer is
+// not served from the layer content cache, even when an entry with its diffID
+// exists: an entry is an ordinary EROFS layer.
+func TestLookupCacheSkipsRoleLayers(t *testing.T) {
+	cacheDir := t.TempDir()
+	s := &snapshotter{root: t.TempDir(), layerContentCaches: []string{cacheDir}}
+	diffID := digest.FromString("layer")
+	blob := erofsutils.CacheBlobPath(cacheDir, diffID)
+	require.NoError(t, os.MkdirAll(filepath.Dir(blob), 0755))
+	require.NoError(t, os.WriteFile(blob, []byte("x"), 0644))
+
+	for role, want := range map[string]string{
+		"":                           blob,
+		images.ErofsRoleOverlayLower: blob,
+		images.ErofsRoleDevice:       "",
+		images.ErofsRoleOverlayData:  "",
+	} {
+		labels := map[string]string{
+			snapshots.LabelSnapshotRef:    "target",
+			snapshots.LabelSnapshotDiffID: diffID.String(),
+		}
+		if role != "" {
+			labels[snapshots.LabelSnapshotErofsRole] = role
+		}
+		got := s.lookupCache(context.Background(), snapshots.WithLabels(labels))
+		assert.Equal(t, want, got, "lookupCache with role %q", role)
+	}
 }

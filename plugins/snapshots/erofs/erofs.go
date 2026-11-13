@@ -33,6 +33,7 @@ import (
 	"github.com/containerd/log"
 	"github.com/opencontainers/go-digest"
 
+	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/core/snapshots/storage"
@@ -994,6 +995,15 @@ func (s *snapshotter) lookupCache(ctx context.Context, opts ...snapshots.Opt) st
 	diffIDStr := base.Labels[snapshots.LabelSnapshotDiffID]
 	if base.Labels[snapshots.LabelSnapshotRef] == "" || diffIDStr == "" {
 		// Not an image-layer extraction, or no diffID to key on.
+		return ""
+	}
+	// A cache entry is an ordinary EROFS layer. A device or overlay-data
+	// layer with the same diffID has to be applied by the differ, which
+	// stores it for its role.
+	switch role := base.Labels[snapshots.LabelSnapshotErofsRole]; role {
+	case images.ErofsRoleDevice, images.ErofsRoleOverlayData:
+		log.G(ctx).WithFields(log.Fields{"diffID": diffIDStr, "role": role}).
+			Trace("erofs layer cache: not used for a layer with this role")
 		return ""
 	}
 	diffID, err := digest.Parse(diffIDStr)

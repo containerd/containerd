@@ -138,6 +138,23 @@ func TestLayerSnapshotLabels(t *testing.T) {
 	}
 }
 
+func TestLayerSnapshotLabelsErofsRole(t *testing.T) {
+	got := layerSnapshotLabels(map[string]string{
+		images.AnnotationErofsRole: images.ErofsRoleDevice,
+	})
+	if got[snapshots.LabelSnapshotErofsRole] != images.ErofsRoleDevice {
+		t.Errorf("layerSnapshotLabels role label = %q, want %q", got[snapshots.LabelSnapshotErofsRole], images.ErofsRoleDevice)
+	}
+
+	// A role label set directly in the manifest is not passed on.
+	got = layerSnapshotLabels(map[string]string{
+		snapshots.LabelSnapshotErofsRole: images.ErofsRoleDevice,
+	})
+	if v, ok := got[snapshots.LabelSnapshotErofsRole]; ok {
+		t.Errorf("layerSnapshotLabels passed the manifest's own role label %q, want it dropped", v)
+	}
+}
+
 func TestBindToOverlay(t *testing.T) {
 	testCases := []struct {
 		name   string

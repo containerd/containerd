@@ -356,6 +356,10 @@ type unpackStatus struct {
 // .../gidmapping annotations from the (untrusted) image manifest to prevent
 // snapshotters from incorrectly chowning the extracted layer to the supplied
 // mapped host uid/gid.
+//
+// The layer's org.erofs.role annotation, if any, is passed as
+// containerd.io/snapshot/erofs.role, replacing any value the manifest sets
+// for that label directly.
 func layerSnapshotLabels(annotations map[string]string) map[string]string {
 	labels := snapshots.FilterInheritedLabels(annotations)
 	if labels == nil {
@@ -363,6 +367,10 @@ func layerSnapshotLabels(annotations map[string]string) map[string]string {
 	}
 	delete(labels, snapshots.LabelSnapshotUIDMapping)
 	delete(labels, snapshots.LabelSnapshotGIDMapping)
+	delete(labels, snapshots.LabelSnapshotErofsRole)
+	if role := annotations[images.AnnotationErofsRole]; role != "" {
+		labels[snapshots.LabelSnapshotErofsRole] = role
+	}
 	return labels
 }
 
