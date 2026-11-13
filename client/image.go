@@ -19,7 +19,6 @@ package client
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sync"
 
@@ -27,6 +26,7 @@ import (
 	"github.com/containerd/containerd/v2/core/diff"
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/images/usage"
+	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/internal/kmutex"
 	"github.com/containerd/containerd/v2/pkg/labels"
@@ -374,9 +374,6 @@ func (i *image) Unpack(ctx context.Context, snapshotterName string, opts ...Unpa
 	var (
 		a  = i.client.DiffService()
 		cs = i.client.ContentStore()
-
-		chain    []digest.Digest
-		unpacked bool
 	)
 	snapshotterName, err = i.client.resolveSnapshotterName(ctx, snapshotterName)
 	if err != nil {
@@ -392,27 +389,20 @@ func (i *image) Unpack(ctx context.Context, snapshotterName string, opts ...Unpa
 		return err
 	}
 
-	for _, layer := range layers {
-		unpacked, err = rootfs.ApplyLayerWithOpts(ctx, layer, chain, sn, a, config.SnapshotOpts, config.ApplyOpts)
-		if err != nil {
-			return fmt.Errorf("apply layer error for %q: %w", i.Name(), err)
+	chain, err := applyLayers(ctx, layers, sn, a, config.SnapshotOpts, config.ApplyOpts, func(layer rootfs.Layer) error {
+		// Set the uncompressed label after the uncompressed
+		// digest has been verified through apply.
+		cinfo := content.Info{
+			Digest: layer.Blob.Digest,
+			Labels: map[string]string{
+				labels.LabelUncompressed: layer.Diff.Digest.String(),
+			},
 		}
-
-		if unpacked {
-			// Set the uncompressed label after the uncompressed
-			// digest has been verified through apply.
-			cinfo := content.Info{
-				Digest: layer.Blob.Digest,
-				Labels: map[string]string{
-					labels.LabelUncompressed: layer.Diff.Digest.String(),
-				},
-			}
-			if _, err := cs.Update(ctx, cinfo, "labels."+labels.LabelUncompressed); err != nil {
-				return err
-			}
-		}
-
-		chain = append(chain, layer.Diff.Digest)
+		_, err := cs.Update(ctx, cinfo, "labels."+labels.LabelUncompressed)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("apply layer error for %q: %w", i.Name(), err)
 	}
 
 	desc, err := i.i.Config(ctx, cs, i.platform)
@@ -443,20 +433,17 @@ func (i *image) getManifest(ctx context.Context, platform platforms.MatchCompare
 }
 
 func (i *image) getLayers(ctx context.Context, manifest ocispec.Manifest) ([]rootfs.Layer, error) {
-	diffIDs, err := i.RootFS(ctx)
+	// parse out the image layers from oci artifact layers
+	imageLayers := images.RootFSLayers(manifest.Layers)
+
+	// Applying a layer verifies it against its DiffID.
+	configDiffIDs, err := images.RootFS(ctx, i.ContentStore(), manifest.Config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve rootfs: %w", err)
 	}
-
-	// parse out the image layers from oci artifact layers
-	imageLayers := []ocispec.Descriptor{}
-	for _, ociLayer := range manifest.Layers {
-		if images.IsLayerType(ociLayer.MediaType) {
-			imageLayers = append(imageLayers, ociLayer)
-		}
-	}
-	if len(diffIDs) != len(imageLayers) {
-		return nil, errors.New("mismatched image rootfs and manifest layers")
+	diffIDs, err := images.LayerIDs(imageLayers, configDiffIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve rootfs: %w", err)
 	}
 	layers := make([]rootfs.Layer, len(diffIDs))
 	for i := range diffIDs {
@@ -498,4 +485,84 @@ func (i *image) ContentStore() content.Store {
 
 func (i *image) Platform() platforms.MatchComparer {
 	return i.platform
+}
+
+// applyLayers returns the IDs whose ChainIDs name the snapshots (see
+// images.RootFSLayerID), one per layer, including skipped and composed layers,
+// and calls unpacked for newly applied layers. Chunk-index layers are skipped. EROFS
+// device and overlay-data layers are applied into the snapshot of the layer
+// after them, before that layer (§3.8 of the EROFS image layer format
+// specification).
+func applyLayers(ctx context.Context, layers []rootfs.Layer, sn snapshots.Snapshotter, a diff.Applier, opts []snapshots.Opt, applyOpts []diff.ApplyOpt, unpacked func(rootfs.Layer) error) ([]digest.Digest, error) {
+	var (
+		chain       []digest.Digest
+		parentDepth int
+		composed    []rootfs.Layer
+	)
+	for _, layer := range layers {
+		switch role := layer.Blob.Annotations[images.AnnotationErofsRole]; {
+		case images.IsSkippableLayerType(layer.Blob.MediaType):
+			chain = append(chain, layer.Diff.Digest)
+			continue
+		case role == images.ErofsRoleDevice || role == images.ErofsRoleOverlayData:
+			composed = append(composed, layer)
+			chain = append(chain, images.RootFSLayerID(layer.Blob, layer.Diff.Digest))
+			continue
+		}
+
+		target := sn
+		if parentDepth < len(chain) {
+			target = snapshotterWithParent{sn, identity.ChainID(chain[:parentDepth]).String()}
+		}
+		applier := a
+		if len(composed) > 0 {
+			applier = composedApplier{a, composed}
+		}
+		applied, err := rootfs.ApplyLayerWithOpts(ctx, layer, chain, target, applier, opts, applyOpts)
+		if err != nil {
+			return nil, err
+		}
+		if applied {
+			for _, l := range append(composed, layer) {
+				if err := unpacked(l); err != nil {
+					return nil, err
+				}
+			}
+		}
+
+		composed = nil
+		chain = append(chain, layer.Diff.Digest)
+		parentDepth = len(chain)
+	}
+	return chain, nil
+}
+
+// snapshotterWithParent prepares the next layer on the last materialized snapshot.
+type snapshotterWithParent struct {
+	snapshots.Snapshotter
+	parent string
+}
+
+func (s snapshotterWithParent) Prepare(ctx context.Context, key, _ string, opts ...snapshots.Opt) ([]mount.Mount, error) {
+	return s.Snapshotter.Prepare(ctx, key, s.parent, opts...)
+}
+
+// composedApplier applies the composed layers into a layer's snapshot before
+// the layer itself, verifying each composed layer's DiffID.
+type composedApplier struct {
+	diff.Applier
+	composed []rootfs.Layer
+}
+
+func (a composedApplier) Apply(ctx context.Context, desc ocispec.Descriptor, mounts []mount.Mount, opts ...diff.ApplyOpt) (ocispec.Descriptor, error) {
+	for _, l := range a.composed {
+		d, err := a.Applier.Apply(ctx, l.Blob, mounts, opts...)
+		if err != nil {
+			return ocispec.Descriptor{}, err
+		}
+		if d.Digest != l.Diff.Digest {
+			return ocispec.Descriptor{}, fmt.Errorf("wrong diff id %s calculated on extraction of %s, expected %s", d.Digest, l.Blob.Digest, l.Diff.Digest)
+		}
+	}
+	return a.Applier.Apply(ctx, desc, mounts, opts...)
 }
