@@ -262,7 +262,7 @@ func (u *Unpacker) Unpack(h images.Handler) images.Handler {
 				span.SetAttributes(
 					tracing.Attribute("descriptor.child."+strconv.Itoa(i), []string{child.MediaType, child.Digest.String()}),
 				)
-				if images.IsLayerType(child.MediaType) || layerTypes[child.MediaType] {
+				if images.IsRootFSLayer(child) || layerTypes[child.MediaType] {
 					manifestLayers = append(manifestLayers, child)
 				} else {
 					nonLayers = append(nonLayers, child)

@@ -263,3 +263,56 @@ func TestUnpackFetchesSkippedLayers(t *testing.T) {
 	require.True(t, fetched[chunk0.Digest], "first chunk-index layer was not fetched")
 	require.True(t, fetched[chunk1.Digest], "second chunk-index layer was not fetched")
 }
+
+// TestUnpackDeviceLayerAnyMediaType verifies that a device layer is unpacked
+// whatever its media type, since the EROFS image layer format specification
+// (§2.4) allows any media type to carry the device role.
+func TestUnpackDeviceLayerAnyMediaType(t *testing.T) {
+	ctx := context.Background()
+	tc := imagetest.NewContentStore(ctx, t)
+
+	sn, err := native.NewSnapshotter(filepath.Join(t.TempDir(), "snapshots"))
+	require.NoError(t, err)
+	t.Cleanup(func() { sn.Close() })
+
+	device := tc.Blob("application/octet-stream", []byte("device-content")).Descriptor
+	device.Annotations = map[string]string{images.AnnotationErofsRole: images.ErofsRoleDevice}
+	meta := tc.Blob(images.MediaTypeErofs, []byte("metadata-content")).Descriptor
+	configDesc := tc.JSONObject(ocispec.MediaTypeImageConfig, struct {
+		ocispec.Platform
+		RootFS ocispec.RootFS `json:"rootfs"`
+	}{
+		Platform: ocispec.Platform{OS: "linux", Architecture: "amd64"},
+		RootFS: ocispec.RootFS{
+			Type:    "layers",
+			DiffIDs: []digest.Digest{device.Digest, meta.Digest},
+		},
+	}).Descriptor
+	manifestDesc := tc.Manifest(
+		imagetest.Content{Descriptor: configDesc},
+		imagetest.Content{Descriptor: device},
+		imagetest.Content{Descriptor: meta},
+	).Descriptor
+
+	u, err := NewUnpacker(ctx, tc.Store, WithUnpackPlatform(Platform{
+		Platform:       platforms.All,
+		SnapshotterKey: "native",
+		Snapshotter:    sn,
+		Applier:        identityApplier{},
+	}))
+	require.NoError(t, err)
+
+	handler := u.Unpack(images.ChildrenHandler(tc.Store))
+	require.NoError(t, images.Walk(ctx, handler, manifestDesc))
+
+	result, err := u.Wait()
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Unpacks)
+
+	chainIDs := identity.ChainIDs([]digest.Digest{device.Digest, meta.Digest})
+	_, err = sn.Stat(ctx, chainIDs[0].String())
+	require.NoError(t, err, "device layer was not unpacked")
+	info, err := sn.Stat(ctx, chainIDs[1].String())
+	require.NoError(t, err)
+	require.Equal(t, chainIDs[0].String(), info.Parent)
+}
