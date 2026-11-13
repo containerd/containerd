@@ -89,6 +89,15 @@ func LayerConvertFunc(opts ...ConvertOpt) converter.ConvertFunc {
 			return nil, nil
 		}
 
+		// A standalone chunk-index layer and a device layer (see the EROFS
+		// image layer format specification,
+		// https://github.com/erofs/erofs-image-spec, §2.2 and §2.4) are not
+		// filesystem images. A later EROFS layer addresses a device layer's
+		// bytes by offset, so converting it would break that layer.
+		if images.IsSkippableLayerType(desc.MediaType) || desc.Annotations[images.AnnotationErofsRole] == images.ErofsRoleDevice {
+			return nil, nil
+		}
+
 		if images.IsNonDistributable(desc.MediaType) {
 			return nil, nil
 		}
