@@ -165,10 +165,10 @@ func TestApplyAcceptsOverlayLowerRole(t *testing.T) {
 
 // TestApplyChunkIndexNotHandled verifies that the differ refuses a
 // standalone application/vnd.erofs.chunk-index.v1 layer with a clear error.
-// core/unpack skips chunk-index layers before ever calling into a differ
-// (see images.IsSkippableLayerType and core/unpack's parentChainIDsForLayers),
-// so in practice this only matters for callers that bypass core/unpack, such
-// as pkg/rootfs.ApplyLayerWithOpts (used by client.Image.Unpack).
+// core/unpack and client.Image.Unpack skip chunk-index layers before calling
+// into a differ (see images.IsSkippableLayerType), so in practice this only
+// matters for callers that apply layers directly, such as
+// pkg/rootfs.ApplyLayerWithOpts.
 func TestApplyChunkIndexNotHandled(t *testing.T) {
 	d := erofsDiff{}
 	ctx := context.Background()
