@@ -112,15 +112,26 @@ func dumpConfig(cliContext *cli.Context) error {
 	config := defaultConfig()
 	ctx := cliContext.Context
 
-	g := registry.Graph(func(*plugin.Registration) bool { return false })
+	if err := loadConfig(ctx, cliContext, config); err != nil {
+		return err
+	}
+	return outputConfig(ctx, config)
+}
+
+func loadConfig(ctx context.Context, cliContext *cli.Context, config *srvconfig.Config) error {
+	path := cliContext.String("config")
+	// Only the implicit top-level config file is optional.
+	if !cliContext.IsSet("config") {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return nil
+		}
+	}
+
+	g := registry.Graph(nil)
 	plugins := func() iter.Seq[plugin.Registration] {
 		return slices.Values(g)
 	}
-	if err := srvconfig.LoadConfigWithPlugins(ctx, cliContext.String("config"), plugins, config); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-
-	return outputConfig(ctx, config)
+	return srvconfig.LoadConfigWithPlugins(ctx, path, plugins, config)
 }
 
 func platformAgnosticDefaultConfig() *srvconfig.Config {
