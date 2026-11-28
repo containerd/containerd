@@ -1002,6 +1002,30 @@ func (s *snapshotter) pruneBranch(ctx context.Context, node *treeNode) error {
 	return nil
 }
 
+// CacheUsage implements snapshots.CacheUsager by passing the call through to
+// the wrapped snapshotter. Cache usage is not namespaced: the data is held by
+// the snapshotter for all namespaces together. It returns
+// errdefs.ErrNotImplemented when the wrapped snapshotter does not report cache
+// usage.
+func (s *snapshotter) CacheUsage(ctx context.Context) (snapshots.Usage, error) {
+	c, ok := s.Snapshotter.(snapshots.CacheUsager)
+	if !ok {
+		return snapshots.Usage{}, fmt.Errorf("snapshotter %s does not report cache usage: %w", s.name, errdefs.ErrNotImplemented)
+	}
+	return c.CacheUsage(ctx)
+}
+
+// Prune implements snapshots.Pruner by passing the call through to the
+// wrapped snapshotter. It returns errdefs.ErrNotImplemented when the wrapped
+// snapshotter cannot prune its caches.
+func (s *snapshotter) Prune(ctx context.Context, bytes int64) (int64, error) {
+	p, ok := s.Snapshotter.(snapshots.Pruner)
+	if !ok {
+		return 0, fmt.Errorf("snapshotter %s cannot prune caches: %w", s.name, errdefs.ErrNotImplemented)
+	}
+	return p.Prune(ctx, bytes)
+}
+
 // Close closes s.Snapshotter but not db
 func (s *snapshotter) Close() error {
 	return s.Snapshotter.Close()
