@@ -36,15 +36,19 @@ type snapshotsSyncer struct {
 	store        *snapshotstore.Store
 	snapshotters map[string]snapshot.Snapshotter
 	syncPeriod   time.Duration
+	// cacheUsage enables collecting the usage of data a snapshotter keeps on
+	// the image filesystem outside of snapshots (snapshot.CacheUsager).
+	cacheUsage bool
 }
 
 // newSnapshotsSyncer creates a snapshot syncer.
 func newSnapshotsSyncer(store *snapshotstore.Store, snapshotters map[string]snapshot.Snapshotter,
-	period time.Duration) *snapshotsSyncer {
+	period time.Duration, cacheUsage bool) *snapshotsSyncer {
 	return &snapshotsSyncer{
 		store:        store,
 		snapshotters: snapshotters,
 		syncPeriod:   period,
+		cacheUsage:   cacheUsage,
 	}
 }
 
@@ -131,6 +135,7 @@ func (s *snapshotsSyncer) sync() error {
 			sn.Inodes = uint64(usage.Inodes)
 			s.store.Add(sn)
 		}
+		s.syncCacheUsage(ctx, key, snapshotter)
 	}
 
 	for _, sn := range s.store.List() {
@@ -141,4 +146,30 @@ func (s *snapshotsSyncer) sync() error {
 		s.store.Delete(sn.Key)
 	}
 	return nil
+}
+
+// syncCacheUsage records the usage of data the snapshotter keeps on the image
+// filesystem outside of snapshots, if the snapshotter reports it. A previous
+// value is kept when the call fails, so a transient error does not make the
+// cache disappear from ImageFsInfo.
+func (s *snapshotsSyncer) syncCacheUsage(ctx context.Context, key string, snapshotter snapshot.Snapshotter) {
+	cu, ok := snapshotter.(snapshot.CacheUsager)
+	if !ok || !s.cacheUsage {
+		s.store.DeleteCacheUsage(key)
+		return
+	}
+	usage, err := cu.CacheUsage(ctx)
+	if err != nil {
+		if errdefs.IsNotImplemented(err) {
+			s.store.DeleteCacheUsage(key)
+			return
+		}
+		log.L.WithError(err).Errorf("Failed to get cache usage for snapshotter %q", key)
+		return
+	}
+	s.store.SetCacheUsage(key, snapshotstore.CacheUsage{
+		Size:      uint64(usage.Size),
+		Inodes:    uint64(usage.Inodes),
+		Timestamp: time.Now().UnixNano(),
+	})
 }
