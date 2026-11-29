@@ -213,6 +213,12 @@ func (c *criService) stopContainer(ctx context.Context, container containerstore
 		if sswt {
 			log.G(ctx).Infof("Stop container %q with signal %v", id, sig)
 			if err = task.Kill(ctx, sig); err != nil && !errdefs.IsNotFound(err) {
+				// The signal was not delivered, so release the
+				// at-most-once claim: a retry (or the next StopContainer
+				// call) must get another chance to send it.
+				if container.IsStopSignaledWithTimeout != nil {
+					atomic.StoreUint32(container.IsStopSignaledWithTimeout, 0)
+				}
 				return fmt.Errorf("failed to stop container %q: %w", id, err)
 			}
 		} else {
@@ -221,6 +227,16 @@ func (c *criService) stopContainer(ctx context.Context, container containerstore
 
 		sigTermCtx, sigTermCtxCancel := context.WithTimeout(ctx, timeout)
 		defer sigTermCtxCancel()
+		if sswt {
+			// The first signal can be dropped when StopContainer lands
+			// right after StartContainer, before PID 1 installs its
+			// handler (see issue #14672). Resend it while the handler
+			// is missing, bounded to the startup window; the wait below
+			// still covers the rest of the grace period.
+			resendStopSignal(sigTermCtx, container.Stopped(), task.Pid(), sig, func(killCtx context.Context, killSig syscall.Signal) error {
+				return task.Kill(killCtx, killSig)
+			}, readProcStatusSignalMasks, stopSignalResendInterval, stopSignalResendWindow)
+		}
 		err = c.waitContainerStop(sigTermCtx, container)
 		if err == nil {
 			// Container stopped on first signal no need for SIGKILL
