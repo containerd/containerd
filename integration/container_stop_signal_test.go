@@ -17,15 +17,19 @@
 package integration
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
 	"testing"
+	"time"
 
 	"github.com/containerd/containerd/v2/integration/images"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
@@ -127,6 +131,60 @@ func TestContainerStopSignals(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestStopContainerDuringHandlerSetup exercises two successive CRI clients. The
+// first client loses its deadline while PID 1 has its default signal disposition.
+// The second client asks for a graceful stop after PID 1 has installed a handler.
+func TestStopContainerDuringHandlerSetup(t *testing.T) {
+	if goruntime.GOOS != "linux" || runtimeHandlerIsRunsc() {
+		t.Skip("requires a Linux PID namespace with the native runtime")
+	}
+	sb, sbConfig := PodSandboxConfigWithCleanup(t, "sandbox", "stop-during-handler-setup", WithHostNetwork)
+	image := images.Get(images.BusyBox)
+	EnsureImageExists(t, image)
+	dir := t.TempDir()
+	// Keep the disposition of USR1 at its default until the test releases the gate.
+	const script = `
+		set -eu
+		test "$$" = 1
+		touch /gate/started
+		while test ! -f /gate/arm; do sleep 0.05; done
+		trap 'exit 42' USR1
+		touch /gate/ready
+		while :; do sleep 0.05; done
+	`
+	cfg := ContainerConfig("delayed-handler", image, WithCommand("sh", "-c", script),
+		WithVolumeMount(dir, "/gate"), WithStopSignal(runtime.Signal_SIGNAL_SIGUSR1))
+	cn, err := runtimeService.CreateContainer(sb, cfg, sbConfig)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		assert.NoError(t, runtimeService.StopContainer(cn, 0))
+		assert.NoError(t, runtimeService.RemoveContainer(cn))
+	})
+	require.NoError(t, runtimeService.StartContainer(cn))
+	waitForGate := func(name string) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			_, err := os.Stat(filepath.Join(dir, name))
+			return err == nil
+		}, 10*time.Second, 20*time.Millisecond)
+	}
+	waitForGate("started")
+	client, conn, err := RawRuntimeClient()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, err = client.StopContainer(ctx, &runtime.StopContainerRequest{ContainerId: cn, Timeout: 30})
+	require.Equal(t, codes.DeadlineExceeded, status.Code(err))
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "arm"), nil, 0644))
+	waitForGate("ready")
+	require.NoError(t, runtimeService.StopContainer(cn, 3))
+	result, err := runtimeService.ContainerStatus(cn)
+	require.NoError(t, err)
+	require.Equal(t, int32(42), result.GetExitCode(), "the installed stop handler should run")
 }
 
 func TestDefaultContainerStopSignal(t *testing.T) {
