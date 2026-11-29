@@ -640,6 +640,11 @@ type sliceTransformer struct{}
 // array untouched, matching the documented top-level rule that
 // []{"1"} + []{} stays []{"1"}; this removes the previous escape hatch of
 // clearing an earlier array with an empty imported array.
+// Slices may be typed on either side: TOML decodes arrays as []any, but
+// plugin migrations can store typed slices (the CRI migration writes
+// cni.bin_dirs as []string), so both sides are normalized to []any and
+// typed or mixed slices merge instead of the imported slice replacing
+// the earlier one.
 func mergePluginSlices(to, from map[string]any) {
 	for key, fromVal := range from {
 		toVal, ok := to[key]
@@ -651,12 +656,28 @@ func mergePluginSlices(to, from map[string]any) {
 			if toTyped, ok := toVal.(map[string]any); ok {
 				mergePluginSlices(toTyped, fromTyped)
 			}
-		case []any:
-			if toSlice, ok := toVal.([]any); ok {
-				from[key] = appendPluginSlice(toSlice, fromTyped)
+		default:
+			if fromSlice, ok := asAnySlice(fromVal); ok {
+				if toSlice, ok := asAnySlice(toVal); ok {
+					from[key] = appendPluginSlice(toSlice, fromSlice)
+				}
 			}
 		}
 	}
+}
+
+// asAnySlice converts any slice value to []any, reporting whether v is a
+// slice. Non-slice values report false.
+func asAnySlice(v any) ([]any, bool) {
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() || rv.Kind() != reflect.Slice {
+		return nil, false
+	}
+	out := make([]any, 0, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		out = append(out, rv.Index(i).Interface())
+	}
+	return out, true
 }
 
 func appendPluginSlice(dst, src []any) []any {

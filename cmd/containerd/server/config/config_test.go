@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"sort"
@@ -34,6 +35,7 @@ import (
 	"github.com/containerd/containerd/v2/defaults"
 	"github.com/containerd/containerd/v2/version"
 	"github.com/containerd/log/logtest"
+	"github.com/containerd/plugin"
 )
 
 func TestMigrations(t *testing.T) {
@@ -635,6 +637,107 @@ func TestMergingPluginsWithNestedArraysDropInConfigs(t *testing.T) {
 
 	// An imported entry identical to an earlier one is not duplicated.
 	testMergeConfig(t, []string{transfer1, transfer1}, expected, "io.containerd.transfer.v1.local")
+}
+
+func TestMergingPluginsWithTypedSlicesDropInConfigs(t *testing.T) {
+	// Plugin migrations may store typed slices (the CRI migration writes
+	// cni.bin_dirs as []string) while TOML decodes arrays as []any, so the
+	// merge must handle typed and mixed slices on either side instead of
+	// letting the imported slice replace the earlier one.
+	criCNI := func(binDirs any) map[string]any {
+		return map[string]any{
+			"io.containerd.grpc.v1.cri": map[string]any{
+				"cni": map[string]any{"bin_dirs": binDirs},
+			},
+		}
+	}
+	binDirs := func(c *Config) any {
+		return c.Plugins["io.containerd.grpc.v1.cri"].(map[string]any)["cni"].(map[string]any)["bin_dirs"]
+	}
+
+	// A typed imported slice appends to an earlier []any slice.
+	a := &Config{Version: 2, Plugins: criCNI([]any{"/first"})}
+	b := &Config{Version: 2, Plugins: criCNI([]string{"/second"})}
+	err := mergeConfig(a, b)
+	assert.NoError(t, err)
+	assert.Equal(t, []any{"/first", "/second"}, binDirs(a))
+
+	// The other way around: an earlier typed slice keeps its entries when
+	// the imported slice is []any.
+	a = &Config{Version: 2, Plugins: criCNI([]string{"/first"})}
+	b = &Config{Version: 2, Plugins: criCNI([]any{"/second"})}
+	err = mergeConfig(a, b)
+	assert.NoError(t, err)
+	assert.Equal(t, []any{"/first", "/second"}, binDirs(a))
+
+	// An imported typed entry identical to an earlier one is not duplicated.
+	a = &Config{Version: 2, Plugins: criCNI([]any{"/first"})}
+	b = &Config{Version: 2, Plugins: criCNI([]string{"/first"})}
+	err = mergeConfig(a, b)
+	assert.NoError(t, err)
+	assert.Equal(t, []any{"/first"}, binDirs(a))
+}
+
+func TestLoadConfigWithMigratedTypedSlice(t *testing.T) {
+	// Regression test: a current-version root config with bin_dirs imports
+	// a legacy CRI config with bin_dir. The CRI migration rewrites bin_dir
+	// to bin_dirs as []string before the merge, so the merge must append
+	// the typed slice instead of letting it replace the earlier []any one.
+	tempDir := t.TempDir()
+
+	root := `
+version = 4
+imports = ["legacy.toml"]
+[plugins."io.containerd.grpc.v1.cri".cni]
+  bin_dirs = ["/first"]
+`
+	legacy := `
+version = 2
+[plugins."io.containerd.grpc.v1.cri".cni]
+  bin_dir = "/second"
+`
+	err := os.WriteFile(filepath.Join(tempDir, "root.toml"), []byte(root), 0o600)
+	require.NoError(t, err)
+	err = os.WriteFile(filepath.Join(tempDir, "legacy.toml"), []byte(legacy), 0o600)
+	require.NoError(t, err)
+
+	// Stand-in for the CRI plugin migration (plugins/cri/runtime/plugin.go
+	// configMigration): bin_dir migrates to bin_dirs as a typed []string.
+	plugins := func() iter.Seq[plugin.Registration] {
+		return func(yield func(plugin.Registration) bool) {
+			yield(plugin.Registration{
+				ID: "io.containerd.grpc.v1.cri",
+				ConfigMigration: func(ctx context.Context, configVersion int, pluginConfigs map[string]any) error {
+					if configVersion >= version.ConfigVersion {
+						return nil
+					}
+					cri, ok := pluginConfigs["io.containerd.grpc.v1.cri"].(map[string]any)
+					if !ok {
+						return nil
+					}
+					cni, ok := cri["cni"].(map[string]any)
+					if !ok {
+						return nil
+					}
+					if binDir, ok := cni["bin_dir"].(string); ok {
+						if binDirs, ok := cni["bin_dirs"].([]string); !ok || len(binDirs) == 0 {
+							cni["bin_dirs"] = []string{binDir}
+						}
+						delete(cni, "bin_dir")
+					}
+					return nil
+				},
+			})
+		}
+	}
+
+	out := Config{Version: version.ConfigVersion}
+	err = LoadConfigWithPlugins(context.Background(), filepath.Join(tempDir, "root.toml"), plugins, &out)
+	require.NoError(t, err)
+
+	cri := out.Plugins["io.containerd.grpc.v1.cri"].(map[string]any)
+	cni := cri["cni"].(map[string]any)
+	assert.Equal(t, []any{"/first", "/second"}, cni["bin_dirs"])
 }
 
 func testMergeConfig(t *testing.T, inputs []string, expected string, comparePlugin string) {
