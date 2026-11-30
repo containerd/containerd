@@ -64,6 +64,13 @@ func TestViewExt4JournalRecovery(t *testing.T) {
 
 	before, err := os.ReadFile(backing)
 	require.NoError(t, err)
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = s.View(canceled, "view", "committed")
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = s.Stat(ctx, "view")
+	require.ErrorIs(t, err, errdefs.ErrNotFound)
+
 	view, err := s.View(ctx, "view", "committed")
 	require.NoError(t, err)
 	require.NoError(t, mount.WithTempMount(ctx, view, func(dir string) error {
@@ -78,7 +85,7 @@ func TestViewExt4JournalRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(len(before)), usage.Size)
 	require.Equal(t, int64(1), usage.Inodes)
-	for _, option := range []string{"noload", "norecovery"} {
+	for _, option := range []string{"noload", "norecovery", "noload,discard", "norecovery,discard"} {
 		require.NoError(t, s.Close())
 		s, err = NewSnapshotter(root, append(opts, WithMountOptions([]string{"loop", option}))...)
 		require.NoError(t, err)
@@ -88,6 +95,11 @@ func TestViewExt4JournalRecovery(t *testing.T) {
 		reopenedUsage, err := s.Usage(ctx, "view")
 		require.NoError(t, err)
 		require.Equal(t, usage, reopenedUsage)
+
+		withoutRecovery, err := s.View(ctx, "skip-recovery", "committed")
+		require.NoError(t, err)
+		require.Equal(t, backing, withoutRecovery[0].Source, "mount option %s", option)
+		require.NoError(t, s.Remove(ctx, "skip-recovery"))
 	}
 	require.NoError(t, s.Remove(ctx, "view"))
 	require.NoFileExists(t, view[0].Source)
@@ -110,8 +122,14 @@ func TestViewExt4RecoveryCommitFailure(t *testing.T) {
 	opts, err := setupSnapshotter(t)
 	require.NoError(t, err)
 	var image string
+	var cancelBeforeCommit context.CancelFunc
 	failCommit := false
 	opts = append(opts, withViewHookHelper(func(path, _ string, _ []string) error {
+		if cancelBeforeCommit != nil {
+			image = path
+			cancelBeforeCommit()
+			return nil
+		}
 		if !failCommit {
 			return nil
 		}
@@ -139,6 +157,18 @@ func TestViewExt4RecoveryCommitFailure(t *testing.T) {
 	require.NotEqual(t, backing, image)
 	require.NoFileExists(t, image)
 	require.FileExists(t, backing)
+	_, err = s.Stat(ctx, "view")
+	require.ErrorIs(t, err, errdefs.ErrNotFound)
+
+	viewCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cancelBeforeCommit = cancel
+	image = ""
+	_, err = s.View(viewCtx, "view", "committed")
+	cancelBeforeCommit = nil
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotEmpty(t, image)
+	require.NoFileExists(t, image)
 	_, err = s.Stat(ctx, "view")
 	require.ErrorIs(t, err, errdefs.ErrNotFound)
 

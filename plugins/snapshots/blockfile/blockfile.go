@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/snapshots"
@@ -439,6 +440,9 @@ func (o *snapshotter) createSnapshot(ctx context.Context, kind snapshots.Kind, k
 			}
 		}
 
+		if recovered {
+			return ctx.Err()
+		}
 		return nil
 	})
 	if err != nil {
@@ -480,8 +484,17 @@ func (o *snapshotter) getBlockFile(id string) string {
 }
 
 func (o *snapshotter) recoversExt4Views() bool {
-	return runtime.GOOS == "linux" && o.fsType == "ext4" &&
-		!slices.Contains(o.options, "noload") && !slices.Contains(o.options, "norecovery")
+	if runtime.GOOS != "linux" || o.fsType != "ext4" {
+		return false
+	}
+	for _, options := range o.options {
+		for option := range strings.SplitSeq(options, ",") {
+			if option == "noload" || option == "norecovery" {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (o *snapshotter) mounts(s storage.Snapshot) ([]mount.Mount, error) {

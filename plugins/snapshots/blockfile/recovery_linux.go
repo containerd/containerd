@@ -34,6 +34,9 @@ import (
 // recoverExt4View replays an offline journal on a private copy. The committed
 // image can still be in use by other mounts or a VM.
 func recoverExt4View(ctx context.Context, source, target string) (recovered bool, retErr error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	src, err := os.Open(source)
 	if err != nil {
 		return false, err
@@ -64,7 +67,10 @@ func recoverExt4View(ctx context.Context, source, target string) (recovered bool
 			os.Remove(target)
 		}
 	}()
-	_, copyErr := io.Copy(dst, src)
+	copyErr := copyRecoveryImage(ctx, dst, src)
+	if copyErr == nil {
+		copyErr = ctx.Err()
+	}
 	if copyErr == nil {
 		copyErr = dst.Sync()
 	}
@@ -84,6 +90,9 @@ func recoverExt4View(ctx context.Context, source, target string) (recovered bool
 	if err := src.Close(); err != nil {
 		return false, err
 	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 
 	m := mount.Mount{
 		Type:    "ext4",
@@ -94,6 +103,79 @@ func recoverExt4View(ctx context.Context, source, target string) (recovered bool
 		return false, err
 	}
 	return true, nil
+}
+
+// copyRecoveryImage copies data extents, preserving holes in the new image.
+func copyRecoveryImage(ctx context.Context, dst, src *os.File) error {
+	info, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	size := info.Size()
+	if err := dst.Truncate(size); err != nil {
+		return err
+	}
+
+	for offset := int64(0); offset < size; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		data, err := src.Seek(offset, unix.SEEK_DATA)
+		end := size
+		switch {
+		case errors.Is(err, unix.ENXIO):
+			return nil
+		case errors.Is(err, unix.EINVAL), errors.Is(err, unix.EOPNOTSUPP):
+			// The filesystem cannot describe holes. Copy the rest sequentially.
+			data = offset
+		case err != nil:
+			return err
+		default:
+			hole, err := src.Seek(data, unix.SEEK_HOLE)
+			switch {
+			case err == nil:
+				end = min(hole, size)
+			case errors.Is(err, unix.ENXIO):
+			case errors.Is(err, unix.EINVAL), errors.Is(err, unix.EOPNOTSUPP):
+				data = offset
+			default:
+				return err
+			}
+		}
+		if data >= size {
+			return nil
+		}
+		if end <= data {
+			return fmt.Errorf("invalid data extent in recovery source at offset %d", data)
+		}
+		if _, err := src.Seek(data, io.SeekStart); err != nil {
+			return err
+		}
+		if _, err := dst.Seek(data, io.SeekStart); err != nil {
+			return err
+		}
+		if err := copyRecoveryData(ctx, dst, src, end-data); err != nil {
+			return err
+		}
+		offset = end
+	}
+	return nil
+}
+
+const recoveryCopyChunkSize = 4 << 20
+
+func copyRecoveryData(ctx context.Context, dst io.Writer, src io.Reader, remaining int64) error {
+	for remaining > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := io.CopyN(dst, src, min(remaining, recoveryCopyChunkSize))
+		if err != nil {
+			return err
+		}
+		remaining -= n
+	}
+	return nil
 }
 
 func ext4NeedsRecovery(src *os.File) (bool, error) {
