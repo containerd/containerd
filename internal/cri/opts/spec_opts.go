@@ -26,12 +26,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/containerd/errdefs"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
 	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/internal/cri/util"
+	"github.com/containerd/containerd/v2/pkg/cap"
 	"github.com/containerd/containerd/v2/pkg/oci"
 )
 
@@ -275,11 +277,18 @@ func WithAmbientCapabilities(sc *runtime.LinuxContainerSecurityContext, allCaps 
 
 	var caps []string
 	for _, c := range capabilities.GetAddAmbientCapabilities() {
-		if strings.ToUpper(c) == "ALL" {
+		name := strings.ToUpper(c)
+		if name == "ALL" {
 			continue
 		}
-		// Capabilities in CRI doesn't have `CAP_` prefix, so add it.
-		caps = append(caps, "CAP_"+strings.ToUpper(c))
+		// Capabilities in CRI don't have the `CAP_` prefix.
+		name = "CAP_" + name
+		if !slices.Contains(cap.Known(), name) {
+			return func(_ context.Context, _ oci.Client, _ *containers.Container, _ *runtimespec.Spec) error {
+				return fmt.Errorf("invalid ambient capability %q: %w", name, errdefs.ErrInvalidArgument)
+			}
+		}
+		caps = append(caps, name)
 	}
 	opts = append(opts, oci.WithAddedAmbientCapabilities(caps))
 

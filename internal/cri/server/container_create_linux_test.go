@@ -27,12 +27,15 @@ import (
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/pkg/oci"
+	"github.com/containerd/errdefs/pkg/errgrpc"
 	"github.com/containerd/platforms"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
 	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/opencontainers/selinux/go-selinux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 	"tags.cncf.io/container-device-interface/pkg/cdi"
 
@@ -196,12 +199,15 @@ func TestContainerCapabilities(t *testing.T) {
 	testContainerName := "container-name"
 	testPid := uint32(1234)
 	allCaps := cap.Known()
+	daemonCapsWithoutBPF := util.SubtractStringSlice(allCaps, "CAP_BPF")
 	for _, test := range []struct {
 		desc       string
 		capability *runtime.Capability
 		includes   []string
 		excludes   []string
 		ambient    []string
+		daemonCaps []string
+		wantCode   codes.Code
 	}{
 		{
 			desc: "ambient only grants all required sets after drop all",
@@ -231,10 +237,12 @@ func TestContainerCapabilities(t *testing.T) {
 			excludes: []string{"CAP_NET_BIND_SERVICE"},
 		},
 		{
-			desc:       "ambient all grants all sets",
+			desc:       "ambient all uses the restricted daemon effective set",
 			capability: &runtime.Capability{AddAmbientCapabilities: []string{"ALL"}},
-			includes:   allCaps,
-			ambient:    allCaps,
+			includes:   daemonCapsWithoutBPF,
+			excludes:   []string{"CAP_BPF"},
+			ambient:    daemonCapsWithoutBPF,
+			daemonCaps: daemonCapsWithoutBPF,
 		},
 		{
 			desc: "ambient all with an individual drop",
@@ -276,10 +284,17 @@ func TestContainerCapabilities(t *testing.T) {
 			ambient:  []string{"CAP_NET_BIND_SERVICE"},
 		},
 		{
-			desc:       "unknown ambient capability is passed through to the runtime",
+			desc:       "unknown ambient capability is rejected",
 			capability: &runtime.Capability{AddAmbientCapabilities: []string{"UNKNOWN"}},
-			includes:   []string{"CAP_UNKNOWN"},
-			ambient:    []string{"CAP_UNKNOWN"},
+			wantCode:   codes.InvalidArgument,
+		},
+		{
+			desc: "unknown ambient capability is rejected even when dropped",
+			capability: &runtime.Capability{
+				AddAmbientCapabilities: []string{"UNKNOWN"},
+				DropCapabilities:       []string{"UNKNOWN"},
+			},
+			wantCode: codes.InvalidArgument,
 		},
 		{
 			desc: "should be able to add/drop capabilities",
@@ -328,9 +343,16 @@ func TestContainerCapabilities(t *testing.T) {
 			ociRuntime := config.Runtime{}
 			c := newTestCRIService()
 			c.allCaps = allCaps
+			if test.daemonCaps != nil {
+				c.allCaps = test.daemonCaps
+			}
 
 			containerConfig.Linux.SecurityContext.Capabilities = test.capability
 			spec, err := c.buildContainerSpec(currentPlatform, testID, testSandboxID, testPid, "", testContainerName, testImageName, containerConfig, sandboxConfig, imageConfig, nil, ociRuntime, nil, nil)
+			if test.wantCode != codes.OK {
+				require.Equal(t, test.wantCode, status.Code(errgrpc.ToGRPC(err)))
+				return
+			}
 			require.NoError(t, err)
 
 			if selinux.GetEnabled() {

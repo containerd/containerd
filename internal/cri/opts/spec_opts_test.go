@@ -38,7 +38,7 @@ func TestAmbientCapabilitiesReplaceDefaults(t *testing.T) {
 func TestAmbientCapabilitiesPreserveInheritable(t *testing.T) {
 	spec := &runtimespec.Spec{Process: &runtimespec.Process{Capabilities: &runtimespec.LinuxCapabilities{Inheritable: []string{"CAP_CHOWN"}}}}
 	sc := &runtime.LinuxContainerSecurityContext{Capabilities: &runtime.Capability{AddAmbientCapabilities: []string{"NET_BIND_SERVICE"}}}
-	require.NoError(t, WithAmbientCapabilities(sc, []string{"CAP_NET_BIND_SERVICE"})(context.Background(), nil, nil, spec))
+	require.NoError(t, WithAmbientCapabilities(sc, nil)(context.Background(), nil, nil, spec))
 	assert.Equal(t, []string{"CAP_CHOWN", "CAP_NET_BIND_SERVICE"}, spec.Process.Capabilities.Inheritable)
 	assert.Equal(t, []string{"CAP_NET_BIND_SERVICE"}, spec.Process.Capabilities.Ambient)
 }
