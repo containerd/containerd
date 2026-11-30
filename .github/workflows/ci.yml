@@ -9,6 +9,11 @@ on:
 permissions: # added using https://github.com/step-security/secure-workflows
   contents: read
 
+# Cancel a pull request's run when a newer push supersedes it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   GOTOOLCHAIN: local
 
