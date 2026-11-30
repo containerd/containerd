@@ -18,6 +18,7 @@ package blockfile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -250,7 +251,7 @@ func (o *snapshotter) Usage(ctx context.Context, key string) (usage snapshots.Us
 			usage.Inodes = 1
 		}
 
-		if info.Kind == snapshots.KindView && info.Parent != "" && o.recoversExt4Views() {
+		if info.Kind == snapshots.KindView && info.Parent != "" {
 			// A view that needed journal replay owns its backing file.
 			st, err := os.Stat(o.getBlockFile(id))
 			if err == nil {
@@ -389,7 +390,10 @@ func (o *snapshotter) Walk(ctx context.Context, fn snapshots.WalkFunc, fs ...str
 }
 
 func (o *snapshotter) createSnapshot(ctx context.Context, kind snapshots.Kind, key, parent string, opts []snapshots.Opt) (_ []mount.Mount, err error) {
-	var s storage.Snapshot
+	var (
+		s         storage.Snapshot
+		recovered bool
+	)
 
 	err = o.ms.WithTransaction(ctx, true, func(ctx context.Context) error {
 		s, err = storage.CreateSnapshot(ctx, kind, key, parent, opts...)
@@ -412,14 +416,14 @@ func (o *snapshotter) createSnapshot(ctx context.Context, kind snapshots.Kind, k
 			}
 		} else {
 			path = o.getBlockFile(s.ParentIDs[0])
+			viewPath := o.getBlockFile(s.ID)
+			// A crash before the metadata transaction commits can leave a file
+			// behind for an ID the metastore later reuses.
+			if err := os.Remove(viewPath); err != nil && !os.IsNotExist(err) {
+				return err
+			}
 			if o.recoversExt4Views() {
-				viewPath := o.getBlockFile(s.ID)
-				// A crash before the metadata transaction commits can leave a file
-				// behind for an ID the metastore later reuses.
-				if err := os.Remove(viewPath); err != nil && !os.IsNotExist(err) {
-					return err
-				}
-				recovered, err := recoverExt4View(ctx, path, viewPath)
+				recovered, err = recoverExt4View(ctx, path, viewPath)
 				if err != nil {
 					return fmt.Errorf("recovering ext4 journal for %s: %w", path, err)
 				}
@@ -438,10 +442,37 @@ func (o *snapshotter) createSnapshot(ctx context.Context, kind snapshots.Kind, k
 		return nil
 	})
 	if err != nil {
+		if recovered {
+			err = errors.Join(err, o.cleanupRecoveryImage(ctx, s.ID))
+		}
 		return nil, err
 	}
 
 	return o.mounts(s)
+}
+
+func (o *snapshotter) cleanupRecoveryImage(ctx context.Context, id string) (err error) {
+	// A failed creation can release the ID for reuse. Check ownership and
+	// remove the image under the same write transaction that excludes reuse.
+	ctx, tx, err := o.ms.TransactionContext(ctx, true)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		err = errors.Join(err, tx.Rollback())
+	}()
+
+	ids, err := storage.IDMap(ctx)
+	if err != nil {
+		return err
+	}
+	if _, ok := ids[id]; ok {
+		return nil
+	}
+	if err := os.Remove(o.getBlockFile(id)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("removing unowned recovery image %s: %w", id, err)
+	}
+	return nil
 }
 
 func (o *snapshotter) getBlockFile(id string) string {
@@ -469,13 +500,11 @@ func (o *snapshotter) mounts(s storage.Snapshot) ([]mount.Mount, error) {
 		source = o.getBlockFile(s.ID)
 	} else {
 		source = o.getBlockFile(s.ParentIDs[0])
-		if o.recoversExt4Views() {
-			viewPath := o.getBlockFile(s.ID)
-			if _, err := os.Stat(viewPath); err == nil {
-				source = viewPath
-			} else if !os.IsNotExist(err) {
-				return nil, err
-			}
+		viewPath := o.getBlockFile(s.ID)
+		if _, err := os.Stat(viewPath); err == nil {
+			source = viewPath
+		} else if !os.IsNotExist(err) {
+			return nil, err
 		}
 	}
 

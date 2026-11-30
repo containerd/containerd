@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"testing"
 	"time"
@@ -38,10 +39,6 @@ import (
 
 func TestViewExt4JournalRecovery(t *testing.T) {
 	testutil.RequiresRoot(t)
-	debugfs, err := exec.LookPath("debugfs")
-	if err != nil {
-		t.Skip("debugfs is required to prepare an ext4 image that needs journal recovery")
-	}
 	ctx := t.Context()
 	opts, err := setupSnapshotter(t)
 	require.NoError(t, err)
@@ -62,9 +59,7 @@ func TestViewExt4JournalRecovery(t *testing.T) {
 		return os.WriteFile(filepath.Join(dir, "data"), []byte(payload), 0600)
 	}))
 	backing := active[0].Source
-	// Mark the unmounted image as needing replay without racing a live ext4 writer.
-	out, err := exec.CommandContext(ctx, debugfs, "-w", "-R", "feature needs_recovery", backing).CombinedOutput()
-	require.NoError(t, err, "%s", out)
+	markExt4NeedsRecovery(t, backing)
 	require.NoError(t, s.Commit(ctx, "committed", "active"))
 
 	before, err := os.ReadFile(backing)
@@ -83,17 +78,87 @@ func TestViewExt4JournalRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(len(before)), usage.Size)
 	require.Equal(t, int64(1), usage.Inodes)
-	require.NoError(t, s.Close())
-	s, err = NewSnapshotter(root, opts...)
-	require.NoError(t, err)
-	mounts, err := s.Mounts(ctx, "view")
-	require.NoError(t, err)
-	require.Equal(t, view, mounts)
+	for _, option := range []string{"noload", "norecovery"} {
+		require.NoError(t, s.Close())
+		s, err = NewSnapshotter(root, append(opts, WithMountOptions([]string{"loop", option}))...)
+		require.NoError(t, err)
+		mounts, err := s.Mounts(ctx, "view")
+		require.NoError(t, err)
+		require.Equal(t, view[0].Source, mounts[0].Source)
+		reopenedUsage, err := s.Usage(ctx, "view")
+		require.NoError(t, err)
+		require.Equal(t, usage, reopenedUsage)
+	}
 	require.NoError(t, s.Remove(ctx, "view"))
 	require.NoFileExists(t, view[0].Source)
 	after, err := os.ReadFile(backing)
 	require.NoError(t, err)
 	require.True(t, bytes.Equal(before, after), "journal recovery modified the committed image")
+}
+
+func TestViewExt4RecoveryCommitFailure(t *testing.T) {
+	testutil.RequiresRoot(t)
+	ctx := t.Context()
+	var originalLimit unix.Rlimit
+	require.NoError(t, unix.Getrlimit(unix.RLIMIT_FSIZE, &originalLimit))
+	signal.Ignore(unix.SIGXFSZ)
+	t.Cleanup(func() {
+		require.NoError(t, unix.Setrlimit(unix.RLIMIT_FSIZE, &originalLimit))
+		signal.Reset(unix.SIGXFSZ)
+	})
+
+	opts, err := setupSnapshotter(t)
+	require.NoError(t, err)
+	var image string
+	failCommit := false
+	opts = append(opts, withViewHookHelper(func(path, _ string, _ []string) error {
+		if !failCommit {
+			return nil
+		}
+		image = path
+		// The recovery image is ready. Fail the next write to metadata.db.
+		return unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Max: originalLimit.Max})
+	}))
+	s, err := NewSnapshotter(t.TempDir(), opts...)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+
+	active, err := s.Prepare(ctx, "active", "")
+	require.NoError(t, err)
+	backing := active[0].Source
+	markExt4NeedsRecovery(t, backing)
+	require.NoError(t, s.Commit(ctx, "committed", "active"))
+
+	failCommit = true
+	_, err = s.View(ctx, "view", "committed")
+	require.NoError(t, unix.Setrlimit(unix.RLIMIT_FSIZE, &originalLimit))
+	failCommit = false
+	require.ErrorIs(t, err, unix.EFBIG)
+	require.ErrorContains(t, err, "commit failed")
+	require.NotEmpty(t, image)
+	require.NotEqual(t, backing, image)
+	require.NoFileExists(t, image)
+	require.FileExists(t, backing)
+	_, err = s.Stat(ctx, "view")
+	require.ErrorIs(t, err, errdefs.ErrNotFound)
+
+	view, err := s.View(ctx, "view", "committed")
+	require.NoError(t, err)
+	require.Equal(t, image, view[0].Source)
+	// Cleanup delayed until after a retry must preserve the new owner's image.
+	require.NoError(t, s.(*snapshotter).cleanupRecoveryImage(ctx, filepath.Base(image)))
+	require.FileExists(t, image)
+}
+
+func markExt4NeedsRecovery(t *testing.T, backing string) {
+	t.Helper()
+	debugfs, err := exec.LookPath("debugfs")
+	if err != nil {
+		t.Skip("debugfs is required to mark an ext4 image as needing journal recovery")
+	}
+	// Mark the unmounted image as needing replay without racing a live ext4 writer.
+	out, err := exec.CommandContext(t.Context(), debugfs, "-w", "-R", "feature needs_recovery", backing).CombinedOutput()
+	require.NoError(t, err, "%s", out)
 }
 
 func TestViewAfterLazyExt4Unmount(t *testing.T) {
