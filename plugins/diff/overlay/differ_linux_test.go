@@ -443,6 +443,26 @@ func TestOverlayLowerMatches(t *testing.T) {
 			want:  true,
 		},
 		{
+			name:  "bind source with ambiguous parent component",
+			lower: []mount.Mount{{Type: "bind", Source: "/layers/link/../one"}},
+			upper: []mount.Mount{{Type: "overlay", Options: []string{"lowerdir=/layers/one", "upperdir=/layers/two"}}},
+		},
+		{
+			name:  "overlay lower with ambiguous parent component",
+			lower: []mount.Mount{{Type: "bind", Source: "/layers/one"}},
+			upper: []mount.Mount{{Type: "overlay", Options: []string{"lowerdir=/layers/link/../one", "upperdir=/layers/two"}}},
+		},
+		{
+			name:  "identical ambiguous paths",
+			lower: []mount.Mount{{Type: "bind", Source: "/layers/link/../one"}},
+			upper: []mount.Mount{{Type: "overlay", Options: []string{"lowerdir=/layers/link/../one", "upperdir=/layers/two"}}},
+		},
+		{
+			name:  "relative bind path",
+			lower: []mount.Mount{{Type: "bind", Source: "layers/one"}},
+			upper: []mount.Mount{{Type: "overlay", Options: []string{"lowerdir=layers/one", "upperdir=/layers/two"}}},
+		},
+		{
 			name:  "unrelated bind lower",
 			lower: []mount.Mount{{Type: "bind", Source: "/different"}},
 			upper: []mount.Mount{{Type: "overlay", Options: []string{"lowerdir=/layers/one", "upperdir=/layers/two"}}},

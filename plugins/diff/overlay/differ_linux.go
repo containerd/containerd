@@ -162,7 +162,12 @@ func overlayLowerMatches(lower, upper []mount.Mount) bool {
 		if strings.Contains(upperLayers, ":") || m.Source == "" {
 			return false
 		}
-		return filepath.Clean(m.Source) == filepath.Clean(upperLayers)
+		// Do not equate paths by cleaning them: a symlink followed by
+		// ".." may resolve to a different directory than its lexical form.
+		// Require an identical, absolute, already-clean path. Otherwise
+		// let the walking differ compare the actual mounted views.
+		return filepath.IsAbs(m.Source) && m.Source == upperLayers &&
+			filepath.Clean(m.Source) == m.Source
 	case "overlay":
 		// Only a read-only overlay is eligible: an upperdir on this mount
 		// could contribute additional data not described by lowerdir.
