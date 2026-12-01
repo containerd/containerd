@@ -202,8 +202,10 @@ func cleanupAfterDeadShim(ctx context.Context, id string, rt *runtime.NSMap[Shim
 // which by then may be cancelled or out of budget.
 //
 // A failed delete returns before shutting the shim down and closing its client,
-// so both are done here. It also leaves the bundle in place (only a successful
-// delete removes it), so callers that own one must remove it on error. The shim
+// so both are done here. Closing the client runs the shim binary's delete
+// action in the bundle, and this waits for it to finish. A failed delete also
+// leaves the bundle in place (only a successful delete removes it), so callers
+// that own one must remove it on error. The shim
 // map is untouched: callers reach this having already removed the task, or never
 // added it.
 func cleanupShimTask(ctx context.Context, st *shimTask) error {
@@ -226,6 +228,17 @@ func cleanupShimTask(ctx context.Context, st *shimTask) error {
 
 	st.Shutdown(dctx)
 	st.Close()
+
+	// The delete action reads the bundle, which callers remove after this
+	// returns. Wait for it with a new timeout, since Shutdown may have used up
+	// the previous one.
+	if c, ok := st.Client().(onCloseWaiter); ok {
+		dctx, cancel = timeout.WithContext(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+		if werr := c.UserOnCloseWait(dctx); werr != nil {
+			return errors.Join(err, fmt.Errorf("close wait error: %w", werr))
+		}
+	}
 
 	return err
 }
