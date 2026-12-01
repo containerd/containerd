@@ -498,14 +498,17 @@ func (u *Unpacker) unpack(
 			// Clone before appending: topHalf runs concurrently per layer in
 			// parallel mode, and appending directly to unpack.SnapshotOpts could
 			// write into its shared backing array from multiple goroutines.
-			opts   = append(slices.Clone(unpack.SnapshotOpts), snapshots.WithLabels(snapshotLabels))
+			opts        = append(slices.Clone(unpack.SnapshotOpts), snapshots.WithLabels(snapshotLabels))
+			prepareOpts = append(slices.Clone(opts), snapshots.WithLabels(map[string]string{
+				snapshots.LabelSnapshotAllowStaged: "true",
+			}))
 			staged bool
 		)
 
 		for try := 1; try <= 3; try++ {
 			// Prepare snapshot with from parent, label as root
 			key = fmt.Sprintf(snapshots.UnpackKeyFormat, uniquePart(), chainID)
-			mounts, err = sn.Prepare(ctx, key, parent, opts...)
+			mounts, err = sn.Prepare(ctx, key, parent, prepareOpts...)
 			if err != nil {
 				if errdefs.IsAlreadyExists(err) {
 					if snInfo, err := sn.Stat(ctx, chainID); err != nil {
