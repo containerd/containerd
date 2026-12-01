@@ -766,6 +766,10 @@ func (o *snapshotter) lookupCache(ctx context.Context, opts ...snapshots.Opt) (c
 		}
 	}
 
+	if base.Labels[snapshots.LabelSnapshotAllowStaged] != "true" {
+		return cacheHit{}, false
+	}
+
 	targetStr := base.Labels[snapshots.LabelSnapshotRef]
 	diffIDStr := base.Labels[snapshots.LabelSnapshotDiffID]
 	if targetStr == "" || diffIDStr == "" {
