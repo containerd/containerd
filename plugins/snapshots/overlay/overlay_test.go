@@ -862,11 +862,13 @@ const (
 )
 
 // extractionOpt builds the snapshot options the unpacker attaches to an
-// image-layer extraction Prepare (the snapshot.ref target and the diffID).
+// image-layer extraction Prepare (the snapshot.ref target, the diffID, and the
+// staged-layer opt-in).
 func extractionOpt(target string, diffID digest.Digest) snapshots.Opt {
 	return snapshots.WithLabels(map[string]string{
-		snapshots.LabelSnapshotRef:    target,
-		snapshots.LabelSnapshotDiffID: diffID.String(),
+		snapshots.LabelSnapshotRef:         target,
+		snapshots.LabelSnapshotDiffID:      diffID.String(),
+		snapshots.LabelSnapshotAllowStaged: "true",
 	})
 }
 
@@ -883,7 +885,10 @@ func writeCacheLayer(t *testing.T, cacheDir, parent, chainID string, diffID dige
 
 	o := sn.(*snapshotter)
 	key := "populate-" + chainID
-	opt := extractionOpt(chainID, diffID)
+	opt := snapshots.WithLabels(map[string]string{
+		snapshots.LabelSnapshotRef:    chainID,
+		snapshots.LabelSnapshotDiffID: diffID.String(),
+	})
 	_, err = o.Prepare(ctx, key, parent, opt)
 	require.NoError(t, err)
 
@@ -1175,6 +1180,47 @@ func TestCacheMiss(t *testing.T) {
 		require.Len(t, mounts, 1)
 		assert.False(t, mounts[0].ReadOnly(), "a Prepare without extraction labels must expose a writable overlay")
 		assert.Contains(t, mounts[0].Options, "lowerdir="+parentDir, "parent lowerdir must resolve to the cache entry")
+	})
+
+	t.Run("missing allow-staged opt-in", func(t *testing.T) {
+		// Older clients (such as containerd v2.3.5) send extract- +
+		// snapshot.ref + diff-id without allow-staged and unconditionally call
+		// Apply; they must receive a writable extraction mount pointing into
+		// the primary snapshotter rather than the cached directory.
+		cacheDir := t.TempDir()
+		cachedDir := writeCacheLayer(t, cacheDir, "", target, diffID, "hello.txt", []byte("cached"))
+		o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+
+		hitsBefore := prometheusCounterVal(t, "containerd_overlayfs_layer_cache_lookups_total", map[string]string{"result": "hit"})
+		missesBefore := prometheusCounterVal(t, "containerd_overlayfs_layer_cache_lookups_total", map[string]string{"result": "miss"})
+
+		legacyOpt := snapshots.WithLabels(map[string]string{
+			snapshots.LabelSnapshotRef:    target,
+			snapshots.LabelSnapshotDiffID: diffID.String(),
+		})
+		mounts, err := o.Prepare(ctx, "extract-1 "+target, "", legacyOpt)
+		assertFellThrough(t, o, mounts, err, false)
+		require.Len(t, mounts, 1)
+		assert.NotEqual(t, cachedDir, mounts[0].Source)
+		assert.True(t, strings.HasPrefix(mounts[0].Source, o.root), "legacy client mount %q must live in primary root", mounts[0].Source)
+		assert.Equal(t, hitsBefore, prometheusCounterVal(t, "containerd_overlayfs_layer_cache_lookups_total", map[string]string{"result": "hit"}))
+		assert.Equal(t, missesBefore, prometheusCounterVal(t, "containerd_overlayfs_layer_cache_lookups_total", map[string]string{"result": "miss"}))
+	})
+
+	t.Run("allow-staged false", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		cachedDir := writeCacheLayer(t, cacheDir, "", target, diffID, "hello.txt", []byte("cached"))
+		o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+
+		opt := snapshots.WithLabels(map[string]string{
+			snapshots.LabelSnapshotRef:         target,
+			snapshots.LabelSnapshotDiffID:      diffID.String(),
+			snapshots.LabelSnapshotAllowStaged: "false",
+		})
+		mounts, err := o.Prepare(ctx, "extract-1 "+target, "", opt)
+		assertFellThrough(t, o, mounts, err, false)
+		require.Len(t, mounts, 1)
+		assert.NotEqual(t, cachedDir, mounts[0].Source)
 	})
 
 	t.Run("view is never short-circuited", func(t *testing.T) {

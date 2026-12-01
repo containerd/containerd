@@ -813,8 +813,9 @@ func (o *snapshotter) lookupCachedUsage(dir string) (snapshots.Usage, bool) {
 // lookupCache returns the cached overlayfs layer directory and precomputed usage
 // that can serve the layer being prepared, or false on a miss. It gates on: at
 // least one cache being configured, the Prepare being an image-layer extraction
-// (carries an extraction key prefix plus snapshot.ref and diff-id labels), and
-// the committed snapshot's fs directory being present in the cache. Caches are
+// that explicitly opts in to staged layers (carries an extraction key prefix
+// plus snapshot.ref, diff-id, and allow-staged="true" labels), and the
+// committed snapshot's fs directory being present in the cache. Caches are
 // checked one by one and the first hit wins. Every miss returns false so pulls
 // keep working.
 func (o *snapshotter) lookupCache(ctx context.Context, key string, opts ...snapshots.Opt) (cacheHit, bool) {
@@ -827,6 +828,12 @@ func (o *snapshotter) lookupCache(ctx context.Context, key string, opts ...snaps
 		if err := opt(&base); err != nil {
 			return cacheHit{}, false
 		}
+	}
+
+	if base.Labels[snapshots.LabelSnapshotAllowStaged] != "true" {
+		// Caller did not opt in to staged read-only extraction mounts
+		// (for example, an older client that always calls Apply).
+		return cacheHit{}, false
 	}
 
 	targetStr := base.Labels[snapshots.LabelSnapshotRef]
