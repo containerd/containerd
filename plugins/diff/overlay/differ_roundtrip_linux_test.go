@@ -43,6 +43,12 @@ import (
 	"github.com/containerd/containerd/v2/plugins/content/local"
 )
 
+func requireSafeUpperDir(ctx context.Context, lower, upper string) error {
+	return walkOverlayChanges(ctx, lower, upper, func(fs.ChangeKind, string, os.FileInfo, error) error {
+		return nil
+	})
+}
+
 func assertWalkingFallback(t *testing.T, lower, upper string) {
 	t.Helper()
 	err := requireSafeUpperDir(context.Background(), lower, upper)
@@ -148,6 +154,37 @@ func TestDirectoryOwnershipUsesWalkingFallback(t *testing.T) {
 	if got := stat.Sys().(*syscall.Stat_t).Uid; int(got) != owner {
 		t.Fatalf("applied directory owner = %d, want %d", got, owner)
 	}
+}
+
+// A directory chowned after the walk begins must not be skipped based on
+// metadata gathered in an earlier pass.
+func TestDirectoryOwnershipChangeDuringDiffWalk(t *testing.T) {
+	testutil.RequiresRoot(t)
+	lower, upper := t.TempDir(), t.TempDir()
+	for _, root := range []string{lower, upper} {
+		require.NoError(t, os.Mkdir(filepath.Join(root, "z-dir"), 0755))
+	}
+	mtime := time.Unix(1700000000, 0)
+	for _, root := range []string{lower, upper} {
+		require.NoError(t, os.Chtimes(filepath.Join(root, "z-dir"), mtime, mtime))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(upper, "a-file"), []byte("new"), 0644))
+
+	changed := false
+	err := walkOverlayChanges(context.Background(), lower, upper, func(kind fs.ChangeKind, path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		require.Equal(t, fs.ChangeKindAdd, kind)
+		require.Equal(t, "/a-file", path)
+		if err := os.Chown(filepath.Join(upper, "z-dir"), os.Getuid()+1, os.Getgid()); err != nil {
+			t.Skipf("cannot change directory owner: %v", err)
+		}
+		changed = true
+		return nil
+	})
+	require.True(t, changed)
+	require.True(t, errdefs.IsNotImplemented(err), "expected walking fallback, got %v", err)
 }
 
 func TestFileReplacedByDirectoryUsesWalkingFallback(t *testing.T) {

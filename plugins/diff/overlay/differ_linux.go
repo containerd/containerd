@@ -220,7 +220,7 @@ func finalizeCompressedDiff(compressed io.WriteCloser, writeErr error) error {
 
 // hasOverlayXattrWhiteout recognizes the alternate overlayfs whiteout
 // representation: an empty regular file with an overlay.whiteout xattr.
-// DiffDirChanges only recognizes character-device whiteouts, and exporting
+// The upperdir walk only recognizes character-device whiteouts, and exporting
 // such a file directly would produce an incorrect image layer.
 func hasOverlayXattrWhiteout(path string) (bool, error) {
 	for _, name := range []string{"user.overlay.whiteout", "trusted.overlay.whiteout"} {
@@ -245,9 +245,7 @@ func withOverlayWhiteoutFallback(upperDir string, handle fs.ChangeFunc) fs.Chang
 		if err != nil {
 			return err
 		}
-		// Continuity may interpret either trusted or user.overlay.opaque,
-		// regardless of the mount's xattr namespace. A marker in the
-		// inactive namespace can wrongly delete inherited files. Delegate
+		// Do not export an opaque marker from the raw upperdir. Delegate
 		// opaque directories to the mounted-view walking differ.
 		if kind == fs.ChangeKindDelete && filepath.Base(path) == ".wh..opq" {
 			return fmt.Errorf("overlay opaque directory %q requires walking differ: %w", path, errdefs.ErrNotImplemented)
@@ -265,11 +263,10 @@ func withOverlayWhiteoutFallback(upperDir string, handle fs.ChangeFunc) fs.Chang
 	}
 }
 
-// hasOverlayRootOpacity detects opacity on the root of an upperdir. The
-// continuity fast path skips the root directory, so it cannot emit an OCI
-// opaque marker or the inherited-file deletions for a root-level opaque xattr.
+// hasOverlayOpacity detects opacity on an upper directory. Delegate opaque
+// directories to the walking differ, including an opaque upperdir root.
 // Be conservative if the attribute cannot be inspected.
-func hasOverlayRootOpacity(upperDir string) (bool, error) {
+func hasOverlayOpacity(upperDir string) (bool, error) {
 	for _, name := range []string{"trusted.overlay.opaque", "user.overlay.opaque"} {
 		_, err := unix.Lgetxattr(upperDir, name, nil)
 		switch {
@@ -319,10 +316,10 @@ func requireFlatLowerMount(root string) error {
 	return nil
 }
 
-// requireSafeUpperDir checks metadata that continuity's DiffDirChanges does
-// not compare. This walks only the upperdir; if a change cannot be represented
-// safely, the service retries with the generic walking differ.
-func requireSafeUpperDir(ctx context.Context, lowerRoot, upperDir string) error {
+// walkOverlayChanges classifies entries and checks their metadata in the same
+// upperdir walk. A separate preflight cannot protect the directory comparison
+// from a chown between walks during a live checkpoint.
+func walkOverlayChanges(ctx context.Context, lowerRoot, upperDir string, handle fs.ChangeFunc) error {
 	return filepath.Walk(upperDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -335,55 +332,71 @@ func requireSafeUpperDir(ctx context.Context, lowerRoot, upperDir string) error 
 		if err != nil {
 			return err
 		}
+		changePath := filepath.Join(string(os.PathSeparator), relative)
+		if info.IsDir() {
+			opaque, err := hasOverlayOpacity(path)
+			if err != nil || opaque {
+				return fmt.Errorf("cannot safely inspect overlay directory opacity %q: %w", relative, errdefs.ErrNotImplemented)
+			}
+		}
+
+		whiteout := false
+		if info.Mode()&os.ModeCharDevice != 0 {
+			stat, ok := info.Sys().(*syscall.Stat_t)
+			if !ok {
+				return fmt.Errorf("cannot inspect overlay device %q: %w", relative, errdefs.ErrNotImplemented)
+			}
+			whiteout = stat.Rdev == 0
+		}
+
 		lowerPath := filepath.Join(lowerRoot, relative)
 		lowerInfo, err := os.Lstat(lowerPath)
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			// A character device with major/minor 0/0 is an overlay
-			// whiteout, not an added device node. Without a matching
-			// lower entry continuity would archive it as a device.
-			if info.Mode()&os.ModeCharDevice != 0 {
-				if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Rdev == 0 {
-					return fmt.Errorf("orphan overlay whiteout %q needs walking differ: %w", relative, errdefs.ErrNotImplemented)
-				}
+			if whiteout || relative == "." {
+				return fmt.Errorf("missing lower entry %q needs walking differ: %w", relative, errdefs.ErrNotImplemented)
 			}
-			return nil
+			return handle(fs.ChangeKindAdd, changePath, info, nil)
 		}
 		if err != nil {
 			return err
 		}
 
-		// os.Stat in the recorded continuity dependency follows lower
-		// symlinks, including dangling links and directory ancestors.
-		// This can misclassify a whiteout or read outside the lower tree.
+		// Do not follow lower symlinks or descend into a lower non-directory.
 		if lowerInfo.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("lower symlink %q needs walking differ: %w", relative, errdefs.ErrNotImplemented)
 		}
-
 		if info.IsDir() && !lowerInfo.IsDir() {
-			// A file-to-directory replacement makes continuity's later
-			// base lookups return ENOTDIR on nested files.
 			return fmt.Errorf("lower non-directory %q needs walking differ: %w", relative, errdefs.ErrNotImplemented)
 		}
-		if !info.IsDir() || !lowerInfo.IsDir() {
+		if whiteout {
+			return handle(fs.ChangeKindDelete, changePath, nil, nil)
+		}
+		if info.IsDir() && lowerInfo.IsDir() {
+			// Compare the ownership from the same FileInfo used to decide
+			// whether this directory is unchanged. Never rely on an earlier
+			// observation made in a separate preflight walk.
+			upperStat, upperOK := info.Sys().(*syscall.Stat_t)
+			lowerStat, lowerOK := lowerInfo.Sys().(*syscall.Stat_t)
+			if !upperOK || !lowerOK || upperStat.Uid != lowerStat.Uid || upperStat.Gid != lowerStat.Gid {
+				return fmt.Errorf("directory ownership %q needs walking differ: %w", relative, errdefs.ErrNotImplemented)
+			}
+
+			upperCap, upperErr := directoryCapability(path)
+			lowerCap, lowerErr := directoryCapability(lowerPath)
+			if upperErr != nil || lowerErr != nil || !bytes.Equal(upperCap, lowerCap) {
+				return fmt.Errorf("directory capability %q needs walking differ: %w", relative, errdefs.ErrNotImplemented)
+			}
+			if info.Size() == lowerInfo.Size() && info.Mode() == lowerInfo.Mode() &&
+				info.ModTime().Equal(lowerInfo.ModTime()) {
+				return nil
+			}
+		}
+		// The root is not represented by an OCI layer entry. The archive
+		// change writer includes any needed parent directories for children.
+		if relative == "." {
 			return nil
 		}
-
-		upperStat, upperOK := info.Sys().(*syscall.Stat_t)
-		lowerStat, lowerOK := lowerInfo.Sys().(*syscall.Stat_t)
-		if !upperOK || !lowerOK || upperStat.Uid != lowerStat.Uid || upperStat.Gid != lowerStat.Gid {
-			// Otherwise a directory-only ownership change is skipped
-			// when size, mode and mtime happen to match.
-			return fmt.Errorf("directory ownership %q needs walking differ: %w", relative, errdefs.ErrNotImplemented)
-		}
-
-		// The fast directory comparison also ignores security.capability.
-		// If the xattr differs, let the walking differ emit the change.
-		upperCap, upperErr := directoryCapability(path)
-		lowerCap, lowerErr := directoryCapability(lowerPath)
-		if upperErr != nil || lowerErr != nil || !bytes.Equal(upperCap, lowerCap) {
-			return fmt.Errorf("directory capability %q needs walking differ: %w", relative, errdefs.ErrNotImplemented)
-		}
-		return nil
+		return handle(fs.ChangeKindModify, changePath, info, nil)
 	})
 }
 
@@ -420,9 +433,8 @@ func withCancellation(ctx context.Context, handle fs.ChangeFunc) fs.ChangeFunc {
 }
 
 // writeDiff writes the layer diff from an overlay upper directory to w.
-// A safety preflight and fs.DiffDirChanges each walk the upperdir, but neither
-// traverses the entire lower tree. The bounded extra upperdir walk avoids
-// archiving filesystem changes that continuity cannot safely represent.
+// A single upperdir walk classifies changes against lower entries without
+// traversing the entire lower tree.
 func writeDiff(ctx context.Context, w io.Writer, lower []mount.Mount, upperDir string, opts []archive.ChangeWriterOpt) error {
 	// filepath.Walk does not follow a symlink at its root. Resolve the
 	// upperdir once so all checks and archive reads use the same directory.
@@ -435,7 +447,7 @@ func writeDiff(ctx context.Context, w io.Writer, lower []mount.Mount, upperDir s
 		return fmt.Errorf("overlay upperdir %q is not an accessible directory: %w", resolved, errdefs.ErrNotImplemented)
 	}
 	upperDir = resolved
-	opaque, err := hasOverlayRootOpacity(upperDir)
+	opaque, err := hasOverlayOpacity(upperDir)
 	if err != nil {
 		return fmt.Errorf("cannot inspect overlay upperdir root opacity: %v: %w", err, errdefs.ErrNotImplemented)
 	}
@@ -446,11 +458,8 @@ func writeDiff(ctx context.Context, w io.Writer, lower []mount.Mount, upperDir s
 		if err := requireFlatLowerMount(lowerRoot); err != nil {
 			return err
 		}
-		if err := requireSafeUpperDir(ctx, lowerRoot, upperDir); err != nil {
-			return err
-		}
 		cw := archive.NewChangeWriter(contextWriter{ctx: ctx, writer: w}, upperDir, opts...)
-		err := fs.DiffDirChanges(ctx, lowerRoot, upperDir, fs.DiffSourceOverlayFS,
+		err := walkOverlayChanges(ctx, lowerRoot, upperDir,
 			withCancellation(ctx, withOverlayWhiteoutFallback(upperDir, cw.HandleChange)))
 		if err != nil {
 			return fmt.Errorf("failed to create diff tar stream: %w", err)
