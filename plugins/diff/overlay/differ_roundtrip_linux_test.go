@@ -244,30 +244,37 @@ func TestCompareRoundTrip(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "modified"), []byte("old"), 0644))
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "removed"), []byte("gone"), 0644))
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "unchanged"), []byte("keep"), 0644))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "metadata"), []byte("preserved"), 0644))
 			}
-			// Construct an eligible raw overlay upperdir, including a real
-			// character-device whiteout. Compare mounts the lower tree.
-			require.NoError(t, os.WriteFile(filepath.Join(upper, "added"), []byte("new"), 0644))
-			require.NoError(t, os.Link(filepath.Join(upper, "added"), filepath.Join(upper, "hardlink")))
-			require.NoError(t, os.WriteFile(filepath.Join(upper, "modified"), []byte("changed"), 0644))
-			require.NoError(t, os.Chmod(filepath.Join(upper, "modified"), 0600))
-			mtime := time.Unix(1700000000, 0)
-			require.NoError(t, os.Chtimes(filepath.Join(upper, "modified"), mtime, mtime))
-			require.NoError(t, unix.Mknod(filepath.Join(upper, "removed"), unix.S_IFCHR|0600, 0))
 
 			upperPath := upper
 			if symlink {
 				upperPath = filepath.Join(root, "link")
 				require.NoError(t, os.Symlink(upper, upperPath))
 			}
+			upperMounts := []mount.Mount{{Type: "overlay", Source: "overlay", Options: []string{
+				"lowerdir=" + lower, "upperdir=" + upperPath, "workdir=" + work,
+				"metacopy=off", "redirect_dir=off", "index=off",
+			}}}
+			mtime := time.Unix(1700000000, 0)
+			// Exercise real overlayfs copy-up and whiteout generation rather
+			// than manufacturing the raw upperdir entries. Unmount before
+			// Compare so the snapshot is stable while being archived.
+			require.NoError(t, mount.WithTempMount(ctx, upperMounts, func(merged string) error {
+				require.NoError(t, os.WriteFile(filepath.Join(merged, "added"), []byte("new"), 0644))
+				require.NoError(t, os.Link(filepath.Join(merged, "added"), filepath.Join(merged, "hardlink")))
+				require.NoError(t, os.WriteFile(filepath.Join(merged, "modified"), []byte("changed"), 0644))
+				require.NoError(t, os.Chmod(filepath.Join(merged, "modified"), 0600))
+				require.NoError(t, os.Chtimes(filepath.Join(merged, "modified"), mtime, mtime))
+				require.NoError(t, os.Chmod(filepath.Join(merged, "metadata"), 0600))
+				require.NoError(t, os.Remove(filepath.Join(merged, "removed")))
+				return nil
+			}))
 			store, err := local.NewLabeledStore(t.TempDir(), compareLabelStore{})
 			require.NoError(t, err)
 			desc, err := NewOverlayDiff(store).Compare(ctx,
 				[]mount.Mount{{Type: "bind", Source: lower, Options: []string{"bind", "ro"}}},
-				[]mount.Mount{{Type: "overlay", Source: "overlay", Options: []string{
-					"lowerdir=" + lower, "upperdir=" + upperPath, "workdir=" + work,
-					"metacopy=off", "redirect_dir=off", "index=off",
-				}}},
+				upperMounts,
 			)
 			require.NoError(t, err)
 			require.Equal(t, ocispec.MediaTypeImageLayerGzip, desc.MediaType)
@@ -287,6 +294,7 @@ func TestCompareRoundTrip(t *testing.T) {
 			require.NoError(t, err)
 			for file, want := range map[string]string{
 				"added": "new", "hardlink": "new", "modified": "changed", "unchanged": "keep",
+				"metadata": "preserved",
 			} {
 				data, err := os.ReadFile(filepath.Join(target, file))
 				require.NoError(t, err)
@@ -298,6 +306,9 @@ func TestCompareRoundTrip(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, os.FileMode(0600), modified.Mode().Perm())
 			require.True(t, modified.ModTime().Equal(mtime))
+			metadata, err := os.Stat(filepath.Join(target, "metadata"))
+			require.NoError(t, err)
+			require.Equal(t, os.FileMode(0600), metadata.Mode().Perm())
 			added, err := os.Stat(filepath.Join(target, "added"))
 			require.NoError(t, err)
 			hardlink, err := os.Stat(filepath.Join(target, "hardlink"))
