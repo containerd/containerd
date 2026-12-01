@@ -419,6 +419,17 @@ func withCancellation(ctx context.Context, handle fs.ChangeFunc) fs.ChangeFunc {
 // traverses the entire lower tree. The bounded extra upperdir walk avoids
 // archiving filesystem changes that continuity cannot safely represent.
 func writeDiff(ctx context.Context, w io.Writer, lower []mount.Mount, upperDir string, opts []archive.ChangeWriterOpt) error {
+	// filepath.Walk does not follow a symlink at its root. Resolve the
+	// upperdir once so all checks and archive reads use the same directory.
+	resolved, err := filepath.EvalSymlinks(upperDir)
+	if err != nil {
+		return fmt.Errorf("cannot resolve overlay upperdir %q: %v: %w", upperDir, err, errdefs.ErrNotImplemented)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.IsDir() {
+		return fmt.Errorf("overlay upperdir %q is not an accessible directory: %w", resolved, errdefs.ErrNotImplemented)
+	}
+	upperDir = resolved
 	opaque, err := hasOverlayRootOpacity(upperDir)
 	if err != nil {
 		return fmt.Errorf("cannot inspect overlay upperdir root opacity: %v: %w", err, errdefs.ErrNotImplemented)

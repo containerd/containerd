@@ -18,8 +18,10 @@ package overlay
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -28,10 +30,17 @@ import (
 
 	"github.com/containerd/continuity/fs"
 	"github.com/containerd/errdefs"
+	digest "github.com/opencontainers/go-digest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
+	"github.com/containerd/containerd/v2/core/content"
+	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/pkg/archive"
+	"github.com/containerd/containerd/v2/pkg/labels"
 	"github.com/containerd/containerd/v2/pkg/testutil"
+	"github.com/containerd/containerd/v2/plugins/content/local"
 )
 
 func assertWalkingFallback(t *testing.T, lower, upper string) {
@@ -188,5 +197,112 @@ func TestCancelledUpperdirInspection(t *testing.T) {
 	}
 	if contents.Len() != 0 {
 		t.Fatalf("archive writer wrote %d bytes after cancellation", contents.Len())
+	}
+}
+
+// compareLabelStore is a label store for the sequential Compare round-trip test.
+type compareLabelStore map[digest.Digest]map[string]string
+
+func (s compareLabelStore) Get(d digest.Digest) (map[string]string, error) {
+	return s[d], nil
+}
+
+func (s compareLabelStore) Set(d digest.Digest, values map[string]string) error {
+	s[d] = values
+	return nil
+}
+
+func (s compareLabelStore) Update(d digest.Digest, values map[string]string) (map[string]string, error) {
+	if s[d] == nil {
+		s[d] = make(map[string]string)
+	}
+	for k, v := range values {
+		if v == "" {
+			delete(s[d], k)
+		} else {
+			s[d][k] = v
+		}
+	}
+	return s[d], nil
+}
+
+func TestCompareRoundTrip(t *testing.T) {
+	testutil.RequiresRoot(t)
+	for _, symlink := range []bool{false, true} {
+		name := "directory"
+		if symlink {
+			name = "symlink"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			lower, target := t.TempDir(), t.TempDir()
+			root := t.TempDir()
+			upper, work := filepath.Join(root, "upper"), filepath.Join(root, "work")
+			require.NoError(t, os.Mkdir(upper, 0755))
+			require.NoError(t, os.Mkdir(work, 0755))
+			for _, dir := range []string{lower, target} {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "modified"), []byte("old"), 0644))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "removed"), []byte("gone"), 0644))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "unchanged"), []byte("keep"), 0644))
+			}
+			// Construct an eligible raw overlay upperdir, including a real
+			// character-device whiteout. Compare mounts the lower tree.
+			require.NoError(t, os.WriteFile(filepath.Join(upper, "added"), []byte("new"), 0644))
+			require.NoError(t, os.Link(filepath.Join(upper, "added"), filepath.Join(upper, "hardlink")))
+			require.NoError(t, os.WriteFile(filepath.Join(upper, "modified"), []byte("changed"), 0644))
+			require.NoError(t, os.Chmod(filepath.Join(upper, "modified"), 0600))
+			mtime := time.Unix(1700000000, 0)
+			require.NoError(t, os.Chtimes(filepath.Join(upper, "modified"), mtime, mtime))
+			require.NoError(t, unix.Mknod(filepath.Join(upper, "removed"), unix.S_IFCHR|0600, 0))
+
+			upperPath := upper
+			if symlink {
+				upperPath = filepath.Join(root, "link")
+				require.NoError(t, os.Symlink(upper, upperPath))
+			}
+			store, err := local.NewLabeledStore(t.TempDir(), compareLabelStore{})
+			require.NoError(t, err)
+			desc, err := NewOverlayDiff(store).Compare(ctx,
+				[]mount.Mount{{Type: "bind", Source: lower, Options: []string{"bind", "ro"}}},
+				[]mount.Mount{{Type: "overlay", Source: "overlay", Options: []string{
+					"lowerdir=" + lower, "upperdir=" + upperPath, "workdir=" + work,
+					"metacopy=off", "redirect_dir=off", "index=off",
+				}}},
+			)
+			require.NoError(t, err)
+			require.Equal(t, ocispec.MediaTypeImageLayerGzip, desc.MediaType)
+			blob, err := content.ReadBlob(ctx, store, desc)
+			require.NoError(t, err)
+			require.Equal(t, int64(len(blob)), desc.Size)
+			require.Equal(t, digest.FromBytes(blob), desc.Digest)
+			reader, err := gzip.NewReader(bytes.NewReader(blob))
+			require.NoError(t, err)
+			uncompressed, err := io.ReadAll(reader)
+			require.NoError(t, err)
+			require.NoError(t, reader.Close())
+			info, err := store.Info(ctx, desc.Digest)
+			require.NoError(t, err)
+			require.Equal(t, digest.FromBytes(uncompressed).String(), info.Labels[labels.LabelUncompressed])
+			_, err = archive.Apply(ctx, target, bytes.NewReader(uncompressed))
+			require.NoError(t, err)
+			for file, want := range map[string]string{
+				"added": "new", "hardlink": "new", "modified": "changed", "unchanged": "keep",
+			} {
+				data, err := os.ReadFile(filepath.Join(target, file))
+				require.NoError(t, err)
+				require.Equal(t, want, string(data), file)
+			}
+			_, err = os.Lstat(filepath.Join(target, "removed"))
+			require.True(t, os.IsNotExist(err), "removed file: %v", err)
+			modified, err := os.Stat(filepath.Join(target, "modified"))
+			require.NoError(t, err)
+			require.Equal(t, os.FileMode(0600), modified.Mode().Perm())
+			require.True(t, modified.ModTime().Equal(mtime))
+			added, err := os.Stat(filepath.Join(target, "added"))
+			require.NoError(t, err)
+			hardlink, err := os.Stat(filepath.Join(target, "hardlink"))
+			require.NoError(t, err)
+			require.True(t, os.SameFile(added, hardlink))
+		})
 	}
 }
