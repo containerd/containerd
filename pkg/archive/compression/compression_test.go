@@ -227,3 +227,48 @@ func TestDetectCompressionZstd(t *testing.T) {
 		}
 	}
 }
+
+// countFDs returns the number of open file descriptors for the current
+// process by reading /proc/self/fd. It is used to detect descriptor leaks.
+func countFDs(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Skipf("skipping fd-leak test: /proc/self/fd unavailable: %v", err)
+	}
+	return len(entries)
+}
+
+// TestCmdStreamStartErrorNoFDLeak verifies that cmdStream does not leak the
+// io.Pipe file descriptors when the underlying command fails to start.
+// See https://github.com/containerd/containerd/issues/14565.
+func TestCmdStreamStartErrorNoFDLeak(t *testing.T) {
+	// Use a command that is guaranteed not to exist so cmd.Start() fails.
+	cmd := exec.Command("containerd-definitely-not-a-real-binary-14565")
+
+	// Warm up once so any one-time lazy allocations are not counted.
+	if _, err := cmdStream(cmd, strings.NewReader("")); err == nil {
+		t.Fatal("expected cmdStream to fail for a non-existent command")
+	}
+
+	before := countFDs(t)
+
+	// Run many iterations; a leaked pipe would grow the fd count steadily.
+	const iterations = 50
+	for i := 0; i < iterations; i++ {
+		c := exec.Command("containerd-definitely-not-a-real-binary-14565")
+		rc, err := cmdStream(c, strings.NewReader(""))
+		if err == nil {
+			rc.Close()
+			t.Fatal("expected cmdStream to fail for a non-existent command")
+		}
+	}
+
+	after := countFDs(t)
+	// Allow a small amount of slack for unrelated concurrent opens, but a
+	// per-iteration leak of two pipe fds would add ~2*iterations descriptors.
+	if after > before+5 {
+		t.Fatalf("file descriptor leak detected in cmdStream: before=%d after=%d (iterations=%d)",
+			before, after, iterations)
+	}
+}

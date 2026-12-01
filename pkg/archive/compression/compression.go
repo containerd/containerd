@@ -295,6 +295,11 @@ func cmdStream(cmd *exec.Cmd, in io.Reader) (io.ReadCloser, error) {
 	cmd.Stderr = &errBuf
 
 	if err := cmd.Start(); err != nil {
+		// cmd.Start failed, so the goroutine that would normally close the
+		// pipe (and the underlying stdout fd) is never started. Close both
+		// ends explicitly to avoid leaking the pipe's file descriptors.
+		reader.Close()
+		writer.Close()
 		return nil, err
 	}
 
