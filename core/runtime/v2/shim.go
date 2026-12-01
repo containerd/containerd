@@ -446,6 +446,18 @@ func (gc *grpcConn) UserOnCloseWait(ctx context.Context) error {
 	}
 }
 
+// onCloseWaiter is implemented by shim clients that run an on-close callback
+// when the connection closes.
+type onCloseWaiter interface {
+	// UserOnCloseWait blocks until the on-close callback returns or ctx is done.
+	UserOnCloseWait(ctx context.Context) error
+}
+
+var (
+	_ onCloseWaiter = (*ttrpc.Client)(nil)
+	_ onCloseWaiter = (*grpcConn)(nil)
+)
+
 type shim struct {
 	bundle  *Bundle
 	client  any
@@ -488,36 +500,21 @@ func (s *shim) Client() any {
 
 // Close closes the underlying client connection.
 func (s *shim) Close() error {
-	if ttrpcClient, ok := s.client.(*ttrpc.Client); ok {
-		return ttrpcClient.Close()
+	if c, ok := s.client.(io.Closer); ok {
+		return c.Close()
 	}
-
-	if grpcClient, ok := s.client.(*grpcConn); ok {
-		return grpcClient.Close()
-	}
-
 	return nil
 }
 
 func (s *shim) Delete(ctx context.Context) error {
 	var result []error
 
-	if ttrpcClient, ok := s.client.(*ttrpc.Client); ok {
-		if err := ttrpcClient.Close(); err != nil {
-			result = append(result, fmt.Errorf("failed to close ttrpc client: %w", err))
-		}
-
-		if err := ttrpcClient.UserOnCloseWait(ctx); err != nil {
-			result = append(result, fmt.Errorf("close wait error: %w", err))
-		}
+	if err := s.Close(); err != nil {
+		result = append(result, fmt.Errorf("failed to close shim client: %w", err))
 	}
 
-	if grpcClient, ok := s.client.(*grpcConn); ok {
-		if err := grpcClient.Close(); err != nil {
-			result = append(result, fmt.Errorf("failed to close grpc client: %w", err))
-		}
-
-		if err := grpcClient.UserOnCloseWait(ctx); err != nil {
+	if c, ok := s.client.(onCloseWaiter); ok {
+		if err := c.UserOnCloseWait(ctx); err != nil {
 			result = append(result, fmt.Errorf("close wait error: %w", err))
 		}
 	}
