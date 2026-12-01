@@ -108,9 +108,11 @@ type (
 	POSIXRlimit              = api.POSIXRlimit
 	SecurityProfile          = api.SecurityProfile
 	User                     = api.User
+	Image                    = api.Image
 
-	Event     = api.Event
-	EventMask = api.EventMask
+	Event         = api.Event
+	EventMask     = api.EventMask
+	FailurePolicy = api.FailurePolicy
 )
 
 // Aliased consts for api/api.proto.
