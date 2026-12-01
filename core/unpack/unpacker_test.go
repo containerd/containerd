@@ -118,10 +118,11 @@ func TestLayerSnapshotLabels(t *testing.T) {
 	// labels drive a host-side chown of the extracted layer in the snapshotter's
 	// Prepare, so they must be filtered out.
 	got := layerSnapshotLabels(map[string]string{
-		snapshots.LabelSnapshotUIDMapping: "0:1000:1",
-		snapshots.LabelSnapshotGIDMapping: "0:1000:1",
-		"containerd.io/snapshot/remote":   "keep",
-		"unrelated":                       "drop",
+		snapshots.LabelSnapshotUIDMapping:  "0:1000:1",
+		snapshots.LabelSnapshotGIDMapping:  "0:1000:1",
+		snapshots.LabelSnapshotAllowStaged: "true",
+		"containerd.io/snapshot/remote":    "keep",
+		"unrelated":                        "drop",
 	})
 
 	if _, ok := got[snapshots.LabelSnapshotUIDMapping]; ok {
@@ -129,6 +130,9 @@ func TestLayerSnapshotLabels(t *testing.T) {
 	}
 	if _, ok := got[snapshots.LabelSnapshotGIDMapping]; ok {
 		t.Errorf("gid mapping label from image annotations must be dropped, got %q", got[snapshots.LabelSnapshotGIDMapping])
+	}
+	if _, ok := got[snapshots.LabelSnapshotAllowStaged]; ok {
+		t.Errorf("allow-staged label from image annotations must be dropped, got %q", got[snapshots.LabelSnapshotAllowStaged])
 	}
 	if got["containerd.io/snapshot/remote"] != "keep" {
 		t.Errorf("inherited snapshot label must be preserved, got %q", got["containerd.io/snapshot/remote"])
@@ -274,10 +278,17 @@ type stagedSnapshotter struct {
 	commits  []call
 }
 
-type call struct{ name, key, parent string }
+type call struct {
+	name, key, parent string
+	labels            map[string]string
+}
 
-func (s *stagedSnapshotter) Prepare(_ context.Context, key, parent string, _ ...snapshots.Opt) ([]mount.Mount, error) {
-	s.prepares = append(s.prepares, call{key: key, parent: parent})
+func (s *stagedSnapshotter) Prepare(_ context.Context, key, parent string, opts ...snapshots.Opt) ([]mount.Mount, error) {
+	var info snapshots.Info
+	for _, o := range opts {
+		_ = o(&info)
+	}
+	s.prepares = append(s.prepares, call{key: key, parent: parent, labels: info.Labels})
 	return []mount.Mount{{Type: "erofs", Source: "/staged/layer.erofs", Options: []string{"ro"}}}, nil
 }
 
@@ -286,7 +297,7 @@ func (s *stagedSnapshotter) Commit(_ context.Context, name, key string, opts ...
 	for _, o := range opts {
 		_ = o(&info)
 	}
-	s.commits = append(s.commits, call{name: name, key: key, parent: info.Parent})
+	s.commits = append(s.commits, call{name: name, key: key, parent: info.Parent, labels: info.Labels})
 	return nil
 }
 
@@ -352,17 +363,22 @@ func unpackStaged(t *testing.T, nLayers int, opts ...UnpackerOpt) (*stagedSnapsh
 func TestUnpackStagedLayers(t *testing.T) {
 	sn, chainIDs := unpackStaged(t, 2, WithUnpackLimiter(semaphore.NewWeighted(4)))
 
-	// Parallel mode: Prepare gets no parent...
+	// Parallel mode: Prepare gets no parent and opts in to staged layers...
 	require.Len(t, sn.prepares, 2)
 	assert.Equal(t, "", sn.prepares[0].parent)
 	assert.Equal(t, "", sn.prepares[1].parent)
+	assert.Equal(t, "true", sn.prepares[0].labels[snapshots.LabelSnapshotAllowStaged])
+	assert.Equal(t, "true", sn.prepares[1].labels[snapshots.LabelSnapshotAllowStaged])
 
-	// ...and the parent is rebased in at Commit.
+	// ...and the parent is rebased in at Commit without persisting the
+	// Prepare-only opt-in label.
 	require.Len(t, sn.commits, 2)
 	assert.Equal(t, chainIDs[0].String(), sn.commits[0].name)
 	assert.Equal(t, "", sn.commits[0].parent)
+	assert.NotContains(t, sn.commits[0].labels, snapshots.LabelSnapshotAllowStaged)
 	assert.Equal(t, chainIDs[1].String(), sn.commits[1].name)
 	assert.Equal(t, chainIDs[0].String(), sn.commits[1].parent)
+	assert.NotContains(t, sn.commits[1].labels, snapshots.LabelSnapshotAllowStaged)
 }
 
 // failPrepareSnapshotter stages every layer like stagedSnapshotter, except the
