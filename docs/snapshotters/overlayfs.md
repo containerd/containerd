@@ -75,7 +75,11 @@ image, err := cli.Pull(ctx, ref,
 
 (Note that `ctr images pull --local` fetches all blobs into the content store
 before unpacking on the client side and therefore bypasses the daemon's unpacker
-cache short-circuit.)
+cache short-circuit. Staged cache hits also require the unpacker to opt in via
+the `containerd.io/snapshot/allow-staged` prepare label; older clients that do
+not opt in, such as containerd v2.3.x clients pulling with `WithPullUnpack`,
+automatically receive normal writable extraction mounts so pulls keep working
+without modifying the cache.)
 
 Container rootfs `overlay` mounts then reference the cached `<id>/fs` directory
 in their `lowerdir` stack alongside any locally extracted layers. A miss is
