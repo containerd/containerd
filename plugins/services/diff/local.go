@@ -106,6 +106,10 @@ func (l *local) Apply(ctx context.Context, er *diffapi.ApplyRequest, _ ...grpc.C
 		mounts  = mount.FromProto(er.Mounts)
 	)
 
+	if len(mounts) > 0 && mounts[len(mounts)-1].ReadOnly() {
+		return nil, errgrpc.ToGRPC(fmt.Errorf("cannot apply to a read-only snapshot, its content is already populated: %w", errdefs.ErrFailedPrecondition))
+	}
+
 	var opts []diff.ApplyOpt
 	if er.Payloads != nil {
 		payloads := make(map[string]typeurl.Any)
