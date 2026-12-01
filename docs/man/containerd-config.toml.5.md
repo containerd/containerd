@@ -151,6 +151,7 @@ documentation.
   - **default_runtime_name** (Default: **"runc"**) specifies the default runtime name
 - **[plugins."io.containerd.grpc.v1.cri".containerd.runtimes]** one or more container runtimes, each with a unique name
 - **[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.<runtime>]** a runtime named `<runtime>`
+- **[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.<runtime>.runtime_type]** (Default: **"io.containerd.runc.v2"**) specifies the shim (runtime) service used to run containers for this named runtime. This is the plugin ID of the v2 runtime shim that containerd launches to manage the container lifecycle, for example `"io.containerd.runc.v2"` for OCI-compatible runtimes such as runc, or `"io.containerd.runhcs.v1"` on Windows.
 - **[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.<runtime>.options]** options for the named `<runtime>`, most important:
   -  **BinaryName** specifies the path to the actual runtime to be invoked by the shim, e.g. `"/usr/bin/runc"`
 
