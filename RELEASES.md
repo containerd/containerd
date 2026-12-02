@@ -158,28 +158,13 @@ for the list of actively tested versions. Kubernetes only supports n-3 minor
 release versions and containerd will ensure there is always a supported version
 of containerd for every supported version of Kubernetes.
 
-| Kubernetes Version | containerd Version               | CRI Version     |
-|--------------------|----------------------------------|-----------------|
-| 1.32               | 2.1.0+, 2.0.1+, 1.7.24+, 1.6.36+ | v1              |
-| 1.33               | 2.1.0+, 2.0.4+, 1.7.24+, 1.6.36+ | v1              |
-| 1.34               | 2.1.3+, 2.0.6+, 1.7.28+, 1.6.39+ | v1              |
-| 1.35               | 2.2.0+, 2.1.5+, 1.7.28+          | v1              |
-| 1.36               | 2.3.0+, 2.2.0+                   | v1              |
-| 1.37               | 2.4.0+, 2.3.0+                   | v1              |
+| Kubernetes Version | containerd Version               |
+|--------------------|----------------------------------|
+| 1.34 (EOL)         | 2.0.6+                           |
+| 1.35               | 2.3.0+                           |
+| 1.36               | 2.3.0+                           |
+| 1.37               | 2.4.0+, 2.3.0+                   |
 
-Deprecated containerd and kubernetes versions
-
-| Containerd Version       | Kubernetes Version | CRI Version                          |
-|--------------------------|--------------------|--------------------------------------|
-| v1.0 (w/ cri-containerd) | 1.7, 1.8, 1.9      | v1alpha1                             |
-| v1.1                     | 1.10+              | v1alpha2                             |
-| v1.2                     | 1.10+              | v1alpha2                             |
-| v1.3                     | 1.12+              | v1alpha2                             |
-| v1.4                     | 1.19+              | v1alpha2                             |
-| v1.5                     | 1.20+              | v1 (1.23+), v1alpha2 (until 1.25) ** |
-| v1.6.15+, v1.7.0+        | 1.26+              | v1                                   |
-
-** Note: containerd v1.6.*, and v1.7.* support CRI v1 and v1alpha2 through EOL as those releases continue to support older versions of k8s, cloud providers, and other clients using CRI v1alpha2. CRI v1alpha2 is deprecated in v1.7 and is not present in containerd v2.0.
 
 ### Platform Support
 
