@@ -644,6 +644,7 @@ func (mm *mountManager) realizeMount(ctx context.Context, rec mountedRecord, han
 		if err != nil {
 			return mount.ActiveMount{}, fmt.Errorf("mount handler failed %v: %w", rec.mount, err)
 		}
+		am.MountedAt = rec.at
 		return am, nil
 	}
 	if err := rec.mount.Mount(rec.point); err != nil {
