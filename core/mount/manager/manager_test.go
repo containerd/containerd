@@ -659,6 +659,7 @@ func TestInfoSystemMounts(t *testing.T) {
 	for i := range ainfo.Active {
 		assert.Equal(t, ainfo.Active[i].Type, info.Active[i].Type)
 		assert.Equal(t, ainfo.Active[i].MountPoint, info.Active[i].MountPoint)
+		require.NotNil(t, info.Active[i].MountedAt)
 		assert.Equal(t, ainfo.Active[i].MountedAt.Unix(), info.Active[i].MountedAt.Unix())
 	}
 
