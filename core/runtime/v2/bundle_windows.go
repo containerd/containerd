@@ -56,10 +56,11 @@ func (b *Bundle) adoptTracked(ctx context.Context) error {
 	return nil
 }
 
-// mkdir creates the bundle directory and takes a new gen for the bundle. A shim that is still exiting holds files in the bundle, so an
-// existing directory is replaced if its own Delete failed. Any other belongs to
-// a task that is live or still being created, so a second create for the same
-// ID fails with "file exists" and leaves it alone.
+// mkdir creates the bundle directory and takes a new gen for the bundle. A shim
+// that is still exiting holds files in the bundle, so an existing directory is
+// replaced if its own Delete failed. Any other belongs to a task that is live
+// or still being created, so a second create for the same ID fails with "file
+// exists" and leaves it alone.
 func (b *Bundle) mkdir(ctx context.Context) error {
 	if err := bundleLocks.Lock(ctx, b.Path); err != nil {
 		return err
