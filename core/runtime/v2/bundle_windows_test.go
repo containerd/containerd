@@ -54,6 +54,27 @@ func TestNewBundleReplacesLeftoverBundle(t *testing.T) {
 	assert.ErrorIs(t, err, errdefs.ErrAlreadyExists, "the new bundle is live and must not be replaced")
 }
 
+// TestNewBundleReplacesLeftoverWithOpenFile verifies the failure of Delete on
+// Windows for real: a file open in the bundle, as a shim that is still exiting
+// has it, blocks the rename of the bundle until it is closed.
+func TestNewBundleReplacesLeftoverWithOpenFile(t *testing.T) {
+	ctx, root, state := bundleDirs(t)
+	const id = "open-file"
+
+	b, err := NewBundle(ctx, root, state, id, nil)
+	require.NoError(t, err)
+	open := filepath.Join(b.Path, "open")
+	f, err := os.Create(open)
+	require.NoError(t, err)
+	defer f.Close()
+	require.Error(t, b.Delete(), "the bundle must not be removable while a file in it is open")
+
+	require.NoError(t, f.Close())
+	_, err = NewBundle(ctx, root, state, id, nil)
+	require.NoError(t, err, "NewBundle should replace the leftover bundle")
+	assert.NoFileExists(t, open)
+}
+
 // TestNewBundleKeepsBusyLeftover verifies that a leftover bundle is not removed
 // through a rootfs that is still in use, and can be replaced once it is not.
 func TestNewBundleKeepsBusyLeftover(t *testing.T) {
