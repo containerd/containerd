@@ -43,7 +43,7 @@ func UnmountRecursive(target string, flags int) error {
 		return err
 	}
 
-	mounts, err := mountinfo.GetMounts(mountinfo.PrefixFilter(target))
+	mounts, err := mountinfo.Submounts(target)
 	if err != nil {
 		return err
 	}
