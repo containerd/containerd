@@ -41,7 +41,9 @@ import (
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 )
 
-// shimRoleEnv makes the test binary act as a shim process or as a shim's delete action.
+// shimRoleEnv makes the test binary act as a shim process or as a shim's
+// delete action. "serve" and "serve-delete" are the shim and delete action of
+// shim_delete_linux_test.go.
 const shimRoleEnv = "CONTAINERD_TEST_SHIM_ROLE"
 
 func TestMain(m *testing.M) {
@@ -50,6 +52,10 @@ func TestMain(m *testing.M) {
 		time.Sleep(time.Duration(math.MaxInt64))
 	case "delete":
 		os.Exit(killShimFromBundle())
+	case "serve":
+		os.Exit(serveTestShim())
+	case "serve-delete":
+		os.Exit(runTestShimDelete())
 	}
 	os.Exit(m.Run())
 }

@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -77,7 +78,7 @@ func init() {
 	timeout.Set(shutdownTimeout, 3*time.Second)
 }
 
-func loadShim(ctx context.Context, bundle *Bundle, onClose func()) (_ ShimInstance, retErr error) {
+func loadShim(ctx context.Context, bundle *Bundle, binaryCall *binary, onClose func()) (_ ShimInstance, retErr error) {
 	shimCtx, cancelShimLog := context.WithCancel(ctx)
 	defer func() {
 		if retErr != nil {
@@ -107,11 +108,11 @@ func loadShim(ctx context.Context, bundle *Bundle, onClose func()) (_ ShimInstan
 			log.G(shimCtx).WithError(err).Error("copy shim log after reload")
 		}
 	}()
-	onCloseWithShimLog := func() {
+	onCloseWithShimLog, disconnected := notifyDisconnect(func() {
 		onClose()
 		cancelShimLog()
 		f.Close()
-	}
+	})
 
 	params, err := restoreBootstrapParams(bundle.Path)
 	if err != nil {
@@ -133,25 +134,41 @@ func loadShim(ctx context.Context, bundle *Bundle, onClose func()) (_ ShimInstan
 	address := fmt.Sprintf("%s+%s", params.Protocol, params.Address)
 
 	shim := &shim{
-		bundle:    bundle,
-		client:    conn,
-		address:   address,
-		version:   int(params.Version),
-		bootstrap: params,
+		bundle:       bundle,
+		client:       conn,
+		address:      address,
+		version:      int(params.Version),
+		bootstrap:    params,
+		binary:       binaryCall,
+		disconnected: disconnected,
 	}
 
 	return shim, nil
 }
 
-func cleanupAfterDeadShim(ctx context.Context, id string, rt *runtime.NSMap[ShimInstance], events *exchange.Exchange, binaryCall *binary) {
-	ctx, cancel := timeout.WithContext(ctx, cleanupTimeout)
-	defer cancel()
+// notifyDisconnect wraps a client's on-close callback. The returned channel is
+// closed as soon as the connection closes, before the callback runs, so that
+// waiting for the disconnect does not also wait for the callback's cleanup.
+func notifyDisconnect(onClose func()) (func(), <-chan struct{}) {
+	disconnected := make(chan struct{})
+	signal := sync.OnceFunc(func() { close(disconnected) })
+	return func() {
+		signal()
+		onClose()
+	}, disconnected
+}
 
+func cleanupAfterDeadShim(ctx context.Context, id string, rt *runtime.NSMap[ShimInstance], events *exchange.Exchange, binaryCall *binary) {
 	log.G(ctx).WithField("id", id).Info("cleaning up after shim disconnected")
+	// Delete bounds the delete action by the cleanup timeout itself, once any
+	// delete action still running against the shim has finished.
 	response, err := binaryCall.Delete(ctx)
 	if err != nil {
 		log.G(ctx).WithError(err).WithField("id", id).Warn("failed to clean up after shim disconnected")
 	}
+
+	ctx, cancel := timeout.WithContext(ctx, cleanupTimeout)
+	defer cancel()
 
 	s, err := rt.Get(ctx, id)
 	if err != nil {
@@ -510,6 +527,13 @@ type shim struct {
 	// rather than decoded into fields here so that a new capability needs no
 	// further plumbing through the shim instance.
 	bootstrap *bootapi.BootstrapResult
+	// binary runs the shim binary's delete action. It is nil when the shim
+	// was not started or loaded through a shim binary.
+	binary *binary
+	// disconnected is closed when the client's connection closes, before its
+	// on-close callback runs. It is nil when the shim was not started or
+	// loaded through a shim binary.
+	disconnected <-chan struct{}
 
 	taskDeleteExit atomic.Pointer[runtime.Exit]
 }
@@ -518,6 +542,7 @@ var _ ShimInstance = (*shim)(nil)
 var _ clientVersionDowngrader = (*shim)(nil)
 var _ shimCapabilities = (*shim)(nil)
 var _ taskDeleteState = (*shim)(nil)
+var _ unresponsiveShimEnder = (*shim)(nil)
 
 // BootstrapResult returns what the shim advertised when it started.
 func (s *shim) BootstrapResult() *bootapi.BootstrapResult {
@@ -552,6 +577,60 @@ func (s *shim) Bundle() string {
 
 func (s *shim) Client() any {
 	return s.client
+}
+
+// unresponsiveShimEnder is implemented by shim instances that can end a shim
+// that no longer answers requests.
+type unresponsiveShimEnder interface {
+	endUnresponsive(ctx context.Context) error
+}
+
+// endUnresponsive runs the shim binary's delete action against a shim that no
+// longer answers, then waits for the shim to close its connection. Only the
+// shim closing the connection proves that it is gone: the client is not closed
+// here. A delete action that leaves the shim running makes this return an
+// error, with the client and the bundle still in place.
+//
+// When the connection closes, the client's on-close callback cleans up after
+// the dead shim as for any other disconnect, after this delete action has
+// returned. Both steps are detached from the caller and each is bounded by the
+// cleanup timeout, as in Delete. Only the disconnect is waited for here, not
+// the callback's cleanup.
+func (s *shim) endUnresponsive(ctx context.Context) error {
+	if s.binary == nil || s.disconnected == nil {
+		return fmt.Errorf("no shim binary to end shim %s: %w", s.ID(), errdefs.ErrNotImplemented)
+	}
+	ctx = context.WithoutCancel(ctx)
+
+	// A shim that disconnected in the meantime is gone already, and its
+	// disconnect cleanup runs the delete action.
+	select {
+	case <-s.disconnected:
+		return nil
+	default:
+	}
+	_, actionErr := s.binary.runDelete(ctx)
+
+	// Wait even after the action fails: it may have ended the shim first, and
+	// the disconnect cleanup then drops the task record, so a retry could not
+	// find the cached exit.
+	wctx, cancel := timeout.WithContext(ctx, cleanupTimeout)
+	defer cancel()
+	select {
+	case <-s.disconnected:
+	case <-wctx.Done():
+		err := fmt.Errorf("shim still connected after its delete action: %w", wctx.Err())
+		if actionErr != nil {
+			err = errors.Join(fmt.Errorf("running shim delete action: %w", actionErr), err)
+		}
+		return err
+	}
+	// NotFound means the disconnect cleanup had removed the bundle before the
+	// action could run.
+	if actionErr != nil && !errdefs.IsNotFound(actionErr) {
+		log.G(ctx).WithField("id", s.ID()).WithError(actionErr).Warn("shim delete action failed after the shim disconnected")
+	}
+	return nil
 }
 
 // Close closes the underlying client connection.
@@ -633,10 +712,17 @@ func (s *shimTask) Shutdown(ctx context.Context) error {
 	return nil
 }
 
-func (s *shimTask) waitShutdown(ctx context.Context) error {
-	ctx, cancel := timeout.WithContext(ctx, shutdownTimeout)
+// waitShutdown asks the shim to shut down. unanswered reports that the shim
+// let the whole shutdown timeout pass without answering, as opposed to
+// returning an error or the caller's context ending first.
+func (s *shimTask) waitShutdown(ctx context.Context) (unanswered bool, _ error) {
+	sctx, cancel := timeout.WithContext(ctx, shutdownTimeout)
 	defer cancel()
-	return s.Shutdown(ctx)
+	err := s.Shutdown(sctx)
+	// Check the deadline rather than the error: over TTRPC a timeout arrives as
+	// the raw context error, which errgrpc.ToNative flattens into ErrUnknown.
+	unanswered = err != nil && ctx.Err() == nil && errors.Is(sctx.Err(), context.DeadlineExceeded)
+	return unanswered, err
 }
 
 // PID of the task
@@ -693,11 +779,34 @@ func (s *shimTask) delete(ctx context.Context, removeTask func(ctx context.Conte
 		deleteState.recordTaskDeleteResult(exit)
 	}
 
+	// A shim that deleted its task but lets the shutdown time out is stuck,
+	// and every retry would time out the same way. Its delete action can end
+	// it. That counts only if the shim then closes its connection, so a delete
+	// action that leaves the shim running changes nothing.
+	unanswered, err := s.waitShutdown(ctx)
+	if unanswered {
+		if ender, ok := s.ShimInstance.(unresponsiveShimEnder); ok {
+			log.G(ctx).WithField("id", s.ID()).WithError(err).Warn("shim did not answer shutdown, running its delete action")
+			if eerr := ender.endUnresponsive(ctx); eerr != nil {
+				err = errors.Join(err, eerr)
+			} else {
+				err = nil
+				// Ending the shim can outlast the caller's context, while
+				// the disconnect cleanup may still be running the delete
+				// action in the bundle that ShimInstance.Delete removes.
+				// Finish detached from the caller, as endUnresponsive does.
+				var cancel context.CancelFunc
+				ctx, cancel = timeout.WithContext(context.WithoutCancel(ctx), cleanupTimeout)
+				defer cancel()
+			}
+		}
+	}
+
 	// NOTE: Returning here deliberately leaves the shim record, the ttrpc
 	// client and the bundle in place, so that the caller can retry Delete.
 	// The result cached above lets that retry return the original exit, even
 	// though the shim reports NotFound for the task by then.
-	if err := s.waitShutdown(ctx); err != nil {
+	if err != nil {
 		return nil, fmt.Errorf("failed to invoke shutdown: %w", err)
 	}
 

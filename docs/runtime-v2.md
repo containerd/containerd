@@ -270,6 +270,11 @@ These resources will need to be cleaned up when containerd looses the connection
 This is also used when containerd boots and reconnects to shims.
 If a bundle is still on disk but containerd cannot connect to a shim, the delete command is invoked.
 
+The delete command is also invoked while the shim process may still be running, when the shim deleted its task but did not answer `Shutdown` within the shim shutdown timeout (`io.containerd.timeout.shim.shutdown`).
+A shim's delete command MAY end a shim process that is still running, but only after verifying that the process is still that shim, for example through a lock the shim holds for its lifetime; a PID read from the bundle can have been reused.
+containerd treats the shim as gone only once it closes its connection.
+Until then, containerd keeps the task, the connection, and the bundle, and a later task delete tries again.
+
 The delete command MUST accept the following flags:
 
 * `-namespace` the namespace for the container

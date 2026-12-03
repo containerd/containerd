@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	gruntime "runtime"
+	"sync"
 
 	"github.com/containerd/containerd/api/runtime/task/v2"
 	"github.com/containerd/containerd/v2/core/runtime"
@@ -32,6 +33,8 @@ import (
 	"github.com/containerd/containerd/v2/pkg/protobuf/proto"
 	"github.com/containerd/containerd/v2/pkg/protobuf/types"
 	client "github.com/containerd/containerd/v2/pkg/shim"
+	"github.com/containerd/containerd/v2/pkg/timeout"
+	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
 )
 
@@ -61,6 +64,14 @@ type binary struct {
 	socketDir              string
 	bundle                 *Bundle
 	env                    []string
+
+	// deleteMu serializes delete actions, and holds the next one off until
+	// Delete has removed the bundle. One that ends an unresponsive shim may
+	// still be running when the shim's disconnect cleanup starts another, and
+	// that cleanup removes the bundle once its own action returns.
+	deleteMu sync.Mutex
+	// bundleRemoved is set under deleteMu once Delete has removed the bundle.
+	bundleRemoved bool
 }
 
 func (b *binary) Start(ctx context.Context, opts *types.Any, onClose func()) (_ *shim, err error) {
@@ -116,11 +127,11 @@ func (b *binary) Start(ctx context.Context, opts *types.Any, onClose func()) (_ 
 	if err != nil {
 		return nil, shimCallError(ctx.Err(), out, err)
 	}
-	onCloseWithShimLog := func() {
+	onCloseWithShimLog, disconnected := notifyDisconnect(func() {
 		onClose()
 		cancelShimLog()
 		f.Close()
-	}
+	})
 	// Save runtime binary path for restore.
 	if err := os.WriteFile(filepath.Join(b.bundle.Path, "shim-binary-path"), []byte(b.runtime), 0600); err != nil {
 		return nil, err
@@ -143,16 +154,55 @@ func (b *binary) Start(ctx context.Context, opts *types.Any, onClose func()) (_ 
 	// The address is in the form like ttrpc+unix://<uds-path> or grpc+vsock://<cid>:<port>
 	address := fmt.Sprintf("%s+%s", params.Protocol, params.Address)
 	return &shim{
-		bundle:    b.bundle,
-		client:    conn,
-		address:   address,
-		version:   int(params.Version),
-		bootstrap: params,
+		bundle:       b.bundle,
+		client:       conn,
+		address:      address,
+		version:      int(params.Version),
+		bootstrap:    params,
+		binary:       b,
+		disconnected: disconnected,
 	}, nil
 }
 
+// Delete runs the shim binary's delete action and removes the bundle. Like
+// runDelete, it bounds the action by the cleanup timeout only once any delete
+// action already running has finished.
 func (b *binary) Delete(ctx context.Context) (*runtime.Exit, error) {
 	log.G(ctx).WithField("id", b.bundle.ID).Info("cleaning up dead shim")
+
+	b.deleteMu.Lock()
+	defer b.deleteMu.Unlock()
+
+	exit, err := b.runDeleteLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.bundle.Delete(); err != nil {
+		return nil, err
+	}
+	b.bundleRemoved = true
+	return exit, nil
+}
+
+// runDelete runs the shim binary's delete action and leaves the bundle in
+// place. It waits for any delete action already running, then bounds its own
+// by the cleanup timeout. Once Delete has removed the bundle there is nothing
+// left to run the action in, and runDelete returns ErrNotFound.
+func (b *binary) runDelete(ctx context.Context) (*runtime.Exit, error) {
+	b.deleteMu.Lock()
+	defer b.deleteMu.Unlock()
+
+	if b.bundleRemoved {
+		return nil, fmt.Errorf("bundle of shim %s already removed: %w", b.bundle.ID, errdefs.ErrNotFound)
+	}
+	return b.runDeleteLocked(ctx)
+}
+
+// runDeleteLocked runs the shim binary's delete action, bounded by the cleanup
+// timeout. The caller holds deleteMu.
+func (b *binary) runDeleteLocked(ctx context.Context) (*runtime.Exit, error) {
+	ctx, cancel := timeout.WithContext(ctx, cleanupTimeout)
+	defer cancel()
 
 	// On Windows and FreeBSD, the current working directory of the shim should
 	// not be the bundle path during the delete operation. Instead, we invoke
@@ -203,9 +253,6 @@ func (b *binary) Delete(ctx context.Context) (*runtime.Exit, error) {
 	}
 	var response task.DeleteResponse
 	if err := proto.Unmarshal(out.Bytes(), &response); err != nil {
-		return nil, err
-	}
-	if err := b.bundle.Delete(); err != nil {
 		return nil, err
 	}
 	return &runtime.Exit{

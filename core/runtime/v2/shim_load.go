@@ -169,7 +169,7 @@ func (m *ShimManager) loadShim(ctx context.Context, bundle *Bundle) error {
 			env:          m.env,
 		})
 	// TODO: It seems we can only call loadShim here if it is a sandbox shim?
-	shim, err := loadShimTask(ctx, bundle, func() {
+	shim, err := loadShimTask(ctx, bundle, binaryCall, func() {
 		log.G(ctx).WithField("id", id).Info("shim disconnected")
 
 		cleanupAfterDeadShim(context.WithoutCancel(ctx), id, m.shims, m.events, binaryCall)
@@ -220,8 +220,8 @@ func shouldCleanupShim(sgetErr, pidErr error, pInfo []runtimeapi.ProcessInfo) bo
 			(pidErr == nil && len(pInfo) == 0))
 }
 
-func loadShimTask(ctx context.Context, bundle *Bundle, onClose func()) (_ *shimTask, retErr error) {
-	shim, err := loadShim(ctx, bundle, onClose)
+func loadShimTask(ctx context.Context, bundle *Bundle, binaryCall *binary, onClose func()) (_ *shimTask, retErr error) {
+	shim, err := loadShim(ctx, bundle, binaryCall, onClose)
 	if err != nil {
 		return nil, err
 	}

@@ -293,7 +293,7 @@ func (m *ShimManager) Start(ctx context.Context, id string, bundle *Bundle, opts
 			socketDir:    m.socketDir,
 			env:          m.env,
 		})
-		shim, err := loadShim(ctx, bundle, func() {
+		shim, err := loadShim(ctx, bundle, b, func() {
 			log.G(ctx).WithField("id", id).Info("shim disconnected")
 
 			cleanupAfterDeadShim(context.WithoutCancel(ctx), id, m.shims, m.events, b)
