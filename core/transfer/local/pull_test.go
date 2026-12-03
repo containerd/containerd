@@ -17,14 +17,69 @@
 package local
 
 import (
+	"context"
+	"errors"
 	"testing"
 
+	"github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/containerd/containerd/v2/core/transfer"
+	"github.com/containerd/containerd/v2/core/transfer/image"
 	"github.com/containerd/containerd/v2/core/unpack"
 	"github.com/containerd/containerd/v2/defaults"
 )
+
+// TestPullSkipMissing checks that a pull to an image store which skips the
+// missing content is rejected, before anything is resolved or fetched.
+func TestPullSkipMissing(t *testing.T) {
+	ctx := context.Background()
+	ts := NewTransferService(nil, nil, TransferConfig{})
+
+	// Marshal the store the same way it is sent to the transfer service
+	a, err := image.NewStore("registry.test/image:latest", image.WithSkipMissing).MarshalAny(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var is image.Store
+	if err := is.UnmarshalAny(ctx, nil, a); err != nil {
+		t.Fatal(err)
+	}
+
+	f := &testFetcher{}
+	err = ts.Transfer(ctx, f, &is)
+	if !errdefs.IsInvalidArgument(err) {
+		t.Fatalf("expected invalid argument error, got %v", err)
+	}
+	if f.resolved {
+		t.Fatal("image must not be resolved")
+	}
+
+	// Without the option the pull is not rejected, it gets to resolve
+	err = ts.Transfer(ctx, f, image.NewStore("registry.test/image:latest"))
+	if !errors.Is(err, errTestResolve) {
+		t.Fatalf("expected resolve error, got %v", err)
+	}
+	if !f.resolved {
+		t.Fatal("image must be resolved")
+	}
+}
+
+var errTestResolve = errors.New("test resolve")
+
+type testFetcher struct {
+	resolved bool
+}
+
+func (f *testFetcher) Resolve(context.Context) (string, ocispec.Descriptor, error) {
+	f.resolved = true
+	return "", ocispec.Descriptor{}, errTestResolve
+}
+
+func (f *testFetcher) Fetcher(context.Context, string) (transfer.Fetcher, error) {
+	return nil, errors.New("not implemented")
+}
 
 func TestGetSupportedPlatform(t *testing.T) {
 	supportedPlatforms := []unpack.Platform{

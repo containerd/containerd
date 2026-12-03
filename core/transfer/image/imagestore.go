@@ -35,6 +35,7 @@ import (
 	"github.com/containerd/containerd/v2/core/transfer"
 	"github.com/containerd/containerd/v2/core/transfer/plugins"
 	"github.com/containerd/errdefs"
+	"github.com/containerd/log"
 	"github.com/containerd/platforms"
 )
 
@@ -50,6 +51,7 @@ type Store struct {
 	allMetadata   bool
 	labelMap      func(ocispec.Descriptor) []string
 	manifestLimit int
+	skipMissing   bool
 
 	// extraReferences are used to store or lookup multiple references
 	extraReferences []Reference
@@ -113,6 +115,19 @@ func WithManifestLimit(limit int) StoreOpt {
 
 func WithAllMetadata(s *Store) {
 	s.allMetadata = true
+}
+
+// WithSkipMissing allows an index to reference manifests which are not
+// present in the content store, such as the manifests of the platforms which
+// were not saved to an archive. The missing manifests are skipped rather than
+// failing the transfer, but at least one of the manifests referenced by an
+// index must be present.
+//
+// This only applies to sources which provide all of their content up front,
+// such as an archive import. A pull fetches the content as it is referenced,
+// so a pull to a store with this option is rejected as an invalid argument.
+func WithSkipMissing(s *Store) {
+	s.skipMissing = true
 }
 
 // WithNamedPrefix uses a named prefix to references images which only have a tag name
@@ -207,11 +222,57 @@ func (is *Store) ImageFilter(h images.HandlerFunc, cs content.Store) images.Hand
 		h = images.FilterPlatforms(h, p)
 	}
 
+	// Skip the manifests which are not present, after filtering platforms
+	// so that only the manifests which would be used are considered.
+	if is.skipMissing {
+		h = skipMissingManifests(h, cs)
+	}
+
 	// Sort and limit manifests if a finite number is needed
 	if is.manifestLimit > 0 {
 		h = images.LimitManifests(h, p, is.manifestLimit)
 	}
 	return h
+}
+
+// skipMissingManifests is a handler wrapper which removes the manifests
+// referenced by an index that are not present in the content store. An error
+// is returned when manifests are missing and none of the manifests referenced
+// by the index is present, since nothing in that index is usable.
+func skipMissingManifests(h images.HandlerFunc, cs content.InfoProvider) images.HandlerFunc {
+	return func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+		children, err := h(ctx, desc)
+		if err != nil || !images.IsIndexType(desc.MediaType) {
+			return children, err
+		}
+
+		var (
+			present []ocispec.Descriptor
+			missing int
+		)
+		for _, child := range children {
+			// The references at the top level of an import are stored as
+			// images, they are never skipped so that a missing one is still
+			// reported as an error rather than stored as an unusable image.
+			if _, ok := child.Annotations["io.containerd.import.ref-source"]; !ok {
+				if _, err := cs.Info(ctx, child.Digest); err != nil {
+					if !errdefs.IsNotFound(err) {
+						return nil, err
+					}
+					log.G(ctx).WithField("digest", child.Digest).WithField("index", desc.Digest).Debug("skipping missing manifest")
+					missing++
+					continue
+				}
+			}
+			present = append(present, child)
+		}
+
+		if missing > 0 && len(present) == 0 {
+			return nil, fmt.Errorf("no manifest referenced by index %s is present: %w", desc.Digest, errdefs.ErrNotFound)
+		}
+
+		return present, nil
+	}
 }
 
 func (is *Store) Store(ctx context.Context, desc ocispec.Descriptor, store images.Store) ([]images.Image, error) {
@@ -380,6 +441,12 @@ func (is *Store) Platforms() []ocispec.Platform {
 	return is.platforms
 }
 
+// SkipMissing returns whether the manifests missing from the content store
+// are skipped, see WithSkipMissing.
+func (is *Store) SkipMissing() bool {
+	return is.skipMissing
+}
+
 func (is *Store) UnpackPlatforms() []transfer.UnpackConfiguration {
 	unpacks := make([]transfer.UnpackConfiguration, len(is.unpacks))
 	for i, uc := range is.unpacks {
@@ -395,6 +462,7 @@ func (is *Store) MarshalAny(context.Context, streaming.StreamCreator) (typeurl.A
 		Labels:          is.imageLabels,
 		ManifestLimit:   uint32(is.manifestLimit),
 		AllMetadata:     is.allMetadata,
+		SkipMissing:     is.skipMissing,
 		Platforms:       types.OCIPlatformToProto(is.platforms),
 		ExtraReferences: referencesToProto(is.extraReferences),
 		Unpacks:         unpackToProto(is.unpacks),
@@ -412,6 +480,7 @@ func (is *Store) UnmarshalAny(ctx context.Context, sm streaming.StreamGetter, a 
 	is.imageLabels = s.Labels
 	is.manifestLimit = int(s.ManifestLimit)
 	is.allMetadata = s.AllMetadata
+	is.skipMissing = s.SkipMissing
 	is.platforms = types.OCIPlatformFromProto(s.Platforms)
 	is.extraReferences = referencesFromProto(s.ExtraReferences)
 	is.unpacks = unpackFromProto(s.Unpacks)
