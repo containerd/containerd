@@ -664,7 +664,7 @@ func TestTLSGroupsInvalidType(t *testing.T) {
 	for _, prefix := range []string{"", "[host.\"https://mirror.test\"]\n"} {
 		for _, field := range []string{`tls_groups = "P-256"`, `tls_groups = ["P-256", 1]`, `TLS_GROUPS = "P-256"`, `tls_groups.foo = "P-256"`} {
 			_, err := resolveHostsFile(t, prefix+field+"\n")
-			if err == nil || !strings.Contains(err.Error(), "invalid tls_groups") {
+			if err == nil || !strings.Contains(err.Error(), "tls_groups") {
 				t.Fatalf("expected tls_groups configuration error for %q, got %v", prefix+field, err)
 			}
 		}
@@ -674,9 +674,142 @@ func TestTLSGroupsInvalidType(t *testing.T) {
 func TestTLSGroupsIncompleteArray(t *testing.T) {
 	for _, prefix := range []string{"", "dial_timeout = 1\n", "[host.\"https://mirror.test\"]\n", "[host.\"https://mirror.test\"]\ndial_timeout = 1\n"} {
 		_, err := resolveHostsFile(t, prefix+`tls_groups = ["P-256"`)
-		if err == nil || !strings.Contains(err.Error(), "invalid syntax in") {
+		if err == nil || !strings.Contains(err.Error(), "invalid syntax") {
 			t.Fatalf("expected hosts.toml syntax error for %q, got %v", prefix, err)
 		}
+	}
+}
+
+func TestTLSGroupsNotDiscarded(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		hostsFile string
+	}{
+		{
+			name:      "invalid value next to root tls_groups",
+			hostsFile: "tls_groups = [\"P-256\"]\ndial_timeout = \"soon\"\n",
+		},
+		{
+			name:      "invalid type next to root tls_groups",
+			hostsFile: "tls_groups = [\"P-256\"]\ndial_timeout = 1\n",
+		},
+		{
+			name:      "invalid type before tls_groups",
+			hostsFile: "dial_timeout = 1\n[host.\"https://mirror.test\"]\ntls_groups = [\"P-256\"]\n",
+		},
+		{
+			name:      "invalid value in another host",
+			hostsFile: "[host.\"https://mirror.test\"]\ntls_groups = [\"P-256\"]\n[host.\"https://other.test\"]\ncapabilities = [\"fly\"]\n",
+		},
+		{
+			name:      "invalid value next to escaped key",
+			hostsFile: "\"tls\\u005fgroups\" = [\"P-256\"]\ndial_timeout = \"soon\"\n",
+		},
+		{
+			name:      "uppercase host table",
+			hostsFile: "[HOST.\"https://mirror.test\"]\ntls_groups = [\"P-256\"]\n",
+		},
+		{
+			name:      "inline host",
+			hostsFile: "host = { \"https://mirror.test\" = { tls_groups = [\"P-256\"] } }\n",
+		},
+		{
+			name:      "inline table in host",
+			hostsFile: "[host]\n\"https://mirror.test\" = { TLS_GROUPS = [\"P-256\"] }\n",
+		},
+		{
+			name:      "dotted host",
+			hostsFile: "host.\"https://mirror.test\".tls_groups = [\"P-256\"]\n",
+		},
+		{
+			name:      "dotted key in host",
+			hostsFile: "[host]\n\"https://mirror.test\".tls_groups = [\"P-256\"]\n",
+		},
+		{
+			name:      "array of host tables",
+			hostsFile: "[[host.\"https://mirror.test\"]]\ntls_groups = [\"P-256\"]\n",
+		},
+		{
+			name:      "inline host next to host table",
+			hostsFile: "HOST = { \"https://mirror.test\" = { tls_groups = [\"P-256\"] } }\n[host.\"https://other.test\"]\n",
+		},
+		{
+			name:      "root tls_groups replaced by another spelling",
+			hostsFile: "tls_groups = [\"P-256\"]\nTLS_GROUPS = []\n",
+		},
+		{
+			name:      "host tls_groups replaced by another spelling",
+			hostsFile: "[host.\"https://mirror.test\"]\ntls_groups = [\"P-256\"]\nTLS_GROUPS = []\n",
+		},
+		{
+			name:      "inline host replaced by another spelling",
+			hostsFile: "HOST = { \"https://mirror.test\" = { tls_groups = [\"P-256\"] } }\nhost = {}\n",
+		},
+		{
+			name:      "host table replaced by another spelling",
+			hostsFile: "[host.\"https://mirror.test\"]\ntls_groups = [\"P-256\"]\n[HOST]\n\"https://mirror.test\" = {}\n",
+		},
+		{
+			name:      "empty host",
+			hostsFile: "[host.\"\"]\ntls_groups = [\"P-256\"]\n",
+		},
+		{
+			name:      "host in array",
+			hostsFile: "host = [{ \"https://mirror.test\" = { tls_groups = [\"P-256\"] } }]\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hosts, err := resolveHostsFile(t, tc.hostsFile)
+			if err == nil {
+				t.Fatalf("expected an error instead of dropping tls_groups, got %d hosts", len(hosts))
+			}
+			if !strings.Contains(err.Error(), "tls_groups") {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestInvalidHostsFileWithoutTLSGroups(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		hostsFile string
+	}{
+		{name: "invalid value", hostsFile: "dial_timeout = \"soon\"\n"},
+		{name: "invalid type", hostsFile: "dial_timeout = 1\n"},
+		{name: "duplicate key", hostsFile: "dial_timeout = \"1s\"\ndial_timeout = \"2s\"\n"},
+		{name: "header named tls_groups", hostsFile: "dial_timeout = \"soon\"\n[header]\ntls_groups = \"a\"\n"},
+		{name: "host header named tls_groups", hostsFile: "dial_timeout = \"soon\"\n[host.\"https://mirror.test\".header]\ntls_groups = \"a\"\n"},
+		{name: "host named tls_groups", hostsFile: "dial_timeout = \"soon\"\n[host.tls_groups]\nskip_verify = true\n"},
+		{name: "unrelated key", hostsFile: "dial_timeout = \"soon\"\n\"tl\u017f_groups\" = \"a\"\n"},
+		{name: "tls_groups as a value", hostsFile: "server = \"tls_groups\"\ndial_timeout = 1 # tls_groups\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "hosts.toml"), []byte(tc.hostsFile), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ca := filepath.Join(dir, "ca.crt")
+			if err := os.WriteFile(ca, testKey, 0600); err != nil {
+				t.Fatal(err)
+			}
+			hosts, err := loadHostDir(logtest.WithT(context.Background(), t), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(hosts) != 1 || !slices.Equal(hosts[0].caCerts, []string{ca}) {
+				t.Fatalf("expected fallback to %s, got:\n%s", ca, printHostConfig(hosts))
+			}
+		})
+	}
+
+	// Hosts which are not declared as tables are ignored.
+	hosts, err := resolveHostsFile(t, "[HOST.\"https://mirror.test\"]\nskip_verify = true\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hosts) != 1 || hosts[0].Host != "registry.test" {
+		t.Fatalf("expected only registry.test, got %d hosts", len(hosts))
 	}
 }
 

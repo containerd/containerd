@@ -29,6 +29,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -300,8 +301,6 @@ func updateTLSConfigFromHost(tlsConfig *tls.Config, host *hostConfig) error {
 	}
 
 	if len(host.tlsGroups) > 0 {
-		// Names are resolved here and not in parseHostConfig because a parse
-		// error discards hosts.toml, which would drop the restriction.
 		curves := make([]tls.CurveID, 0, len(host.tlsGroups))
 		for _, name := range host.tlsGroups {
 			curve, ok := tlsGroups[name]
@@ -340,8 +339,6 @@ func hostDirectory(host string) string {
 	return host
 }
 
-var errHostsFileSyntax = errors.New("invalid hosts.toml syntax")
-
 func loadHostDir(ctx context.Context, hostsDir string) ([]hostConfig, error) {
 	b, err := os.ReadFile(filepath.Join(hostsDir, "hosts.toml"))
 	if err != nil && !os.IsNotExist(err) {
@@ -355,24 +352,17 @@ func loadHostDir(ctx context.Context, hostsDir string) ([]hostConfig, error) {
 		return loadCertFiles(ctx, hostsDir)
 	}
 
+	// Falling back to certificate files drops everything in hosts.toml, so it
+	// is only allowed when the file is known not to set tls_groups.
+	hasTLSGroups, err := checkTLSGroups(b)
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s: %w", filepath.Join(hostsDir, "hosts.toml"), err)
+	}
+
 	hosts, err := parseHostsFile(hostsDir, b)
 	if err != nil {
-		if errors.Is(err, errHostsFileSyntax) {
-			return nil, fmt.Errorf("invalid syntax in %s: %w", filepath.Join(hostsDir, "hosts.toml"), err)
-		}
-		var decodeErr *toml.DecodeError
-		if errors.As(err, &decodeErr) {
-			key := decodeErr.Key()
-			if len(key) == 0 {
-				// Syntax errors can hide security settings later in the file.
-				return nil, fmt.Errorf("invalid syntax in %s: %w", filepath.Join(hostsDir, "hosts.toml"), err)
-			}
-			if len(key) >= 3 && strings.EqualFold(key[0], "host") {
-				key = key[2:]
-			}
-			if len(key) > 0 && strings.EqualFold(key[0], "tls_groups") {
-				return nil, fmt.Errorf("invalid tls_groups in %s: %w", filepath.Join(hostsDir, "hosts.toml"), err)
-			}
+		if hasTLSGroups {
+			return nil, fmt.Errorf("invalid %s with tls_groups: %w", filepath.Join(hostsDir, "hosts.toml"), err)
 		}
 		log.G(ctx).WithError(err).Errorf("failed to decode %s", filepath.Join(hostsDir, "hosts.toml"))
 		// Fallback to checking certificate files
@@ -618,10 +608,7 @@ func getSortedHosts(b []byte) ([]string, error) {
 		}
 
 		// Let's look at the key. It's an iterator over the multiple dotted parts of the key.
-		var parts []string
-		for it := e.Key(); it.Next(); {
-			parts = append(parts, string(it.Node().Data))
-		}
+		parts := keyParts(e)
 
 		// only consider keys that look like `hosts.XXX`
 		// and skip subtables such as `hosts.XXX.header`
@@ -633,10 +620,80 @@ func getSortedHosts(b []byte) ([]string, error) {
 		hostsInOrder = append(hostsInOrder, host)
 	}
 
-	if err := p.Error(); err != nil {
-		return nil, fmt.Errorf("%w: %w", errHostsFileSyntax, err)
-	}
 	return hostsInOrder, nil
+}
+
+// checkTLSGroups reports whether the file sets tls_groups. The TOML decoder
+// matches names in any case, so a second spelling can replace a setting, and
+// getSortedHosts only finds [host."..."] tables. To never lose a restriction,
+// tls_groups must be a plain key at the root or in a [host."..."] table.
+func checkTLSGroups(b []byte) (bool, error) {
+	var (
+		p              tomlu.Parser
+		table          []string
+		plainTable     = true
+		found          bool
+		unsupported    bool
+		otherHostNames bool
+	)
+
+	visit := func(path []string, plain bool) {
+		first := strings.ToLower(path[0])
+		if first == "host" && path[0] != "host" {
+			otherHostNames = true
+		}
+		if first == "tls_groups" ||
+			len(path) > 2 && first == "host" && strings.ToLower(path[2]) == "tls_groups" {
+			found = true
+			unsupported = unsupported || !plain
+		}
+	}
+
+	var visitValue func(n *tomlu.Node, path []string)
+	visitValue = func(n *tomlu.Node, path []string) {
+		switch n.Kind {
+		case tomlu.KeyValue:
+			path = slices.Concat(path, keyParts(n))
+			visit(path, false)
+			visitValue(n.Value(), path)
+		case tomlu.Array, tomlu.InlineTable:
+			for it := n.Children(); it.Next(); {
+				visitValue(it.Node(), path)
+			}
+		}
+	}
+
+	p.Reset(b)
+	for p.NextExpression() {
+		e := p.Expression()
+		switch e.Kind {
+		case tomlu.Table, tomlu.ArrayTable:
+			table = keyParts(e)
+			plainTable = e.Kind == tomlu.Table && len(table) == 2 && table[0] == "host" && table[1] != ""
+			visit(table, false)
+		case tomlu.KeyValue:
+			key := keyParts(e)
+			path := slices.Concat(table, key)
+			visit(path, plainTable && len(key) == 1 && key[0] == "tls_groups")
+			visitValue(e.Value(), path)
+		}
+	}
+	if err := p.Error(); err != nil {
+		return false, fmt.Errorf("invalid syntax: %w", err)
+	}
+	if unsupported || found && otherHostNames {
+		return false, errors.New("tls_groups must be a plain lowercase key at the root or in a lowercase [host.\"...\"] table")
+	}
+	return found, nil
+}
+
+// keyParts returns the parts of a dotted key.
+func keyParts(n *tomlu.Node) []string {
+	var parts []string
+	for it := n.Key(); it.Next(); {
+		parts = append(parts, string(it.Node().Data))
+	}
+	return parts
 }
 
 // makeStringSlice is a helper func to convert from []any to []string.

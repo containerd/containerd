@@ -387,7 +387,10 @@ Supported values are `P-256`, `P-384`, `P-521`, `X25519`, `X25519MLKEM768`,
 `SecP256r1MLKEM768`, `SecP384r1MLKEM1024` and `MLKEM1024`. Names are case-sensitive.
 The four `MLKEM` groups require TLS 1.3. If the host supports none of the listed groups, the
 connection fails. An unsupported name or invalid value type is an error.
-A syntax error in `hosts.toml` also stops registry resolution.
+When `tls_groups` is set, any other invalid setting in `hosts.toml` also stops
+registry resolution, instead of being ignored. So does a syntax error, with or
+without `tls_groups`. Write `tls_groups` as a plain lowercase key, at the root
+or in a lowercase `[host."..."]` table. Other forms are an error.
 
 This setting applies to TLS handshakes. Use an explicit `https://` endpoint
 when the registry must use TLS.
