@@ -161,7 +161,7 @@ func ImportIndex(ctx context.Context, store content.Store, reader io.Reader, opt
 		},
 	}
 	for _, mfst := range mfsts {
-		config, ok := blobs[path.Clean(mfst.Config)]
+		config, ok := blobs[mfst.Config]
 		if !ok {
 			return ocispec.Descriptor{}, fmt.Errorf("image config %q not found", mfst.Config)
 		}
@@ -260,7 +260,7 @@ func resolveLayers(ctx context.Context, store content.Store, layerFiles []string
 	filters := make([]string, len(layerFiles))
 	descs := map[digest.Digest]*ocispec.Descriptor{}
 	for i, f := range layerFiles {
-		desc, ok := blobs[path.Clean(f)]
+		desc, ok := blobs[f]
 		if !ok {
 			return nil, fmt.Errorf("layer %q not found", f)
 		}
