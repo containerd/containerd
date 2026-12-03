@@ -19,6 +19,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"testing"
@@ -40,6 +41,51 @@ func TestTransferEcho(t *testing.T) {
 	t.Run("ImportExportEchoSmall", newImportExportEcho(ctx, client, []byte("somecontent")))
 	t.Run("ImportExportEchoEmpty", newImportExportEcho(ctx, client, []byte("")))
 
+}
+
+func TestTransferExportDestinationError(t *testing.T) {
+	client, err := newClient(t, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	destinationErr := errors.New("export destination failed")
+	for _, tc := range []struct {
+		name   string
+		writer exportErrorWriter
+		size   int
+	}{
+		{name: "write", writer: exportErrorWriter{writeErr: destinationErr}, size: 1},
+		{name: "write with backpressure", writer: exportErrorWriter{writeErr: destinationErr}, size: 2 << 20},
+		{name: "close", writer: exportErrorWriter{closeErr: destinationErr}, size: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := testContext(t)
+			defer cancel()
+			source := archive.NewImageImportStream(bytes.NewReader(make([]byte, tc.size)), "application/octet-stream")
+			dest := archive.NewImageExportStream(tc.writer, "application/octet-stream")
+			if err := client.Transfer(ctx, source, dest); !errors.Is(err, destinationErr) {
+				t.Fatalf("Transfer() error = %v, want %v", err, destinationErr)
+			}
+		})
+	}
+}
+
+type exportErrorWriter struct {
+	writeErr error
+	closeErr error
+}
+
+func (w exportErrorWriter) Write(p []byte) (int, error) {
+	if w.writeErr != nil {
+		return 0, w.writeErr
+	}
+	return len(p), nil
+}
+
+func (w exportErrorWriter) Close() error {
+	return w.closeErr
 }
 
 func newImportExportEcho(ctx context.Context, client *containerd.Client, expected []byte) func(*testing.T) {
