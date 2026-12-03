@@ -74,7 +74,10 @@ verified:
 
 4. (major/minor release only) Create `release/x.y` branch from tag and push to `git@github.com:containerd/containerd.git`.
 
-5. (patch release only) Update RELEASES.md in main branch to refer to the new patch release.
+5. (patch release only) Merge the automated PR that updates RELEASES.md in main branch to refer to the new patch release.
+   The PR is opened daily by the [Sync RELEASES.md](https://github.com/containerd/containerd/actions/workflows/sync-releases-md.yml)
+   workflow, which can also be triggered manually.
+   CI does not run automatically on that PR, as it is created with `GITHUB_TOKEN`: close and reopen the PR to trigger CI.
 
 6. (major/minor release only) Create `cherry-pick/x.y.x` and `cherry-picked/x.y.x` labels
 
