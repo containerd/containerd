@@ -58,12 +58,45 @@ containerd has a single built in transfer plugin which implements most basic tra
 
 ## Diagram
 
-<!-- Regenerate from the repository root with:
-npx --yes --package=@mermaid-js/mermaid-cli@12.2.0 mmdc -i docs/transfer-pull.mmd -o docs/transfer-pull.svg -b white
-printf '\n' >> docs/transfer-pull.svg
--->
+Pull Components
 
-![Image pull components and connections](transfer-pull.svg)
+```mermaid
+flowchart TD
+subgraph containerd Client
+  Client(Client)
+end
+subgraph containerd
+  subgraph Service
+    Streaming(Streaming Service)
+    Transfer(Transfer Service)
+  end
+  subgraph Transfer objects
+    RS(Registry Source)
+    ISD(Image Store Destination)
+  end
+  subgraph Backend
+    R(Resolver)
+    CS(ContentStore)
+    IS(Image Store)
+    S(Snapshotter)
+  end
+end
+Reg(((Remote Registry)))
+
+Client-- Create Stream --> Streaming
+Client-- Pull via Transfer --> Transfer
+Transfer-- Get Stream --> Streaming
+Transfer-- Progress via Stream--> Client
+Transfer-->RS
+Transfer-->ISD
+Transfer-->CS
+RS-->R
+ISD-->IS
+R-->Reg
+ISD-->CS
+ISD-->S
+
+```
 
 An image pull through the local transfer service follows these steps.
 
