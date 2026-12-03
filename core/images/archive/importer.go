@@ -92,7 +92,7 @@ func ImportIndex(ctx context.Context, store content.Store, reader io.Reader, opt
 			return ocispec.Descriptor{}, err
 		}
 		if hdr.Typeflag == tar.TypeSymlink {
-			symlinks[hdr.Name] = path.Join(path.Dir(hdr.Name), hdr.Linkname)
+			symlinks[path.Clean(hdr.Name)] = path.Join(path.Dir(hdr.Name), hdr.Linkname)
 		}
 
 		//nolint:staticcheck // TypeRegA is deprecated but we may still receive an external tar with TypeRegA
@@ -161,7 +161,7 @@ func ImportIndex(ctx context.Context, store content.Store, reader io.Reader, opt
 		},
 	}
 	for _, mfst := range mfsts {
-		config, ok := blobs[mfst.Config]
+		config, ok := blobs[path.Clean(mfst.Config)]
 		if !ok {
 			return ocispec.Descriptor{}, fmt.Errorf("image config %q not found", mfst.Config)
 		}
@@ -260,7 +260,7 @@ func resolveLayers(ctx context.Context, store content.Store, layerFiles []string
 	filters := make([]string, len(layerFiles))
 	descs := map[digest.Digest]*ocispec.Descriptor{}
 	for i, f := range layerFiles {
-		desc, ok := blobs[f]
+		desc, ok := blobs[path.Clean(f)]
 		if !ok {
 			return nil, fmt.Errorf("layer %q not found", f)
 		}
