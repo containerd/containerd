@@ -21,6 +21,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -52,6 +53,7 @@ type hostConfig struct {
 	caCerts     []string
 	clientPairs [][2]string
 	skipVerify  *bool
+	tlsGroups   []string
 
 	dialTimeout *time.Duration
 
@@ -168,7 +170,7 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 		rhosts := make([]docker.RegistryHost, len(hosts))
 		for i, host := range hosts {
 			// Allow setting for each host as well
-			explicitTLSFromHost := host.caCerts != nil || host.clientPairs != nil || host.skipVerify != nil
+			explicitTLSFromHost := host.caCerts != nil || host.clientPairs != nil || host.skipVerify != nil || len(host.tlsGroups) > 0
 			explicitTLS := tlsConfigured || explicitTLSFromHost
 
 			if explicitTLSFromHost || host.dialTimeout != nil || len(host.header) != 0 {
@@ -239,6 +241,18 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 
 }
 
+// tlsGroups maps the names accepted by tls_groups to their identifiers.
+var tlsGroups = map[string]tls.CurveID{
+	"P-256":              tls.CurveP256,
+	"P-384":              tls.CurveP384,
+	"P-521":              tls.CurveP521,
+	"X25519":             tls.X25519,
+	"X25519MLKEM768":     tls.X25519MLKEM768,
+	"SecP256r1MLKEM768":  tls.SecP256r1MLKEM768,
+	"SecP384r1MLKEM1024": tls.SecP384r1MLKEM1024,
+	"MLKEM1024":          tls.MLKEM1024,
+}
+
 func updateTLSConfigFromHost(tlsConfig *tls.Config, host *hostConfig) error {
 	if host.skipVerify != nil {
 		tlsConfig.InsecureSkipVerify = *host.skipVerify
@@ -285,6 +299,20 @@ func updateTLSConfigFromHost(tlsConfig *tls.Config, host *hostConfig) error {
 		tlsConfig.Certificates = append(tlsConfig.Certificates, cert)
 	}
 
+	if len(host.tlsGroups) > 0 {
+		// Names are resolved here and not in parseHostConfig because a parse
+		// error discards hosts.toml, which would drop the restriction.
+		curves := make([]tls.CurveID, 0, len(host.tlsGroups))
+		for _, name := range host.tlsGroups {
+			curve, ok := tlsGroups[name]
+			if !ok {
+				return fmt.Errorf("unsupported TLS group %q for host %q", name, host.host)
+			}
+			curves = append(curves, curve)
+		}
+		tlsConfig.CurvePreferences = curves
+	}
+
 	return nil
 }
 
@@ -312,6 +340,8 @@ func hostDirectory(host string) string {
 	return host
 }
 
+var errHostsFileSyntax = errors.New("invalid hosts.toml syntax")
+
 func loadHostDir(ctx context.Context, hostsDir string) ([]hostConfig, error) {
 	b, err := os.ReadFile(filepath.Join(hostsDir, "hosts.toml"))
 	if err != nil && !os.IsNotExist(err) {
@@ -327,6 +357,23 @@ func loadHostDir(ctx context.Context, hostsDir string) ([]hostConfig, error) {
 
 	hosts, err := parseHostsFile(hostsDir, b)
 	if err != nil {
+		if errors.Is(err, errHostsFileSyntax) {
+			return nil, fmt.Errorf("invalid syntax in %s: %w", filepath.Join(hostsDir, "hosts.toml"), err)
+		}
+		var decodeErr *toml.DecodeError
+		if errors.As(err, &decodeErr) {
+			key := decodeErr.Key()
+			if len(key) == 0 {
+				// Syntax errors can hide security settings later in the file.
+				return nil, fmt.Errorf("invalid syntax in %s: %w", filepath.Join(hostsDir, "hosts.toml"), err)
+			}
+			if len(key) >= 3 && strings.EqualFold(key[0], "host") {
+				key = key[2:]
+			}
+			if len(key) > 0 && strings.EqualFold(key[0], "tls_groups") {
+				return nil, fmt.Errorf("invalid tls_groups in %s: %w", filepath.Join(hostsDir, "hosts.toml"), err)
+			}
+		}
 		log.G(ctx).WithError(err).Errorf("failed to decode %s", filepath.Join(hostsDir, "hosts.toml"))
 		// Fallback to checking certificate files
 		return loadCertFiles(ctx, hostsDir)
@@ -360,6 +407,10 @@ type hostFileConfig struct {
 	// and host name. This should only be used for testing or in
 	// combination with other methods of verifying connections.
 	SkipVerify *bool `toml:"skip_verify"`
+
+	// TLSGroups are the TLS key exchange groups offered to the server.
+	// The order is ignored. Go's defaults are used when empty.
+	TLSGroups []string `toml:"tls_groups"`
 
 	// Header are additional header files to send to the server
 	Header map[string]any `toml:"header"`
@@ -449,6 +500,7 @@ func parseHostConfig(server string, baseDir string, config hostFileConfig) (host
 	}
 
 	result.skipVerify = config.SkipVerify
+	result.tlsGroups = config.TLSGroups
 
 	if len(config.Capabilities) > 0 {
 		for _, c := range config.Capabilities {
@@ -581,6 +633,9 @@ func getSortedHosts(b []byte) ([]string, error) {
 		hostsInOrder = append(hostsInOrder, host)
 	}
 
+	if err := p.Error(); err != nil {
+		return nil, fmt.Errorf("%w: %w", errHostsFileSyntax, err)
+	}
 	return hostsInOrder, nil
 }
 

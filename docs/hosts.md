@@ -377,6 +377,26 @@ A shorter timeout helps reduce delays when falling back to the original registry
 dial_timeout = "1s"
 ```
 
+## tls_groups field
+
+`tls_groups` limits which TLS key exchange groups are offered to the host,
+including when the host's client requests an auth token or follows a redirect.
+The order of the list is ignored. When unset or empty, Go's default groups are used.
+
+Supported values are `P-256`, `P-384`, `P-521`, `X25519`, `X25519MLKEM768`,
+`SecP256r1MLKEM768`, `SecP384r1MLKEM1024` and `MLKEM1024`. Names are case-sensitive.
+The four `MLKEM` groups require TLS 1.3. If the host supports none of the listed groups, the
+connection fails. An unsupported name or invalid value type is an error.
+A syntax error in `hosts.toml` also stops registry resolution.
+
+This setting applies to TLS handshakes. Use an explicit `https://` endpoint
+when the registry must use TLS.
+
+```toml
+[host."https://registry.example.com"]
+  tls_groups = ["X25519MLKEM768", "X25519", "P-256"]
+```
+
 ## host field(s) (in the toml table format)
 
 `[host]."https://namespace"` and `[host]."http://namespace"` entries in the

@@ -22,8 +22,11 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,6 +126,9 @@ ca = "/etc/path/default"
 
 [host."https://dial-timeout.registry"]
   dial_timeout = "3s"
+
+[host."https://tls-groups.registry"]
+  tls_groups = ["X25519MLKEM768", "P-256"]
 `
 
 	var tb, fb = true, false
@@ -214,6 +220,13 @@ ca = "/etc/path/default"
 			path:         "/v2",
 			capabilities: allCaps,
 			dialTimeout:  &dialTimeout,
+		},
+		{
+			scheme:       "https",
+			host:         "tls-groups.registry",
+			path:         "/v2",
+			capabilities: allCaps,
+			tlsGroups:    []string{"X25519MLKEM768", "P-256"},
 		},
 		{
 			scheme:       "https",
@@ -510,6 +523,163 @@ func TestHTTPFallback(t *testing.T) {
 	}
 }
 
+func newTLSGroupServer(t *testing.T, groups ...tls.CurveID) string {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	srv.TLS = &tls.Config{CurvePreferences: groups}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv.Listener.Addr().String()
+}
+
+func resolveHostsFile(t *testing.T, hostsFile string) ([]docker.RegistryHost, error) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "hosts.toml"), []byte(hostsFile), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return ConfigureHosts(logtest.WithT(context.Background(), t), HostOptions{
+		HostDir: func(string) (string, error) { return dir, nil },
+	})("registry.test")
+}
+
+func negotiatedGroup(host docker.RegistryHost) (tls.CurveID, error) {
+	resp, err := host.Client.Get(host.Scheme + "://" + host.Host + host.Path)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.TLS == nil {
+		return 0, fmt.Errorf("%s was contacted without TLS", host.Host)
+	}
+	return resp.TLS.CurveID, nil
+}
+
+func goDefaultGroup(t *testing.T, addr string) tls.CurveID {
+	t.Helper()
+	conn, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	return conn.ConnectionState().CurveID
+}
+
+func TestTLSGroups(t *testing.T) {
+	defaultServer := newTLSGroupServer(t)
+	p256Server := newTLSGroupServer(t, tls.CurveP256)
+	defaultGroup := goDefaultGroup(t, defaultServer)
+
+	for _, tc := range []struct {
+		name     string
+		server   string
+		scheme   string
+		setting  string
+		expected tls.CurveID // zero when the handshake must fail
+	}{
+		{name: "unset", server: defaultServer, expected: defaultGroup},
+		{name: "empty", server: defaultServer, setting: `tls_groups = []`, expected: defaultGroup},
+		{name: "P-256", server: defaultServer, setting: `tls_groups = ["P-256"]`, expected: tls.CurveP256},
+		{name: "P-384", server: defaultServer, setting: `tls_groups = ["P-384"]`, expected: tls.CurveP384},
+		{name: "P-521", server: newTLSGroupServer(t, tls.CurveP521), setting: `tls_groups = ["P-521"]`, expected: tls.CurveP521},
+		{name: "X25519", server: defaultServer, setting: `tls_groups = ["X25519"]`, expected: tls.X25519},
+		{name: "X25519MLKEM768", server: defaultServer, setting: `tls_groups = ["X25519MLKEM768"]`, expected: tls.X25519MLKEM768},
+		{name: "SecP256r1MLKEM768", server: defaultServer, setting: `tls_groups = ["SecP256r1MLKEM768"]`, expected: tls.SecP256r1MLKEM768},
+		{name: "SecP384r1MLKEM1024", server: defaultServer, setting: `tls_groups = ["SecP384r1MLKEM1024"]`, expected: tls.SecP384r1MLKEM1024},
+		{name: "MLKEM1024", server: newTLSGroupServer(t, tls.MLKEM1024), setting: `tls_groups = ["MLKEM1024"]`, expected: tls.MLKEM1024},
+		{name: "several groups", server: p256Server, setting: `tls_groups = ["X25519MLKEM768", "P-256"]`, expected: tls.CurveP256},
+		{name: "no shared group", server: p256Server, setting: `tls_groups = ["X25519MLKEM768"]`},
+		{name: "no shared group does not fall back to http", server: p256Server, scheme: "http", setting: `tls_groups = ["X25519MLKEM768"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scheme := tc.scheme
+			if scheme == "" {
+				scheme = "https"
+			}
+			hosts, err := resolveHostsFile(t, fmt.Sprintf("[host.%q]\nskip_verify = true\n%s\n", scheme+"://"+tc.server, tc.setting))
+			if err != nil {
+				t.Fatal(err)
+			}
+			group, err := negotiatedGroup(hosts[0])
+			if tc.expected == 0 {
+				if err == nil {
+					t.Fatalf("expected handshake failure, negotiated %v", group)
+				}
+				if !strings.Contains(err.Error(), "handshake failure") {
+					t.Fatalf("expected handshake failure, got: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if group != tc.expected {
+				t.Fatalf("expected %v, negotiated %v", tc.expected, group)
+			}
+		})
+	}
+}
+
+func TestTLSGroupsPerHost(t *testing.T) {
+	first, second, third := newTLSGroupServer(t), newTLSGroupServer(t), newTLSGroupServer(t)
+	hosts, err := resolveHostsFile(t, fmt.Sprintf(`
+[host."https://%s"]
+  skip_verify = true
+  tls_groups = ["P-256"]
+[host."https://%s"]
+  skip_verify = true
+  tls_groups = ["X25519"]
+[host."https://%s"]
+  skip_verify = true
+`, first, second, third))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, expected := range []tls.CurveID{tls.CurveP256, tls.X25519, goDefaultGroup(t, third)} {
+		group, err := negotiatedGroup(hosts[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if group != expected {
+			t.Errorf("host %d: expected %v, negotiated %v", i, expected, group)
+		}
+	}
+}
+
+func TestTLSGroupsUnknown(t *testing.T) {
+	for _, name := range []string{"NotAGroup", "x25519", ""} {
+		t.Run(name, func(t *testing.T) {
+			_, err := resolveHostsFile(t, fmt.Sprintf("[host.\"https://mirror.test\"]\ntls_groups = [\"X25519\", %q]\n", name))
+			if err == nil {
+				t.Fatal("expected an error instead of falling back to the default groups")
+			}
+			if !strings.Contains(err.Error(), fmt.Sprintf("unsupported TLS group %q", name)) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestTLSGroupsInvalidType(t *testing.T) {
+	for _, prefix := range []string{"", "[host.\"https://mirror.test\"]\n"} {
+		for _, field := range []string{`tls_groups = "P-256"`, `tls_groups = ["P-256", 1]`, `TLS_GROUPS = "P-256"`, `tls_groups.foo = "P-256"`} {
+			_, err := resolveHostsFile(t, prefix+field+"\n")
+			if err == nil || !strings.Contains(err.Error(), "invalid tls_groups") {
+				t.Fatalf("expected tls_groups configuration error for %q, got %v", prefix+field, err)
+			}
+		}
+	}
+}
+
+func TestTLSGroupsIncompleteArray(t *testing.T) {
+	for _, prefix := range []string{"", "dial_timeout = 1\n", "[host.\"https://mirror.test\"]\n", "[host.\"https://mirror.test\"]\ndial_timeout = 1\n"} {
+		_, err := resolveHostsFile(t, prefix+`tls_groups = ["P-256"`)
+		if err == nil || !strings.Contains(err.Error(), "invalid syntax in") {
+			t.Fatalf("expected hosts.toml syntax error for %q, got %v", prefix, err)
+		}
+	}
+}
+
 func compareRegistryHost(j, k docker.RegistryHost) bool {
 	if j.Scheme != k.Scheme {
 		return false
@@ -590,7 +760,7 @@ func compareHostConfig(j, k hostConfig) bool {
 		return false
 	}
 
-	return true
+	return slices.Equal(j.tlsGroups, k.tlsGroups)
 }
 
 func printHostConfig(hc []hostConfig) string {
@@ -611,6 +781,7 @@ func printHostConfig(hc []hostConfig) string {
 		if hc[i].dialTimeout != nil {
 			fmt.Fprintf(b, "\t\tdial-timeout: %v\n", hc[i].dialTimeout)
 		}
+		fmt.Fprintf(b, "\t\ttls-groups: %q\n", hc[i].tlsGroups)
 	}
 	return b.String()
 }
