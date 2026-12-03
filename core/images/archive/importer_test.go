@@ -34,7 +34,7 @@ import (
 func TestImportIndexDockerSymlinkEntry(t *testing.T) {
 	layer := make([]byte, 1024) // An empty tar layer.
 	layerDigest := digest.FromBytes(layer)
-	config := []byte(fmt.Sprintf(`{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[%q]}}`, layerDigest))
+	config := []byte(fmt.Sprintf(`{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[%q,%q,%q]}}`, layerDigest, layerDigest, layerDigest))
 
 	ctx := t.Context()
 	store, err := local.NewStore(t.TempDir())
@@ -46,9 +46,11 @@ func TestImportIndexDockerSymlinkEntry(t *testing.T) {
 		name string
 		data []byte
 	}{
-		{"manifest.json", []byte(`[{"Config":"config.json","Layers":["alias/layer.tar"]}]`)},
+		{"manifest.json", []byte(`[{"Config":"config.json","Layers":["alias/layer.tar","./alias/layer.tar","other/layer.tar"]}]`)},
 		{"config.json", config},
 		{"layer.tar", layer},
+		{"other/layer.tar", layer},
+		{"other-target.tar", make([]byte, 1536)},
 	} {
 		require.NoError(t, tw.WriteHeader(&tar.Header{Name: entry.name, Mode: 0o644, Size: int64(len(entry.data))}))
 		_, err := tw.Write(entry.data)
@@ -56,6 +58,9 @@ func TestImportIndexDockerSymlinkEntry(t *testing.T) {
 	}
 	require.NoError(t, tw.WriteHeader(&tar.Header{
 		Name: "./alias/layer.tar", Typeflag: tar.TypeSymlink, Linkname: "../layer.tar",
+	}))
+	require.NoError(t, tw.WriteHeader(&tar.Header{
+		Name: "./other/layer.tar", Typeflag: tar.TypeSymlink, Linkname: "../other-target.tar",
 	}))
 	require.NoError(t, tw.Close())
 
@@ -72,6 +77,8 @@ func TestImportIndexDockerSymlinkEntry(t *testing.T) {
 	manifestBlob, err := content.ReadBlob(ctx, store, index.Manifests[0])
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(manifestBlob, &imported))
-	require.Len(t, imported.Layers, 1)
-	require.Equal(t, layerDigest, imported.Layers[0].Digest)
+	require.Len(t, imported.Layers, 3)
+	for _, layer := range imported.Layers {
+		require.Equal(t, layerDigest, layer.Digest)
+	}
 }

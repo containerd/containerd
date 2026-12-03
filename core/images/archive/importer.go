@@ -72,9 +72,10 @@ func ImportIndex(ctx context.Context, store content.Store, reader io.Reader, opt
 			RepoTags []string
 			Layers   []string
 		}
-		symlinks = make(map[string]string)
-		blobs    = make(map[string]ocispec.Descriptor)
-		iopts    importOpts
+		symlinks       = make(map[string]string)
+		symlinkAliases = make(map[string]string)
+		blobs          = make(map[string]ocispec.Descriptor)
+		iopts          importOpts
 	)
 
 	for _, o := range opts {
@@ -92,7 +93,10 @@ func ImportIndex(ctx context.Context, store content.Store, reader io.Reader, opt
 			return ocispec.Descriptor{}, err
 		}
 		if hdr.Typeflag == tar.TypeSymlink {
-			symlinks[path.Clean(hdr.Name)] = path.Join(path.Dir(hdr.Name), hdr.Linkname)
+			symlinks[hdr.Name] = path.Join(path.Dir(hdr.Name), hdr.Linkname)
+			if name := path.Clean(hdr.Name); name != hdr.Name {
+				symlinkAliases[name] = hdr.Name
+			}
 		}
 
 		//nolint:staticcheck // TypeRegA is deprecated but we may still receive an external tar with TypeRegA
@@ -153,6 +157,12 @@ func ImportIndex(ctx context.Context, store content.Store, reader io.Reader, opt
 			return ocispec.Descriptor{}, fmt.Errorf("no target for symlink layer from %q to %q", name, linkname)
 		}
 		blobs[name] = desc
+	}
+	// Keep exact names when a normalized symlink name would shadow an entry.
+	for alias, name := range symlinkAliases {
+		if _, ok := blobs[alias]; !ok {
+			blobs[alias] = blobs[name]
+		}
 	}
 
 	idx := ocispec.Index{
