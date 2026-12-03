@@ -56,13 +56,20 @@ func TestTransferImageExportCompletion(t *testing.T) {
 
 	ctx, cancel := testContext(t)
 	defer cancel()
+	platform := platforms.DefaultStrict()
+	// Other tests can discard the seed image's layers.
+	fixture, err := client.Fetch(ctx, testImage, containerd.WithPlatformMatcher(platform))
+	if err != nil {
+		t.Fatalf("fetch export fixture: %v", err)
+	}
+
 	ctx, timeout := context.WithTimeout(ctx, 15*time.Second)
 	defer timeout()
 
 	var expected bytes.Buffer
 	if err := client.Export(ctx, &expected,
-		imagearchive.WithImage(client.ImageService(), testImage),
-		imagearchive.WithPlatform(platforms.DefaultStrict()),
+		imagearchive.WithImage(client.ImageService(), fixture.Name),
+		imagearchive.WithPlatform(platform),
 	); err != nil {
 		t.Fatalf("local export: %v", err)
 	}
@@ -84,7 +91,7 @@ func TestTransferImageExportCompletion(t *testing.T) {
 	}
 	result := make(chan error, 1)
 	go func() {
-		source := image.NewStore("", image.WithExtraReference(testImage))
+		source := image.NewStore("", image.WithExtraReference(fixture.Name))
 		result <- client.Transfer(ctx, source, archive.NewImageExportStream(writer, ""))
 	}()
 
