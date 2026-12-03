@@ -18,6 +18,7 @@ package command
 
 import (
 	"context"
+	"errors"
 	"iter"
 	"os"
 	"path/filepath"
@@ -120,10 +121,14 @@ func dumpConfig(cliContext *cli.Context) error {
 
 func loadConfig(ctx context.Context, cliContext *cli.Context, config *srvconfig.Config) error {
 	path := cliContext.String("config")
-	// Only the implicit top-level config file is optional.
+	if cliContext.IsSet("config") && path == "" {
+		return errors.New("config path must not be empty")
+	}
+	// Only the implicit top-level config file is optional. Without it, only the
+	// default imports are loaded.
 	if !cliContext.IsSet("config") {
 		if _, err := os.Stat(path); os.IsNotExist(err) {
-			return nil
+			path = ""
 		}
 	}
 
