@@ -79,7 +79,14 @@ func FSMounts(m []mount.Mount) (View, error) {
 	if len(m) == 0 {
 		return nil, nil
 	}
-	return resolveMount(m[len(m)-1], m[:len(m)-1])
+	root := m[len(m)-1]
+	// A last mount with any other Target is a child mount, not the root of the view.
+	// Compare exactly: Target is resolved through symlinks in the parent mount
+	// when mounting, so a lexically-root path like "/link/.." may not be the root.
+	if root.Target != "" && root.Target != "/" {
+		return nil, fmt.Errorf("last mount targets %q, not the root: %w", root.Target, errdefs.ErrNotImplemented)
+	}
+	return resolveMount(root, m[:len(m)-1])
 }
 
 // resolveMount tries registered handlers first, then built-in handlers.
