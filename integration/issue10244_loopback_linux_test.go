@@ -18,13 +18,11 @@ package integration
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/containerd/containerd/v2/integration/images"
+	"github.com/containerd/containerd/v2/integration/internal/daemon"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
@@ -49,9 +47,7 @@ func TestIssue10244LoopbackV2(t *testing.T) {
 // checkLoopbackResult validates whether the loopback interface status within a container is UP
 func checkLoopbackResult(t *testing.T, useInternalLoopback bool) bool {
 	t.Logf("Create containerd config with 'use_internal_loopback' set to '%t'", useInternalLoopback)
-	workDir := t.TempDir()
-	configPath := filepath.Join(workDir, "config.toml")
-	ctrdConfig := fmt.Sprintf(`
+	ctrdConfig := fmt.Appendf(nil, `
 	version = 3
 
 	[plugins]
@@ -60,20 +56,15 @@ func checkLoopbackResult(t *testing.T, useInternalLoopback bool) bool {
 		use_internal_loopback = %t`,
 		useInternalLoopback)
 
-	err := os.WriteFile(configPath, []byte(ctrdConfig), 0600)
-	require.NoError(t, err)
-
 	t.Logf("Start containerd")
-	currentProc := newCtrdProc(t, "containerd", workDir, nil)
-	require.NoError(t, currentProc.isReady())
+	ctrd := daemon.Run(t, daemon.Config{
+		Dir:        t.TempDir(),
+		ConfigTOML: ctrdConfig,
+	}, daemon.CRIReady)
 
 	t.Cleanup(func() {
 		t.Log("Cleanup all the pods")
-		cleanupPods(t, currentProc.criRuntimeService(t))
-
-		t.Log("Stop containerd process")
-		require.NoError(t, currentProc.kill(syscall.SIGTERM))
-		require.NoError(t, currentProc.wait(5*time.Minute))
+		cleanupPods(t, newCRIRuntimeService(t, ctrd.Address()))
 	})
 
 	var (
@@ -81,10 +72,10 @@ func checkLoopbackResult(t *testing.T, useInternalLoopback bool) bool {
 		containerName = "test-container-loopback-v2"
 	)
 
-	pullImagesByCRI(t, currentProc.criImageService(t), testImage)
+	pullImagesByCRI(t, newCRIImageService(t, ctrd.Address()), testImage)
 
 	t.Log("Create a pod with a container that checks the loopback status")
-	podCtx := newPodTCtx(t, currentProc.criRuntimeService(t), "container-exec-lo-test", "sandbox")
+	podCtx := newPodTCtx(t, newCRIRuntimeService(t, ctrd.Address()), "container-exec-lo-test", "sandbox")
 	cnID := podCtx.createContainer(
 		containerName,
 		testImage,

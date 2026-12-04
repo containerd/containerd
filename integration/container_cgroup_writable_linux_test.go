@@ -19,38 +19,29 @@ package integration
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/containerd/cgroups/v3"
 	"github.com/containerd/containerd/v2/integration/images"
+	"github.com/containerd/containerd/v2/integration/internal/daemon"
 	"github.com/containerd/containerd/v2/integration/remote"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
-func newContainerdProcess(t *testing.T, cgroupWritable bool) *ctrdProc {
-	configDir := t.TempDir()
-	configPath := filepath.Join(configDir, "config.toml")
-	config := fmt.Sprintf(`
+func newContainerdProcess(t *testing.T, cgroupWritable bool) *daemon.Daemon {
+	return daemon.Run(t, daemon.Config{
+		Dir: t.TempDir(),
+		ConfigTOML: fmt.Appendf(nil, `
 version = 3
 
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc]
   cgroup_writable = %t
 `,
-		cgroupWritable)
-
-	err := os.WriteFile(configPath, []byte(config), 0600)
-	require.NoError(t, err)
-
-	currentProc := newCtrdProc(t, "containerd", configDir, nil)
-	require.NoError(t, currentProc.isReady())
-
-	return currentProc
+			cgroupWritable),
+	}, daemon.CRIReady)
 }
 
 func TestContainerCgroupWritable(t *testing.T) {
@@ -74,22 +65,19 @@ func TestContainerCgroupWritable(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			currentProc := newContainerdProcess(t, testCase.cgroupWritable)
+			ctrd := newContainerdProcess(t, testCase.cgroupWritable)
 
 			// Get the runtime service
-			runtimeService, err := remote.NewRuntimeService(currentProc.grpcAddress(), 1*time.Minute)
+			runtimeService, err := remote.NewRuntimeService(ctrd.Address(), 1*time.Minute)
 			require.NoError(t, err)
 
 			t.Cleanup(func() {
 				cleanupPods(t, runtimeService)
 				assert.NoError(t, runtimeService.Close(context.Background()))
-				t.Log("Stopping containerd process")
-				require.NoError(t, currentProc.kill(syscall.SIGTERM))
-				require.NoError(t, currentProc.wait(5*time.Minute))
 			})
 
 			imageName := images.Get(images.BusyBox)
-			pullImagesByCRI(t, currentProc.criImageService(t), imageName)
+			pullImagesByCRI(t, newCRIImageService(t, ctrd.Address()), imageName)
 
 			// Create a test sandbox
 			sbConfig := &runtime.PodSandboxConfig{
