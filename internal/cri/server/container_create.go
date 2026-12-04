@@ -41,6 +41,7 @@ import (
 	cio "github.com/containerd/containerd/v2/internal/cri/io"
 	crilabels "github.com/containerd/containerd/v2/internal/cri/labels"
 	customopts "github.com/containerd/containerd/v2/internal/cri/opts"
+	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
 	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
 	"github.com/containerd/containerd/v2/internal/cri/util"
@@ -56,7 +57,25 @@ func init() {
 }
 
 // CreateContainer creates a new container in the given PodSandbox.
-func (c *criService) CreateContainer(ctx context.Context, r *runtime.CreateContainerRequest) (_ *runtime.CreateContainerResponse, retErr error) {
+func (c *criService) CreateContainer(ctx context.Context, r *runtime.CreateContainerRequest) (*runtime.CreateContainerResponse, error) {
+	sb, err := c.sandboxStore.Get(r.GetPodSandboxId())
+	if err != nil {
+		return c.createContainerFromCRI(ctx, r, false, "")
+	}
+	var response *runtime.CreateContainerResponse
+	err = c.withPodResource(ctx, sb.ID, func(ctx context.Context) error {
+		var err error
+		response, err = c.createContainerFromCRI(ctx, r, false, "")
+		return err
+	})
+	return response, err
+}
+
+func (c *criService) createContainerForRestore(ctx context.Context, r *runtime.CreateContainerRequest, id string) (*runtime.CreateContainerResponse, error) {
+	return c.createContainerFromCRI(ctx, r, true, id)
+}
+
+func (c *criService) createContainerFromCRI(ctx context.Context, r *runtime.CreateContainerRequest, restorePending bool, id string) (_ *runtime.CreateContainerResponse, retErr error) {
 	span := tracing.SpanFromContext(ctx)
 	config := r.GetConfig()
 	log.G(ctx).Debugf("Container config %+v", config)
@@ -94,7 +113,9 @@ func (c *criService) CreateContainer(ctx context.Context, r *runtime.CreateConta
 	// Generate unique id and name for the container and reserve the name.
 	// Reserve the container name to avoid concurrent `CreateContainer` request creating
 	// the same container.
-	id := util.GenerateID()
+	if id == "" {
+		id = util.GenerateID()
+	}
 	metadata := config.GetMetadata()
 	if metadata == nil {
 		return nil, errors.New("container config must include metadata")
@@ -134,6 +155,9 @@ func (c *criService) CreateContainer(ctx context.Context, r *runtime.CreateConta
 		SandboxID: sandboxID,
 		Config:    config,
 	}
+	if restorePending {
+		meta.PodRestoreOperationID = podoperation.ID(ctx)
+	}
 
 	// Prepare container image snapshot. For container, the image should have
 	// been pulled before creating the container, so do not ensure the image.
@@ -168,6 +192,7 @@ func (c *criService) CreateContainer(ctx context.Context, r *runtime.CreateConta
 			containerdImage:       &containerdImage,
 			meta:                  &meta,
 			start:                 time.Now(),
+			restorePending:        restorePending,
 		},
 	)
 	if err != nil {
@@ -193,6 +218,7 @@ type createContainerRequest struct {
 	containerdImage       *containerd.Image
 	meta                  *containerstore.Metadata
 	start                 time.Time
+	restorePending        bool
 	// sandboxSpec is the spec returned by the sandbox controller on start. It is
 	// only loaded for sandboxes without a process (sandboxPid == 0), where it is
 	// the source of the pod namespace paths and shared file mounts.
@@ -431,7 +457,10 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
 		}
 	}()
 
-	status := containerstore.Status{CreatedAt: time.Now().UnixNano()}
+	status := containerstore.Status{
+		CreatedAt:      time.Now().UnixNano(),
+		RestorePending: r.restorePending,
+	}
 	status = copyResourcesToStatus(spec, status)
 	container, err := containerstore.NewContainer(*r.meta,
 		containerstore.WithStatus(status, containerRootDir),

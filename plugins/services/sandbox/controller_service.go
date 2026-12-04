@@ -92,12 +92,15 @@ type controllerService struct {
 	sc        map[string]sandbox.Controller
 	publisher events.Publisher
 	api.UnimplementedControllerServer
+	api.UnimplementedCheckpointServer
 }
 
 var _ api.ControllerServer = (*controllerService)(nil)
+var _ api.CheckpointServer = (*controllerService)(nil)
 
 func (s *controllerService) Register(server *grpc.Server) error {
 	api.RegisterControllerServer(server, s)
+	api.RegisterCheckpointServer(server, s)
 	return nil
 }
 
@@ -112,6 +115,11 @@ func (s *controllerService) getController(name string) (sandbox.Controller, erro
 }
 
 func (s *controllerService) Create(ctx context.Context, req *api.ControllerCreateRequest) (*api.ControllerCreateResponse, error) {
+	if prepare := req.GetPrepareRestore(); prepare != nil {
+		if err := sandbox.ValidateOperationID(prepare.GetOperationID()); err != nil {
+			return nil, errgrpc.ToGRPC(err)
+		}
+	}
 	ctx = log.WithLogger(ctx, log.G(ctx).WithFields(log.Fields{
 		"sandbox_id": req.GetSandboxID(),
 		"sandboxer":  req.GetSandboxer(),
@@ -129,12 +137,16 @@ func (s *controllerService) Create(ctx context.Context, req *api.ControllerCreat
 	} else {
 		sb = sandbox.Sandbox{ID: req.GetSandboxID()}
 	}
-	err = ctrl.Create(ctx, sb,
+	createOpts := []sandbox.CreateOpt{
 		sandbox.WithOptions(req.GetOptions()),
 		sandbox.WithNetNSPath(req.GetNetnsPath()),
 		sandbox.WithRootFS(mount.FromProto(req.GetRootfs())),
 		sandbox.WithAnnotations(req.GetAnnotations()),
-	)
+	}
+	if restore := req.GetPrepareRestore(); restore != nil {
+		createOpts = append(createOpts, sandbox.WithPrepareRestore(sandbox.PrepareRestoreFromProto(restore)))
+	}
+	err = ctrl.Create(ctx, sb, createOpts...)
 	if err != nil {
 		return &api.ControllerCreateResponse{}, errgrpc.ToGRPC(err)
 	}
@@ -282,6 +294,144 @@ func (s *controllerService) Update(
 		return &api.ControllerUpdateResponse{}, errgrpc.ToGRPC(err)
 	}
 	return &api.ControllerUpdateResponse{}, nil
+}
+
+func (s *controllerService) PrepareRestoreContainers(ctx context.Context, req *api.ControllerPrepareRestoreContainersRequest) (*api.ControllerPrepareRestoreContainersResponse, error) {
+	if err := sandbox.ValidateOperationID(req.GetOperationID()); err != nil {
+		return nil, errgrpc.ToGRPC(err)
+	}
+	ctrl, err := s.getCheckpointController(req.GetSandboxer())
+	if err != nil {
+		return nil, errgrpc.ToGRPC(err)
+	}
+	result, err := ctrl.PrepareRestoreContainers(ctx, req.GetSandboxID(), restoreOptionsFromRequest(req))
+	if err != nil {
+		return nil, errgrpc.ToGRPC(err)
+	}
+	response := &api.ControllerPrepareRestoreContainersResponse{
+		Containers: make([]*api.ControllerRestoredContainer, 0, len(result.RestoredContainers)),
+	}
+	for _, container := range result.RestoredContainers {
+		response.Containers = append(response.Containers, &api.ControllerRestoredContainer{
+			ID:                  container.ID,
+			Name:                container.Name,
+			TaskCheckpointImage: container.TaskCheckpointImage,
+		})
+	}
+	return response, nil
+}
+
+func (s *controllerService) getCheckpointController(name string) (sandbox.CheckpointController, error) {
+	ctrl, err := s.getController(name)
+	if err != nil {
+		return nil, err
+	}
+	checkpoint, ok := ctrl.(sandbox.CheckpointController)
+	if !ok {
+		return nil, fmt.Errorf("sandbox controller %q does not support checkpoint and restore: %w", name, errdefs.ErrNotImplemented)
+	}
+	return checkpoint, nil
+}
+
+func restoreOptionsFromRequest(req *api.ControllerPrepareRestoreContainersRequest) sandbox.PodRestoreOptions {
+	return sandbox.PodRestoreOptions{
+		OperationID:    req.GetOperationID(),
+		CheckpointPath: req.GetCheckpointPath(),
+		SandboxConfig:  req.GetSandboxConfig(),
+		Containers:     restoreContainersFromProto(req.GetContainers()),
+		Options:        req.GetOptions(),
+	}
+}
+
+func restoreContainersFromProto(containers []*api.ControllerRestoreContainer) []sandbox.PodRestoreContainer {
+	result := make([]sandbox.PodRestoreContainer, 0, len(containers))
+	for _, container := range containers {
+		result = append(result, sandbox.PodRestoreContainer{
+			ImageRef: container.GetImageRef(),
+			ID:       container.GetID(),
+			Name:     container.GetName(),
+			Config:   container.GetConfig(),
+		})
+	}
+	return result
+}
+
+func (s *controllerService) cancelOperation(ctx context.Context, req *api.ControllerCancelOperationRequest, restore bool) (*api.ControllerCancelOperationResponse, error) {
+	if err := sandbox.ValidateOperationID(req.GetOperationID()); err != nil {
+		return nil, errgrpc.ToGRPC(err)
+	}
+	ctrl, err := s.getController(req.GetSandboxer())
+	if err != nil {
+		return nil, errgrpc.ToGRPC(err)
+	}
+	operations, ok := ctrl.(sandbox.CheckpointOperationController)
+	if !ok {
+		return nil, errgrpc.ToGRPC(errdefs.ErrNotImplemented)
+	}
+	if restore {
+		err = operations.CancelRestore(ctx, req.GetSandboxID(), req.GetOperationID())
+	} else {
+		err = operations.CancelCheckpoint(ctx, req.GetSandboxID(), req.GetOperationID())
+	}
+	if err != nil {
+		return nil, errgrpc.ToGRPC(err)
+	}
+	return &api.ControllerCancelOperationResponse{}, nil
+}
+
+func (s *controllerService) CancelCheckpoint(ctx context.Context, req *api.ControllerCancelOperationRequest) (*api.ControllerCancelOperationResponse, error) {
+	return s.cancelOperation(ctx, req, false)
+}
+
+func (s *controllerService) CancelRestore(ctx context.Context, req *api.ControllerCancelOperationRequest) (*api.ControllerCancelOperationResponse, error) {
+	return s.cancelOperation(ctx, req, true)
+}
+
+func (s *controllerService) quiesceOperation(ctx context.Context, req *api.ControllerCancelOperationRequest, restore bool) (*api.ControllerCancelOperationResponse, error) {
+	if err := sandbox.ValidateOperationID(req.GetOperationID()); err != nil {
+		return nil, errgrpc.ToGRPC(err)
+	}
+	ctrl, err := s.getController(req.GetSandboxer())
+	if err != nil {
+		return nil, errgrpc.ToGRPC(err)
+	}
+	operations, ok := ctrl.(sandbox.CheckpointQuiesceController)
+	if !ok {
+		return nil, errgrpc.ToGRPC(errdefs.ErrNotImplemented)
+	}
+	if restore {
+		err = operations.QuiesceRestore(ctx, req.GetSandboxID(), req.GetOperationID())
+	} else {
+		err = operations.QuiesceCheckpoint(ctx, req.GetSandboxID(), req.GetOperationID())
+	}
+	if err != nil {
+		return nil, errgrpc.ToGRPC(err)
+	}
+	return &api.ControllerCancelOperationResponse{}, nil
+}
+
+func (s *controllerService) QuiesceCheckpoint(ctx context.Context, req *api.ControllerCancelOperationRequest) (*api.ControllerCancelOperationResponse, error) {
+	return s.quiesceOperation(ctx, req, false)
+}
+
+func (s *controllerService) QuiesceRestore(ctx context.Context, req *api.ControllerCancelOperationRequest) (*api.ControllerCancelOperationResponse, error) {
+	return s.quiesceOperation(ctx, req, true)
+}
+
+func (s *controllerService) Capabilities(ctx context.Context, req *api.ControllerCheckpointCapabilitiesRequest) (*api.ControllerCheckpointCapabilitiesResponse, error) {
+	ctrl, err := s.getController(req.GetSandboxer())
+	if err != nil {
+		return nil, errgrpc.ToGRPC(err)
+	}
+	provider, ok := ctrl.(sandbox.CheckpointCapabilityController)
+	if !ok {
+		return &api.ControllerCheckpointCapabilitiesResponse{}, nil
+	}
+	capabilities, err := provider.CheckpointCapabilities(ctx, sandbox.RuntimeOpts{Name: req.GetRuntimeName(), Options: req.GetRuntimeOptions()}, req.GetRuntimeHandler(), req.GetSandboxID())
+	if err != nil {
+		return nil, errgrpc.ToGRPC(err)
+	}
+	return &api.ControllerCheckpointCapabilitiesResponse{Capabilities: capabilities.ToProto()}, nil
 }
 
 func (s *controllerService) Checkpoint(ctx context.Context, req *api.ControllerCheckpointRequest) (*api.ControllerCheckpointResponse, error) {

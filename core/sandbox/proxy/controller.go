@@ -40,9 +40,27 @@ type remoteSandboxController struct {
 
 var _ sandbox.Controller = (*remoteSandboxController)(nil)
 
-// NewSandboxController creates a client for a sandbox controller
+type remoteCheckpointSandboxController struct {
+	*remoteSandboxController
+	checkpoint api.CheckpointClient
+}
+
+var _ sandbox.Controller = (*remoteCheckpointSandboxController)(nil)
+var _ sandbox.CheckpointController = (*remoteCheckpointSandboxController)(nil)
+
+// NewSandboxController creates a client for a sandbox controller.
 func NewSandboxController(client api.ControllerClient, name string) sandbox.Controller {
 	return &remoteSandboxController{client: client, sandboxerName: name}
+}
+
+// NewSandboxControllerWithCheckpoint connects the optional checkpoint service
+// without changing the established Controller constructor or wire service.
+func NewSandboxControllerWithCheckpoint(client api.ControllerClient, name string, checkpoint api.CheckpointClient) sandbox.Controller {
+	controller := &remoteSandboxController{client: client, sandboxerName: name}
+	if checkpoint == nil {
+		return controller
+	}
+	return &remoteCheckpointSandboxController{remoteSandboxController: controller, checkpoint: checkpoint}
 }
 
 func (s *remoteSandboxController) Create(ctx context.Context, sandboxInfo sandbox.Sandbox, opts ...sandbox.CreateOpt) error {
@@ -61,7 +79,7 @@ func (s *remoteSandboxController) Create(ctx context.Context, sandboxInfo sandbo
 		}).Warn("runtime path is not forwarded to a remote sandbox controller, which resolves the runtime name instead")
 	}
 	apiSandbox := sandbox.ToProto(&sandboxInfo)
-	_, err := s.client.Create(ctx, &api.ControllerCreateRequest{
+	req := &api.ControllerCreateRequest{
 		SandboxID:   sandboxInfo.ID,
 		Rootfs:      mount.ToProto(options.Rootfs),
 		Options:     typeurl.MarshalProto(options.Options),
@@ -69,7 +87,9 @@ func (s *remoteSandboxController) Create(ctx context.Context, sandboxInfo sandbo
 		Annotations: options.Annotations,
 		Sandbox:     apiSandbox,
 		Sandboxer:   s.sandboxerName,
-	})
+	}
+	req.PrepareRestore = options.PrepareRestore.ToProto()
+	_, err := s.client.Create(ctx, req)
 	if err != nil {
 		return errgrpc.ToNative(err)
 	}
@@ -231,6 +251,100 @@ func (s *remoteSandboxController) Update(
 		return errgrpc.ToNative(err)
 	}
 	return nil
+}
+
+func (s *remoteCheckpointSandboxController) CheckpointPod(ctx context.Context, id string, opts sandbox.PodCheckpointOptions) error {
+	generic, err := opts.SandboxOptions()
+	if err != nil {
+		return err
+	}
+	_, err = s.remoteSandboxController.Checkpoint(ctx, id, generic)
+	return err
+}
+
+func (s *remoteCheckpointSandboxController) PrepareRestoreContainers(ctx context.Context, sandboxID string, opts sandbox.PodRestoreOptions) (sandbox.PodRestoreResult, error) {
+	if err := sandbox.ValidateOperationID(opts.OperationID); err != nil {
+		return sandbox.PodRestoreResult{}, err
+	}
+	containers := restoreContainersToProto(opts.Containers)
+	resp, err := s.checkpoint.PrepareRestoreContainers(ctx, &api.ControllerPrepareRestoreContainersRequest{
+		OperationID:    opts.OperationID,
+		SandboxID:      sandboxID,
+		CheckpointPath: opts.CheckpointPath,
+		SandboxConfig:  typeurl.MarshalProto(opts.SandboxConfig),
+		Containers:     containers,
+		Options:        opts.Options,
+		Sandboxer:      s.sandboxerName,
+	})
+	if err != nil {
+		return sandbox.PodRestoreResult{}, errgrpc.ToNative(err)
+	}
+	result := sandbox.PodRestoreResult{
+		RestoredContainers: make([]sandbox.RestoredContainer, 0, len(resp.GetContainers())),
+	}
+	for _, container := range resp.GetContainers() {
+		result.RestoredContainers = append(result.RestoredContainers, sandbox.RestoredContainer{
+			ID:                  container.GetID(),
+			Name:                container.GetName(),
+			TaskCheckpointImage: container.GetTaskCheckpointImage(),
+		})
+	}
+	return result, nil
+}
+
+func restoreContainersToProto(containers []sandbox.PodRestoreContainer) []*api.ControllerRestoreContainer {
+	result := make([]*api.ControllerRestoreContainer, 0, len(containers))
+	for _, container := range containers {
+		result = append(result, &api.ControllerRestoreContainer{
+			ImageRef: container.ImageRef,
+			ID:       container.ID,
+			Name:     container.Name,
+			Config:   typeurl.MarshalProto(container.Config),
+		})
+	}
+	return result
+}
+
+// Backend support is checked for the selected runtime through Capabilities.
+func (s *remoteCheckpointSandboxController) PodOperationCancellationSupported() bool { return true }
+
+func (s *remoteCheckpointSandboxController) QuiesceCheckpoint(ctx context.Context, sandboxID, operationID string) error {
+	_, err := s.checkpoint.QuiesceCheckpoint(ctx, &api.ControllerCancelOperationRequest{
+		SandboxID: sandboxID, OperationID: operationID, Sandboxer: s.sandboxerName,
+	})
+	return errgrpc.ToNative(err)
+}
+
+func (s *remoteCheckpointSandboxController) QuiesceRestore(ctx context.Context, sandboxID, operationID string) error {
+	_, err := s.checkpoint.QuiesceRestore(ctx, &api.ControllerCancelOperationRequest{
+		SandboxID: sandboxID, OperationID: operationID, Sandboxer: s.sandboxerName,
+	})
+	return errgrpc.ToNative(err)
+}
+
+func (s *remoteCheckpointSandboxController) CancelCheckpoint(ctx context.Context, sandboxID, operationID string) error {
+	_, err := s.checkpoint.CancelCheckpoint(ctx, &api.ControllerCancelOperationRequest{
+		SandboxID: sandboxID, OperationID: operationID, Sandboxer: s.sandboxerName,
+	})
+	return errgrpc.ToNative(err)
+}
+
+func (s *remoteCheckpointSandboxController) CancelRestore(ctx context.Context, sandboxID, operationID string) error {
+	_, err := s.checkpoint.CancelRestore(ctx, &api.ControllerCancelOperationRequest{
+		SandboxID: sandboxID, OperationID: operationID, Sandboxer: s.sandboxerName,
+	})
+	return errgrpc.ToNative(err)
+}
+
+func (s *remoteCheckpointSandboxController) CheckpointCapabilities(ctx context.Context, runtime sandbox.RuntimeOpts, handler, sandboxID string) (sandbox.CheckpointCapabilities, error) {
+	response, err := s.checkpoint.Capabilities(ctx, &api.ControllerCheckpointCapabilitiesRequest{
+		Sandboxer: s.sandboxerName, RuntimeName: runtime.Name, RuntimeHandler: handler, SandboxID: sandboxID,
+		RuntimeOptions: typeurl.MarshalProto(runtime.Options),
+	})
+	if err != nil {
+		return sandbox.CheckpointCapabilities{}, errgrpc.ToNative(err)
+	}
+	return sandbox.CheckpointCapabilitiesFromProto(response.GetCapabilities()), nil
 }
 
 func (s *remoteSandboxController) Checkpoint(ctx context.Context, sandboxID string, opts sandbox.CheckpointOptions) (sandbox.CheckpointResult, error) {

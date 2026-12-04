@@ -147,6 +147,16 @@ type criService struct {
 	// containerNameIndex stores all container names and make sure each
 	// name is unique.
 	containerNameIndex *registrar.Registrar
+	// containerCheckpointsInProgress prevents Pod and standalone container
+	// checkpoint calls from sharing a container's checkpoint scratch state.
+	containerCheckpointsInProgress sync.Map
+	podOperations                  sync.Map
+	podOperationCleanups           sync.Map
+	podOperationLifecycle          sync.Once
+	podOperationContext            context.Context
+	podOperationCancel             context.CancelFunc
+	podOperationLifecycleLock      sync.Mutex
+	podOperationWorkers            sync.WaitGroup
 	// netPlugin is used to setup and teardown network when run/stop pod sandbox.
 	netPlugin map[string]cni.CNI
 	// client is an instance of the containerd client
@@ -293,6 +303,16 @@ func NewCRIService(options *CRIServiceOptions) (CRIService, runtime.RuntimeServi
 		UserNamespacesHostNetwork: goruntime.GOOS == "linux",
 	}
 
+	// The built-in controller must preserve upper journal ownership before its
+	// exit handler deletes the shim; it must not call back into CRI removal.
+	for _, controller := range options.SandboxControllers {
+		if owner, ok := controller.(interface {
+			SetPodOperationRetirer(func(context.Context, string) (bool, error))
+		}); ok {
+			owner.SetPodOperationRetirer(c.retireSandboxTask)
+		}
+	}
+
 	return c, c, nil
 }
 
@@ -364,6 +384,15 @@ func (c *criService) Run(ready func()) error {
 		return fmt.Errorf("failed to set up NRI for CRI service: %w", err)
 	}
 
+	// Restore rollback needs recovered stores, CNI and NRI, but must finish
+	// before CRI accepts requests. Run it even when checkpointing is disabled.
+	if err := c.recoverPodRestores(ctrdutil.NamespacedContext()); err != nil {
+		return fmt.Errorf("failed to recover Pod restores: %w", err)
+	}
+	if err := c.recoverPodOperations(ctrdutil.NamespacedContext()); err != nil {
+		log.L.WithError(err).Error("Failed to recover Pod operation ownership")
+	}
+
 	// Set the server as initialized. GRPC services could start serving traffic.
 	c.initialized.Store(true)
 	ready()
@@ -403,6 +432,7 @@ func (c *criService) Run(ready func()) error {
 // Close stops the CRI service.
 // TODO(random-liu): Make close synchronous.
 func (c *criService) Close() error {
+	c.stopPodOperationRecovery()
 	log.L.Info("Stop CRI service")
 	for name, h := range c.cniNetConfMonitor {
 		if err := h.stop(); err != nil {

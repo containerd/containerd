@@ -1575,7 +1575,15 @@ func TestCDIInjections(t *testing.T) {
 	testPid := uint32(1234)
 	containerConfig, sandboxConfig, imageConfig, specCheck := getCreateContainerTestData()
 	ociRuntime := config.Runtime{}
+	deviceMode := os.FileMode(0660)
 	c := newTestCRIService()
+	c.config.RootDir = t.TempDir()
+	c.config.StateDir = t.TempDir()
+	require.NoError(t, os.MkdirAll(c.getSandboxDevShm(testSandboxID), 0755))
+	require.NoError(t, os.MkdirAll(c.getSandboxRootDir(testSandboxID), 0755))
+	for _, path := range []string{c.getSandboxHostname(testSandboxID), c.getSandboxHosts(testSandboxID), c.getResolvPath(testSandboxID)} {
+		require.NoError(t, os.WriteFile(path, nil, 0644))
+	}
 	testContainer := &containers.Container{ID: "64ddfe361f0099f8d59075398feeb3dcb3863b6851df7b946744755066c03e9d"}
 	ctx := context.Background()
 
@@ -1635,6 +1643,7 @@ devices:
           type: b
           major: 7
           minor: 8
+          fileMode: 0660
       env:
         - FOO=injected
 containerEdits:
@@ -1652,6 +1661,7 @@ devices:
           type: b
           major: 7
           minor: 9
+          fileMode: 0660
       env:
         - BAR=injected
 containerEdits:
@@ -1665,16 +1675,18 @@ containerEdits:
 			},
 			expectDevices: []runtimespec.LinuxDevice{
 				{
-					Path:  "/dev/loop8",
-					Type:  "b",
-					Major: 7,
-					Minor: 8,
+					Path:     "/dev/loop8",
+					Type:     "b",
+					Major:    7,
+					Minor:    8,
+					FileMode: &deviceMode,
 				},
 				{
-					Path:  "/dev/loop9",
-					Type:  "b",
-					Major: 7,
-					Minor: 9,
+					Path:     "/dev/loop9",
+					Type:     "b",
+					Major:    7,
+					Minor:    9,
+					FileMode: &deviceMode,
 				},
 			},
 			expectEnv: []string{
@@ -1697,6 +1709,7 @@ devices:
           type: b
           major: 7
           minor: 8
+          fileMode: 0660
       env:
         - FOO=injected
 containerEdits:
@@ -1714,6 +1727,7 @@ devices:
           type: b
           major: 7
           minor: 9
+          fileMode: 0660
       env:
         - BAR=injected
 containerEdits:
@@ -1727,16 +1741,18 @@ containerEdits:
 			},
 			expectDevices: []runtimespec.LinuxDevice{
 				{
-					Path:  "/dev/loop8",
-					Type:  "b",
-					Major: 7,
-					Minor: 8,
+					Path:     "/dev/loop8",
+					Type:     "b",
+					Major:    7,
+					Minor:    8,
+					FileMode: &deviceMode,
 				},
 				{
-					Path:  "/dev/loop9",
-					Type:  "b",
-					Major: 7,
-					Minor: 9,
+					Path:     "/dev/loop9",
+					Type:     "b",
+					Major:    7,
+					Minor:    9,
+					FileMode: &deviceMode,
 				},
 			},
 			expectEnv: []string{
@@ -1759,6 +1775,7 @@ devices:
           type: b
           major: 7
           minor: 8
+          fileMode: 0660
       env:
         - FOO=injected
 containerEdits:
@@ -1776,6 +1793,7 @@ devices:
           type: b
           major: 7
           minor: 9
+          fileMode: 0660
       env:
         - BAR=injected
 containerEdits:
@@ -1793,6 +1811,7 @@ devices:
           type: b
           major: 7
           minor: 10
+          fileMode: 0660
       env:
         - FOO3=injected
 containerEdits:
@@ -1810,6 +1829,7 @@ devices:
           type: b
           major: 7
           minor: 11
+          fileMode: 0660
       env:
         - BAR4=injected
 containerEdits:
@@ -1828,28 +1848,32 @@ containerEdits:
 			},
 			expectDevices: []runtimespec.LinuxDevice{
 				{
-					Path:  "/dev/loop8",
-					Type:  "b",
-					Major: 7,
-					Minor: 8,
+					Path:     "/dev/loop8",
+					Type:     "b",
+					Major:    7,
+					Minor:    8,
+					FileMode: &deviceMode,
 				},
 				{
-					Path:  "/dev/loop9",
-					Type:  "b",
-					Major: 7,
-					Minor: 9,
+					Path:     "/dev/loop9",
+					Type:     "b",
+					Major:    7,
+					Minor:    9,
+					FileMode: &deviceMode,
 				},
 				{
-					Path:  "/dev/loop10",
-					Type:  "b",
-					Major: 7,
-					Minor: 10,
+					Path:     "/dev/loop10",
+					Type:     "b",
+					Major:    7,
+					Minor:    10,
+					FileMode: &deviceMode,
 				},
 				{
-					Path:  "/dev/loop11",
-					Type:  "b",
-					Major: 7,
-					Minor: 11,
+					Path:     "/dev/loop11",
+					Type:     "b",
+					Major:    7,
+					Minor:    11,
+					FileMode: &deviceMode,
 				},
 			},
 			expectEnv: []string{
@@ -1880,7 +1904,7 @@ containerEdits:
 			err = injectFun(ctx, nil, testContainer, spec)
 			assert.Equal(t, test.expectError, err != nil)
 
-			if err != nil {
+			if err == nil {
 				if test.expectEnv != nil {
 					for _, expectedEnv := range test.expectEnv {
 						assert.Contains(t, spec.Process.Env, expectedEnv)

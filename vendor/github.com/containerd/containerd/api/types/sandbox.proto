@@ -23,6 +23,37 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/containerd/containerd/api/types;types";
 
+// SandboxPrepareRestoreOptions contains the runtime-independent information
+// needed to prepare a sandbox before StartSandbox during a restore.
+message SandboxPrepareRestoreOptions {
+  string checkpoint_path = 1;
+  map<string, string> options = 2;
+  // Identifies the restore before the destination sandbox or shim exists.
+  string operation_id = 3;
+  google.protobuf.Any sandbox_config = 4;
+  repeated SandboxRestoreContainer containers = 5;
+  string runtime_handler = 6;
+}
+
+// Destination configuration is known before container IDs are allocated.
+message SandboxRestoreContainer {
+  string name = 1;
+  google.protobuf.Any config = 2;
+  string image_ref = 3;
+}
+
+// Capabilities apply to the selected runtime and its options, not all handlers
+// served by the same controller. Unset fields mean unsupported.
+message SandboxCheckpointCapabilities {
+  bool checkpoint = 1;
+  bool restore = 2;
+  bool operation_cancellation = 3;
+  bool prepare_restore = 4;
+  bool deferred_start = 5;
+  // Checkpoint bulk writes, scratch and error logs stay on caller-owned storage.
+  bool checkpoint_storage_isolation = 6;
+}
+
 // Sandbox represents a sandbox metadata object that keeps all info required by controller to
 // work with a particular instance.
 message Sandbox {
@@ -73,4 +104,16 @@ message RestoreSandboxContainer {
   string name = 2;
   // Spec is the OCI runtime spec of the container in the restored sandbox.
   google.protobuf.Any spec = 3;
+}
+
+// PodCheckpointMetadata transports CRI-owned data through the sandbox
+// checkpoint extension. Container IDs match the selection in the request.
+message PodCheckpointMetadata {
+  string operation_id = 1;
+  google.protobuf.Any sandbox_config = 2;
+  message Container {
+    google.protobuf.Any config = 1;
+    google.protobuf.Any status = 2;
+  }
+  map<string, Container> containers = 3;
 }

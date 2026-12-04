@@ -20,10 +20,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/images"
+	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
 	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
+	shimoperation "github.com/containerd/containerd/v2/pkg/shim/podoperation"
 	"github.com/containerd/containerd/v2/pkg/tracing"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
@@ -44,6 +48,48 @@ func (c *criService) RemoveContainer(ctx context.Context, r *runtime.RemoveConta
 		log.G(ctx).Tracef("RemoveContainer called for container %q that does not exist", ctrID)
 		return &runtime.RemoveContainerResponse{}, nil
 	}
+	lifetimeID := container.PodRestoreOperationID
+	if lifetimeID == "" {
+		if sb, err := c.sandboxStore.Get(container.SandboxID); err == nil {
+			lifetimeID = sb.PodRestoreOperationID
+		}
+	}
+	if lifetimeID != "" {
+		ctx = shimoperation.With(ctx, shimoperation.Restore, lifetimeID)
+	}
+	removing := false
+	defer func() {
+		if retErr != nil && removing {
+			if err := resetContainerRemoving(container); err != nil {
+				log.G(ctx).WithError(err).Errorf("failed to reset removing state for container %q", container.ID)
+			}
+		}
+	}()
+	if container.PodRestoreOperationID != "" {
+		if err := container.Status.Update(func(status containerstore.Status) (containerstore.Status, error) {
+			if status.Starting || status.Removing {
+				return status, fmt.Errorf("container %q is being started or removed: %w", container.ID, errdefs.ErrFailedPrecondition)
+			}
+			status.Removing = true
+			return status, nil
+		}); err != nil {
+			return nil, err
+		}
+		removing = true
+		if !podoperation.CleanupOwns(ctx, podoperation.Restore, container.PodRestoreOperationID) {
+			manager, err := c.podOperationManager(ctx)
+			if err != nil {
+				return nil, err
+			}
+			record, err := podoperation.Read(manager.StateDirectory(), podoperation.Restore, container.PodRestoreOperationID)
+			if err != nil {
+				return nil, err
+			}
+			if record.ResourceID != container.SandboxID || !record.Succeeded || (record.Canceled && !record.BackendSettled) || record.Uncertain || record.Active {
+				return nil, fmt.Errorf("restore operation %q has not settled its task work: %w", record.ID, errdefs.ErrFailedPrecondition)
+			}
+		}
+	}
 
 	defer c.nri.BlockPluginSync().Unblock()
 
@@ -58,6 +104,12 @@ func (c *criService) RemoveContainer(ctx context.Context, r *runtime.RemoveConta
 		// we should try to recover from this state by removing entry for this container
 		// from the container store as well and return successfully.
 		log.G(ctx).WithError(err).Warn("get container info failed")
+		if err := c.removeContainerTaskCheckpoint(ctx, container); err != nil {
+			return nil, err
+		}
+		if err := c.removeContainerRestoreLog(container); err != nil {
+			return nil, err
+		}
 		c.containerStore.Delete(ctrID)
 		c.containerNameIndex.ReleaseByKey(ctrID)
 		return &runtime.RemoveContainerResponse{}, nil
@@ -74,19 +126,28 @@ func (c *criService) RemoveContainer(ctx context.Context, r *runtime.RemoveConta
 
 	}
 
-	// Set removing state to prevent other start/remove operations against this container
-	// while it's being removed.
-	if err := setContainerRemoving(container); err != nil {
-		return nil, fmt.Errorf("failed to set removing state for container %q: %w", id, err)
-	}
-	defer func() {
-		if retErr != nil {
-			// Reset removing if remove failed.
-			if err := resetContainerRemoving(container); err != nil {
-				log.G(ctx).WithError(err).Errorf("failed to reset removing state for container %q", id)
+	if container.PodRestoreOperationID != "" && state == runtime.ContainerState_CONTAINER_CREATED {
+		// Prepared restore tasks exist before StartContainer. The owner check
+		// above ensures native work has settled before deleting their inputs.
+		task, err := container.Container.Task(ctx, nil)
+		if err != nil && !errdefs.IsNotFound(err) {
+			return nil, fmt.Errorf("failed to load prepared restore task %q: %w", id, err)
+		}
+		if err == nil {
+			if _, err := task.Delete(ctx, containerd.WithProcessKill); err != nil && !errdefs.IsNotFound(err) {
+				return nil, fmt.Errorf("failed to delete prepared restore task %q: %w", id, err)
 			}
 		}
-	}()
+	}
+
+	// Set removing state to prevent other start/remove operations against this container
+	// while it's being removed.
+	if !removing {
+		if err := setContainerRemoving(container); err != nil {
+			return nil, fmt.Errorf("failed to set removing state for container %q: %w", id, err)
+		}
+		removing = true
+	}
 
 	sandbox, err := c.sandboxStore.Get(container.SandboxID)
 	if err != nil {
@@ -102,6 +163,15 @@ func (c *criService) RemoveContainer(ctx context.Context, r *runtime.RemoveConta
 	// container so as to avoid start/restart the container again. However, for current
 	// kubelet implementation, we'll never start a container once we decide to remove it,
 	// so we don't need the "Dead" state for now.
+
+	// Keep the container metadata until checkpoint image cleanup succeeds so a
+	// failed image deletion can be retried without losing its owner.
+	if err := c.removeContainerTaskCheckpoint(ctx, container); err != nil {
+		return nil, err
+	}
+	if err := c.removeContainerRestoreLog(container); err != nil {
+		return nil, err
+	}
 
 	// Delete containerd container.
 	if err := container.Container.Delete(ctx, containerd.WithSnapshotCleanup); err != nil {
@@ -141,6 +211,37 @@ func (c *criService) RemoveContainer(ctx context.Context, r *runtime.RemoveConta
 	)
 
 	return &runtime.RemoveContainerResponse{}, nil
+}
+
+func (c *criService) removeContainerRestoreLog(container containerstore.Container) error {
+	ownerPath := filepath.Join(c.getContainerRootDir(container.ID), "restore-log.json")
+	if err := removePodRestoreLog(ownerPath, container.Status.Get().StartedAt == 0); err != nil {
+		return fmt.Errorf("remove restored log ownership for container %q: %w", container.ID, err)
+	}
+	return nil
+}
+
+func (c *criService) removeContainerTaskCheckpoint(ctx context.Context, container containerstore.Container) error {
+	status := container.Status.Get()
+	image := status.TaskCheckpointImage
+	if image == "" {
+		return nil
+	}
+	if err := c.client.ImageService().Delete(ctx, image, images.SynchronousDelete()); err != nil && !errdefs.IsNotFound(err) {
+		return fmt.Errorf("failed to delete task checkpoint image %q for container %q: %w", image, container.ID, err)
+	}
+	// Keep the reference for an unstarted container until its metadata is removed.
+	// If removal fails, StartContainer must not create a task without restoring it.
+	if status.StartedAt == 0 && status.FinishedAt == 0 {
+		return nil
+	}
+	if err := container.Status.UpdateSync(func(status containerstore.Status) (containerstore.Status, error) {
+		status.TaskCheckpointImage = ""
+		return status, nil
+	}); err != nil {
+		return fmt.Errorf("failed to clear task checkpoint image for container %q: %w", container.ID, err)
+	}
+	return nil
 }
 
 // setContainerRemoving sets the container into removing state. In removing state, the

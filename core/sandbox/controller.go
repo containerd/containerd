@@ -19,6 +19,7 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"time"
 
@@ -27,6 +28,8 @@ import (
 	"github.com/containerd/errdefs"
 	"github.com/containerd/typeurl/v2"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 type CreateOptions struct {
@@ -41,7 +44,8 @@ type CreateOptions struct {
 	// RuntimePath is an absolute path to the shim binary to start for the
 	// sandbox instead of resolving it from the runtime name, the same way a
 	// task can be created with a runtime path.
-	RuntimePath string
+	RuntimePath    string
+	PrepareRestore *PrepareRestoreOptions
 }
 
 type CreateOpt func(*CreateOptions) error
@@ -97,6 +101,116 @@ func WithAnnotations(annotations map[string]string) CreateOpt {
 	}
 }
 
+// PrepareRestoreOptions identifies a restore before destination container IDs
+// exist. A controller must retain the execution fence until each task is adopted
+// and explicitly started through the ordinary task lifecycle.
+type PrepareRestoreOptions struct {
+	OperationID    string
+	CheckpointPath string
+	Options        map[string]string
+	SandboxConfig  typeurl.Any
+	Containers     []PodRestoreContainer
+	RuntimeHandler string
+}
+
+// WithPrepareRestore keeps restore intent separate from ordinary runtime options.
+// Copy the data because sandbox creation can outlive its caller's request.
+func WithPrepareRestore(options PrepareRestoreOptions) CreateOpt {
+	return func(co *CreateOptions) error {
+		if err := ValidateOperationID(options.OperationID); err != nil {
+			return err
+		}
+		copied := options
+		copied.Options = maps.Clone(options.Options)
+		copied.SandboxConfig = cloneAny(options.SandboxConfig)
+		containers := make([]PodRestoreContainer, len(options.Containers))
+		for i, container := range options.Containers {
+			if container.ID != "" {
+				return fmt.Errorf("restore preparation includes an allocated container ID for %q: %w", container.Name, errdefs.ErrInvalidArgument)
+			}
+			containers[i] = PodRestoreContainer{Name: container.Name, Config: cloneAny(container.Config), ImageRef: container.ImageRef}
+		}
+		copied.Containers = containers
+		co.PrepareRestore = &copied
+		return nil
+	}
+}
+
+func cloneAny(value typeurl.Any) typeurl.Any {
+	if value == nil {
+		return nil
+	}
+	encoded := typeurl.MarshalProto(value)
+	if encoded == nil {
+		return nil
+	}
+	return proto.Clone(encoded).(*anypb.Any)
+}
+
+func (o *PrepareRestoreOptions) ToProto() *types.SandboxPrepareRestoreOptions {
+	if o == nil {
+		return nil
+	}
+	result := &types.SandboxPrepareRestoreOptions{
+		OperationID: o.OperationID, CheckpointPath: o.CheckpointPath,
+		Options: maps.Clone(o.Options), SandboxConfig: typeurl.MarshalProto(cloneAny(o.SandboxConfig)),
+		RuntimeHandler: o.RuntimeHandler,
+	}
+	for _, container := range o.Containers {
+		result.Containers = append(result.Containers, &types.SandboxRestoreContainer{
+			Name: container.Name, Config: typeurl.MarshalProto(cloneAny(container.Config)), ImageRef: container.ImageRef,
+		})
+	}
+	return result
+}
+
+func PrepareRestoreFromProto(options *types.SandboxPrepareRestoreOptions) PrepareRestoreOptions {
+	if options == nil {
+		return PrepareRestoreOptions{}
+	}
+	result := PrepareRestoreOptions{
+		OperationID: options.GetOperationID(), CheckpointPath: options.GetCheckpointPath(),
+		Options: maps.Clone(options.GetOptions()), SandboxConfig: cloneAny(options.GetSandboxConfig()),
+		RuntimeHandler: options.GetRuntimeHandler(),
+	}
+	for _, container := range options.GetContainers() {
+		result.Containers = append(result.Containers, PodRestoreContainer{Name: container.GetName(), Config: cloneAny(container.GetConfig()), ImageRef: container.GetImageRef()})
+	}
+	return result
+}
+
+// CheckpointQuiesceController fences native work before normal sandbox retirement
+// without terminating adopted tasks or removing the caller's stopped metadata.
+type CheckpointQuiesceController interface {
+	QuiesceCheckpoint(context.Context, string, string) error
+	QuiesceRestore(context.Context, string, string) error
+}
+
+// CheckpointCapabilityController reports support for the selected runtime and its
+// options. A controller serving several handlers must not infer support from one.
+type CheckpointCapabilityController interface {
+	CheckpointCapabilities(ctx context.Context, selected RuntimeOpts, handler, sandboxID string) (CheckpointCapabilities, error)
+}
+
+type CheckpointCapabilities struct {
+	Checkpoint                 bool
+	Restore                    bool
+	OperationCancellation      bool
+	PrepareRestore             bool
+	DeferredStart              bool
+	CheckpointStorageIsolation bool
+}
+
+func (c CheckpointCapabilities) ToProto() *types.SandboxCheckpointCapabilities {
+	return &types.SandboxCheckpointCapabilities{Checkpoint: c.Checkpoint, Restore: c.Restore,
+		OperationCancellation: c.OperationCancellation, PrepareRestore: c.PrepareRestore, DeferredStart: c.DeferredStart, CheckpointStorageIsolation: c.CheckpointStorageIsolation}
+}
+
+func CheckpointCapabilitiesFromProto(c *types.SandboxCheckpointCapabilities) CheckpointCapabilities {
+	return CheckpointCapabilities{Checkpoint: c.GetCheckpoint(), Restore: c.GetRestore(),
+		OperationCancellation: c.GetOperationCancellation(), PrepareRestore: c.GetPrepareRestore(), DeferredStart: c.GetDeferredStart(), CheckpointStorageIsolation: c.GetCheckpointStorageIsolation()}
+}
+
 type StopOptions struct {
 	Timeout *time.Duration
 }
@@ -107,6 +221,91 @@ func WithTimeout(timeout time.Duration) StopOpt {
 	return func(so *StopOptions) {
 		so.Timeout = &timeout
 	}
+}
+
+// PodCheckpointContainer contains the caller-owned data for one container selected
+// for a sandbox checkpoint.
+//
+// Config and Status are opaque to the generic sandbox API. A CRI caller uses
+// them for ContainerConfig and ContainerStatus, while another caller or
+// controller implementation may use different message types.
+type PodCheckpointContainer struct {
+	ID     string
+	Name   string
+	Config typeurl.Any
+	Status typeurl.Any
+}
+
+// PodCheckpointOptions contains the data needed by a controller implementation to
+// checkpoint a sandbox and its selected containers.
+type PodCheckpointOptions struct {
+	OperationID   string
+	OutputPath    string
+	SandboxConfig typeurl.Any
+	Containers    []PodCheckpointContainer
+	Options       map[string]string
+}
+
+// PodRestoreContainer contains the caller-owned data for one container in a
+// sandbox restore. ID identifies the container that the caller created before
+// invoking Restore.
+type PodRestoreContainer struct {
+	ID     string
+	Name   string
+	Config typeurl.Any
+	// ImageRef is the immutable destination image identity, not its configured tag.
+	ImageRef string
+}
+
+// PodRestoreOptions contains the data needed by a controller implementation to
+// validate and prepare a sandbox restore.
+type PodRestoreOptions struct {
+	OperationID    string
+	CheckpointPath string
+	Options        map[string]string
+	SandboxConfig  typeurl.Any
+	Containers     []PodRestoreContainer
+}
+
+// RestoredContainer contains the optional containerd task checkpoint prepared
+// by Restore. ID and Name identify the matching PodRestoreContainer. A controller
+// owns TaskCheckpointImage until Restore succeeds; after success, the caller
+// owns the image and must consume or delete it.
+// Controllers that restore a container without a containerd task checkpoint
+// leave TaskCheckpointImage empty.
+type RestoredContainer struct {
+	ID                  string
+	Name                string
+	TaskCheckpointImage string
+}
+
+// PodRestoreResult contains data produced while preparing caller-created
+// containers for restore. On success, ownership of every non-empty task
+// checkpoint image transfers to the caller.
+type PodRestoreResult struct {
+	RestoredContainers []RestoredContainer
+}
+
+// CheckpointController is an optional capability implemented by sandbox
+// controllers that support Pod checkpoint and restore.
+//
+// Existing sandbox controllers remain valid without implementing this
+// interface. All inputs and outputs are data, so implementations need no
+// access to caller stores or lifecycle callbacks.
+type CheckpointController interface {
+	CheckpointPod(ctx context.Context, sandboxID string, opts PodCheckpointOptions) error
+	PrepareRestoreContainers(ctx context.Context, sandboxID string, opts PodRestoreOptions) (PodRestoreResult, error)
+}
+
+// CheckpointOperationController implements the completion barrier for caller-identified
+// operations. Before returning success it must join all nested work, recover
+// paused tasks, and remove abandoned restore resources owned by the backend.
+// Errors retain uncertainty; context cancellation alone is not completion.
+// Unsupported controllers must reject caller-identified operations before effects.
+type CheckpointOperationController interface {
+	PodOperationCancellationSupported() bool
+	CancelCheckpoint(ctx context.Context, sandboxID, operationID string) error
+	CancelRestore(ctx context.Context, sandboxID, operationID string) error
 }
 
 // CheckpointContainer selects a container to include in a checkpoint.
@@ -235,3 +434,63 @@ type ControllerStatus struct {
 	Address   string
 	Version   uint32
 }
+
+// ValidateOperationID applies the same opaque identity bound at every transport.
+func ValidateOperationID(id string) error {
+	if id == "" || len(id) > 128 {
+		return fmt.Errorf("pod operation ID must contain 1 to 128 bytes: %w", errdefs.ErrInvalidArgument)
+	}
+	return nil
+}
+
+// PodCheckpointExtension identifies CRI checkpoint metadata on the Sandbox API.
+const PodCheckpointExtension = "io.containerd.cri.pod-checkpoint"
+
+func (o PodCheckpointOptions) SandboxOptions() (CheckpointOptions, error) {
+	if err := ValidateOperationID(o.OperationID); err != nil {
+		return CheckpointOptions{}, err
+	}
+	metadata := &types.PodCheckpointMetadata{OperationID: o.OperationID, SandboxConfig: typeurl.MarshalProto(o.SandboxConfig), Containers: make(map[string]*types.PodCheckpointMetadata_Container, len(o.Containers))}
+	result := CheckpointOptions{Path: o.OutputPath, Annotations: o.Options}
+	for _, c := range o.Containers {
+		result.Containers = append(result.Containers, CheckpointContainer{ID: c.ID, Name: c.Name})
+		metadata.Containers[c.ID] = &types.PodCheckpointMetadata_Container{Config: typeurl.MarshalProto(c.Config), Status: typeurl.MarshalProto(c.Status)}
+	}
+	extension, err := anypb.New(metadata)
+	if err != nil {
+		return CheckpointOptions{}, err
+	}
+	result.Extensions = map[string]typeurl.Any{PodCheckpointExtension: extension}
+	return result, nil
+}
+
+// PodCheckpointFromOptions decodes the CRI extension on a generic sandbox checkpoint.
+func PodCheckpointFromOptions(o CheckpointOptions) (PodCheckpointOptions, error) {
+	extension := typeurl.MarshalProto(o.Extensions[PodCheckpointExtension])
+	if extension == nil {
+		return PodCheckpointOptions{}, errdefs.ErrNotImplemented
+	}
+	var m types.PodCheckpointMetadata
+	if err := extension.UnmarshalTo(&m); err != nil {
+		return PodCheckpointOptions{}, fmt.Errorf("invalid CRI checkpoint metadata: %v: %w", err, errdefs.ErrInvalidArgument)
+	}
+	if err := ValidateOperationID(m.OperationID); err != nil {
+		return PodCheckpointOptions{}, err
+	}
+	result := PodCheckpointOptions{OperationID: m.OperationID, OutputPath: o.Path, Options: o.Annotations, SandboxConfig: m.SandboxConfig}
+	for _, c := range o.Containers {
+		data := m.Containers[c.ID]
+		if data == nil {
+			return PodCheckpointOptions{}, fmt.Errorf("missing checkpoint metadata for container %q: %w", c.ID, errdefs.ErrInvalidArgument)
+		}
+		result.Containers = append(result.Containers, PodCheckpointContainer{ID: c.ID, Name: c.Name, Config: data.Config, Status: data.Status})
+		delete(m.Containers, c.ID)
+	}
+	if len(m.Containers) != 0 {
+		return PodCheckpointOptions{}, fmt.Errorf("unselected containers in checkpoint metadata: %w", errdefs.ErrInvalidArgument)
+	}
+	return result, nil
+}
+
+// PodRestoreExtension carries CRI's deferred-start requirements on RestoreSandbox.
+const PodRestoreExtension = "io.containerd.cri.pod-restore"

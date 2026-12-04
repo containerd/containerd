@@ -27,11 +27,22 @@ import (
 
 	"github.com/containerd/containerd/api/services/introspection/v1"
 	"github.com/containerd/log"
+	"google.golang.org/protobuf/proto"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
 // networkNotReadyReason is the reason reported when network is not ready.
 const networkNotReadyReason = "NetworkPluginNotReady"
+
+// verboseConfig returns the configuration reported by a verbose Status. It
+// reports the effective checkpoint/restore setting under both names; enableCRIU
+// stays until the deprecated enable_criu option is removed.
+func (c *criService) verboseConfig() ([]byte, error) {
+	config := c.config
+	enabled := config.CheckpointRestoreEnabled()
+	config.EnableCheckpointRestore, config.EnableCRIU = &enabled, &enabled
+	return json.Marshal(config)
+}
 
 // Status returns the status of the runtime.
 func (c *criService) Status(ctx context.Context, r *runtime.StatusRequest) (*runtime.StatusResponse, error) {
@@ -69,8 +80,13 @@ func (c *criService) Status(ctx context.Context, r *runtime.StatusRequest) (*run
 		return resp.RuntimeHandlers[i].Name < resp.RuntimeHandlers[j].Name
 	})
 
+	if resp.Features == nil {
+		resp.Features = &runtime.RuntimeFeatures{}
+	} else {
+		resp.Features = proto.Clone(resp.Features).(*runtime.RuntimeFeatures)
+	}
 	if r.Verbose {
-		configByt, err := json.Marshal(c.config)
+		configByt, err := c.verboseConfig()
 		if err != nil {
 			return nil, err
 		}
