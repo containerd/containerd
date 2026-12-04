@@ -27,12 +27,15 @@ import (
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/pkg/oci"
+	"github.com/containerd/errdefs/pkg/errgrpc"
 	"github.com/containerd/platforms"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
 	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/opencontainers/selinux/go-selinux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 	"tags.cncf.io/container-device-interface/pkg/cdi"
 
@@ -196,12 +199,103 @@ func TestContainerCapabilities(t *testing.T) {
 	testContainerName := "container-name"
 	testPid := uint32(1234)
 	allCaps := cap.Known()
+	daemonCapsWithoutBPF := util.SubtractStringSlice(allCaps, "CAP_BPF")
 	for _, test := range []struct {
 		desc       string
 		capability *runtime.Capability
 		includes   []string
 		excludes   []string
+		ambient    []string
+		daemonCaps []string
+		wantCode   codes.Code
 	}{
+		{
+			desc: "ambient only grants all required sets after drop all",
+			capability: &runtime.Capability{
+				AddAmbientCapabilities: []string{"NET_BIND_SERVICE"},
+				DropCapabilities:       []string{"ALL"},
+			},
+			includes: []string{"CAP_NET_BIND_SERVICE"},
+			excludes: util.SubtractStringSlice(allCaps, "CAP_NET_BIND_SERVICE"),
+			ambient:  []string{"CAP_NET_BIND_SERVICE"},
+		},
+		{
+			desc: "ordinary additions do not become ambient",
+			capability: &runtime.Capability{
+				AddCapabilities:        []string{"CHOWN"},
+				AddAmbientCapabilities: []string{"net_bind_service", "NET_BIND_SERVICE"},
+			},
+			includes: []string{"CAP_CHOWN", "CAP_NET_BIND_SERVICE"},
+			ambient:  []string{"CAP_NET_BIND_SERVICE"},
+		},
+		{
+			desc: "individual drop wins over ambient addition",
+			capability: &runtime.Capability{
+				AddAmbientCapabilities: []string{"NET_BIND_SERVICE"},
+				DropCapabilities:       []string{"NET_BIND_SERVICE"},
+			},
+			excludes: []string{"CAP_NET_BIND_SERVICE"},
+		},
+		{
+			desc:       "ambient all uses the restricted daemon effective set",
+			capability: &runtime.Capability{AddAmbientCapabilities: []string{"ALL"}},
+			includes:   daemonCapsWithoutBPF,
+			excludes:   []string{"CAP_BPF"},
+			ambient:    daemonCapsWithoutBPF,
+			daemonCaps: daemonCapsWithoutBPF,
+		},
+		{
+			desc: "ambient all with an individual drop",
+			capability: &runtime.Capability{
+				AddAmbientCapabilities: []string{"all", "NET_BIND_SERVICE"},
+				DropCapabilities:       []string{"net_raw"},
+			},
+			includes: util.SubtractStringSlice(allCaps, "CAP_NET_RAW"),
+			excludes: []string{"CAP_NET_RAW"},
+			ambient:  util.SubtractStringSlice(allCaps, "CAP_NET_RAW"),
+		},
+		{
+			desc: "drop all resets ambient all",
+			capability: &runtime.Capability{
+				AddAmbientCapabilities: []string{"ALL"},
+				DropCapabilities:       []string{"ALL"},
+			},
+			excludes: allCaps,
+		},
+		{
+			desc: "explicit ambient additions follow the all reset",
+			capability: &runtime.Capability{
+				AddAmbientCapabilities: []string{"ALL", "NET_BIND_SERVICE", "CHOWN"},
+				DropCapabilities:       []string{"ALL", "CHOWN"},
+			},
+			includes: []string{"CAP_NET_BIND_SERVICE"},
+			excludes: util.SubtractStringSlice(allCaps, "CAP_NET_BIND_SERVICE"),
+			ambient:  []string{"CAP_NET_BIND_SERVICE"},
+		},
+		{
+			desc: "ambient all reset preserves explicit ordinary additions",
+			capability: &runtime.Capability{
+				AddCapabilities:        []string{"CHOWN"},
+				AddAmbientCapabilities: []string{"ALL", "NET_BIND_SERVICE"},
+				DropCapabilities:       []string{"ALL"},
+			},
+			includes: []string{"CAP_CHOWN", "CAP_NET_BIND_SERVICE"},
+			excludes: util.SubtractStringSlice(util.SubtractStringSlice(allCaps, "CAP_CHOWN"), "CAP_NET_BIND_SERVICE"),
+			ambient:  []string{"CAP_NET_BIND_SERVICE"},
+		},
+		{
+			desc:       "unknown ambient capability is rejected",
+			capability: &runtime.Capability{AddAmbientCapabilities: []string{"UNKNOWN"}},
+			wantCode:   codes.InvalidArgument,
+		},
+		{
+			desc: "unknown ambient capability is rejected even when dropped",
+			capability: &runtime.Capability{
+				AddAmbientCapabilities: []string{"UNKNOWN"},
+				DropCapabilities:       []string{"UNKNOWN"},
+			},
+			wantCode: codes.InvalidArgument,
+		},
 		{
 			desc: "should be able to add/drop capabilities",
 			capability: &runtime.Capability{
@@ -249,9 +343,16 @@ func TestContainerCapabilities(t *testing.T) {
 			ociRuntime := config.Runtime{}
 			c := newTestCRIService()
 			c.allCaps = allCaps
+			if test.daemonCaps != nil {
+				c.allCaps = test.daemonCaps
+			}
 
 			containerConfig.Linux.SecurityContext.Capabilities = test.capability
 			spec, err := c.buildContainerSpec(currentPlatform, testID, testSandboxID, testPid, "", testContainerName, testImageName, containerConfig, sandboxConfig, imageConfig, nil, ociRuntime, nil, nil)
+			if test.wantCode != codes.OK {
+				require.Equal(t, test.wantCode, status.Code(errgrpc.ToGRPC(err)))
+				return
+			}
 			require.NoError(t, err)
 
 			if selinux.GetEnabled() {
@@ -270,8 +371,8 @@ func TestContainerCapabilities(t *testing.T) {
 				assert.NotContains(t, spec.Process.Capabilities.Effective, exclude)
 				assert.NotContains(t, spec.Process.Capabilities.Permitted, exclude)
 			}
-			assert.Empty(t, spec.Process.Capabilities.Inheritable)
-			assert.Empty(t, spec.Process.Capabilities.Ambient)
+			assert.ElementsMatch(t, test.ambient, spec.Process.Capabilities.Inheritable)
+			assert.ElementsMatch(t, test.ambient, spec.Process.Capabilities.Ambient)
 		})
 	}
 }
