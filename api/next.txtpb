@@ -44518,6 +44518,9 @@ file: {
       json_name: "ref"
     }
   }
+  message_type: {
+    name: "CleanupRequest"
+  }
   enum_type: {
     name: "WriteAction"
     value: {
@@ -44584,6 +44587,11 @@ file: {
       input_type: ".containerd.services.content.v1.AbortRequest"
       output_type: ".google.protobuf.Empty"
     }
+    method: {
+      name: "Cleanup"
+      input_type: ".containerd.services.content.v1.CleanupRequest"
+      output_type: ".google.protobuf.Empty"
+    }
   }
   options: {
     go_package: "github.com/containerd/containerd/api/services/content/v1;content"
@@ -44592,8 +44600,8 @@ file: {
     location: {
       span: 16
       span: 0
-      span: 328
-      span: 1
+      span: 359
+      span: 25
     }
     location: {
       path: 12
@@ -44647,7 +44655,7 @@ file: {
       path: 0
       span: 27
       span: 0
-      span: 89
+      span: 118
       span: 1
       leading_comments: " Content provides access to a content addressable storage system.\n"
     }
@@ -44794,10 +44802,10 @@ file: {
       path: 0
       path: 2
       path: 3
-      span: 50
+      span: 53
       span: 2
       span: 67
-      leading_comments: " Delete will delete the referenced object.\n"
+      leading_comments: " Delete will delete the referenced object.\n\n The store may return before the object's resources are released, and\n release them in Cleanup.\n"
     }
     location: {
       path: 6
@@ -44805,7 +44813,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 50
+      span: 53
       span: 6
       span: 12
     }
@@ -44815,7 +44823,7 @@ file: {
       path: 2
       path: 3
       path: 2
-      span: 50
+      span: 53
       span: 13
       span: 33
     }
@@ -44825,7 +44833,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 50
+      span: 53
       span: 44
       span: 65
     }
@@ -44834,7 +44842,7 @@ file: {
       path: 0
       path: 2
       path: 4
-      span: 55
+      span: 58
       span: 2
       span: 68
       leading_comments: " Read allows one to read an object based on the offset into the content.\n\n The requested data may be returned in one or more messages.\n"
@@ -44845,7 +44853,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 55
+      span: 58
       span: 6
       span: 10
     }
@@ -44855,7 +44863,7 @@ file: {
       path: 2
       path: 4
       path: 2
-      span: 55
+      span: 58
       span: 11
       span: 29
     }
@@ -44865,7 +44873,7 @@ file: {
       path: 2
       path: 4
       path: 6
-      span: 55
+      span: 58
       span: 40
       span: 46
     }
@@ -44875,7 +44883,7 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 55
+      span: 58
       span: 47
       span: 66
     }
@@ -44884,7 +44892,7 @@ file: {
       path: 0
       path: 2
       path: 5
-      span: 58
+      span: 61
       span: 2
       span: 53
       leading_comments: " Status returns the status for a single reference.\n"
@@ -44895,7 +44903,7 @@ file: {
       path: 2
       path: 5
       path: 1
-      span: 58
+      span: 61
       span: 6
       span: 12
     }
@@ -44905,7 +44913,7 @@ file: {
       path: 2
       path: 5
       path: 2
-      span: 58
+      span: 61
       span: 13
       span: 26
     }
@@ -44915,7 +44923,7 @@ file: {
       path: 2
       path: 5
       path: 3
-      span: 58
+      span: 61
       span: 37
       span: 51
     }
@@ -44924,7 +44932,7 @@ file: {
       path: 0
       path: 2
       path: 6
-      span: 66
+      span: 69
       span: 2
       span: 71
       leading_comments: " ListStatuses returns the status of ongoing object ingestions, started via\n Write.\n\n Only those matching the regular expression will be provided in the\n response. If the provided regular expression is empty, all ingestions\n will be provided.\n"
@@ -44935,7 +44943,7 @@ file: {
       path: 2
       path: 6
       path: 1
-      span: 66
+      span: 69
       span: 6
       span: 18
     }
@@ -44945,7 +44953,7 @@ file: {
       path: 2
       path: 6
       path: 2
-      span: 66
+      span: 69
       span: 19
       span: 38
     }
@@ -44955,7 +44963,7 @@ file: {
       path: 2
       path: 6
       path: 3
-      span: 66
+      span: 69
       span: 49
       span: 69
     }
@@ -44964,7 +44972,7 @@ file: {
       path: 0
       path: 2
       path: 7
-      span: 84
+      span: 87
       span: 2
       span: 78
       leading_comments: " Write begins or resumes writes to a resource identified by a unique ref.\n Only one active stream may exist at a time for each ref.\n\n Once a write stream has started, it may only write to a single ref, thus\n once a stream is started, the ref may be omitted on subsequent writes.\n\n For any write transaction represented by a ref, only a single write may\n be made to a given offset. If overlapping writes occur, it is an error.\n Writes should be sequential and implementations may throw an error if\n this is required.\n\n If expected_digest is set and already part of the content store, the\n write will fail.\n\n When completed, the commit flag should be set to true. If expected size\n or digest is set, the content will be validated against those values.\n"
@@ -44975,7 +44983,7 @@ file: {
       path: 2
       path: 7
       path: 1
-      span: 84
+      span: 87
       span: 6
       span: 11
     }
@@ -44985,7 +44993,7 @@ file: {
       path: 2
       path: 7
       path: 5
-      span: 84
+      span: 87
       span: 12
       span: 18
     }
@@ -44995,7 +45003,7 @@ file: {
       path: 2
       path: 7
       path: 2
-      span: 84
+      span: 87
       span: 19
       span: 38
     }
@@ -45005,7 +45013,7 @@ file: {
       path: 2
       path: 7
       path: 6
-      span: 84
+      span: 87
       span: 49
       span: 55
     }
@@ -45015,7 +45023,7 @@ file: {
       path: 2
       path: 7
       path: 3
-      span: 84
+      span: 87
       span: 56
       span: 76
     }
@@ -45024,7 +45032,7 @@ file: {
       path: 0
       path: 2
       path: 8
-      span: 88
+      span: 91
       span: 2
       span: 58
       leading_comments: " Abort cancels the ongoing write named in the request. Any resources\n associated with the write will be collected.\n"
@@ -45035,7 +45043,7 @@ file: {
       path: 2
       path: 8
       path: 1
-      span: 88
+      span: 91
       span: 6
       span: 11
     }
@@ -45045,7 +45053,7 @@ file: {
       path: 2
       path: 8
       path: 2
-      span: 88
+      span: 91
       span: 12
       span: 24
     }
@@ -45055,23 +45063,63 @@ file: {
       path: 2
       path: 8
       path: 3
-      span: 88
+      span: 91
       span: 35
       span: 56
     }
     location: {
+      path: 6
+      path: 0
+      path: 2
+      path: 9
+      span: 117
+      span: 2
+      span: 62
+      leading_comments: " Cleanup releases the resources of content deleted before the call,\n returning once they have been released. Resources of content deleted\n during the call may be left for a later call.\n\n A store which releases resources in Delete returns Unimplemented. A\n store implementing Cleanup may return from Delete before the resources\n are released, keeping the call fast while the caller holds locks.\n Delete still removes the content: a store may, for example, rename the\n blob to a path which only Cleanup uses and remove the renamed file\n there. Deleted content is never restored, and resources a failed\n Cleanup did not release are left for a later call.\n\n Garbage collection calls Cleanup only when it has removed unreferenced\n content. A store should itself release resources left from before it\n restarted, for example when it starts.\n\n Until the resources are released, the store must behave as though they\n were:\n   - Deleted content is not returned by Info, Read or List.\n   - Content with a deleted digest may be written and committed again, as\n     new content. Write must not report it as already existing, and\n     Cleanup must not release the new content.\n   - Deleted content does not become available again, including after the\n     store restarts or Cleanup fails.\n"
+    }
+    location: {
+      path: 6
+      path: 0
+      path: 2
+      path: 9
+      path: 1
+      span: 117
+      span: 6
+      span: 13
+    }
+    location: {
+      path: 6
+      path: 0
+      path: 2
+      path: 9
+      path: 2
+      span: 117
+      span: 14
+      span: 28
+    }
+    location: {
+      path: 6
+      path: 0
+      path: 2
+      path: 9
+      path: 3
+      span: 117
+      span: 39
+      span: 60
+    }
+    location: {
       path: 4
       path: 0
-      span: 91
+      span: 120
       span: 0
-      span: 108
+      span: 137
       span: 1
     }
     location: {
       path: 4
       path: 0
       path: 1
-      span: 91
+      span: 120
       span: 8
       span: 12
     }
@@ -45080,7 +45128,7 @@ file: {
       path: 0
       path: 2
       path: 0
-      span: 93
+      span: 122
       span: 2
       span: 20
       leading_comments: " Digest is the hash identity of the blob.\n"
@@ -45091,7 +45139,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 93
+      span: 122
       span: 2
       span: 8
     }
@@ -45101,7 +45149,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 93
+      span: 122
       span: 9
       span: 15
     }
@@ -45111,7 +45159,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 93
+      span: 122
       span: 18
       span: 19
     }
@@ -45120,7 +45168,7 @@ file: {
       path: 0
       path: 2
       path: 1
-      span: 96
+      span: 125
       span: 2
       span: 17
       leading_comments: " Size is the total number of bytes in the blob.\n"
@@ -45131,7 +45179,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 96
+      span: 125
       span: 2
       span: 7
     }
@@ -45141,7 +45189,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 96
+      span: 125
       span: 8
       span: 12
     }
@@ -45151,7 +45199,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 96
+      span: 125
       span: 15
       span: 16
     }
@@ -45160,7 +45208,7 @@ file: {
       path: 0
       path: 2
       path: 2
-      span: 99
+      span: 128
       span: 2
       span: 43
       leading_comments: " CreatedAt provides the time at which the blob was committed.\n"
@@ -45171,7 +45219,7 @@ file: {
       path: 2
       path: 2
       path: 6
-      span: 99
+      span: 128
       span: 2
       span: 27
     }
@@ -45181,7 +45229,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 99
+      span: 128
       span: 28
       span: 38
     }
@@ -45191,7 +45239,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 99
+      span: 128
       span: 41
       span: 42
     }
@@ -45200,7 +45248,7 @@ file: {
       path: 0
       path: 2
       path: 3
-      span: 102
+      span: 131
       span: 2
       span: 43
       leading_comments: " UpdatedAt provides the time the info was last updated.\n"
@@ -45211,7 +45259,7 @@ file: {
       path: 2
       path: 3
       path: 6
-      span: 102
+      span: 131
       span: 2
       span: 27
     }
@@ -45221,7 +45269,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 102
+      span: 131
       span: 28
       span: 38
     }
@@ -45231,7 +45279,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 102
+      span: 131
       span: 41
       span: 42
     }
@@ -45240,7 +45288,7 @@ file: {
       path: 0
       path: 2
       path: 4
-      span: 107
+      span: 136
       span: 2
       span: 33
       leading_comments: " Labels are arbitrary data on snapshots.\n\n The combined size of a key/value pair cannot exceed 4096 bytes.\n"
@@ -45251,7 +45299,7 @@ file: {
       path: 2
       path: 4
       path: 6
-      span: 107
+      span: 136
       span: 2
       span: 21
     }
@@ -45261,7 +45309,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 107
+      span: 136
       span: 22
       span: 28
     }
@@ -45271,23 +45319,23 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 107
+      span: 136
       span: 31
       span: 32
     }
     location: {
       path: 4
       path: 1
-      span: 110
+      span: 139
       span: 0
-      span: 112
+      span: 141
       span: 1
     }
     location: {
       path: 4
       path: 1
       path: 1
-      span: 110
+      span: 139
       span: 8
       span: 19
     }
@@ -45296,7 +45344,7 @@ file: {
       path: 1
       path: 2
       path: 0
-      span: 111
+      span: 140
       span: 2
       span: 20
     }
@@ -45306,7 +45354,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 111
+      span: 140
       span: 2
       span: 8
     }
@@ -45316,7 +45364,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 111
+      span: 140
       span: 9
       span: 15
     }
@@ -45326,23 +45374,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 111
+      span: 140
       span: 18
       span: 19
     }
     location: {
       path: 4
       path: 2
-      span: 114
+      span: 143
       span: 0
-      span: 116
+      span: 145
       span: 1
     }
     location: {
       path: 4
       path: 2
       path: 1
-      span: 114
+      span: 143
       span: 8
       span: 20
     }
@@ -45351,7 +45399,7 @@ file: {
       path: 2
       path: 2
       path: 0
-      span: 115
+      span: 144
       span: 2
       span: 16
     }
@@ -45361,7 +45409,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 115
+      span: 144
       span: 2
       span: 6
     }
@@ -45371,7 +45419,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 115
+      span: 144
       span: 7
       span: 11
     }
@@ -45381,23 +45429,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 115
+      span: 144
       span: 14
       span: 15
     }
     location: {
       path: 4
       path: 3
-      span: 118
+      span: 147
       span: 0
-      span: 128
+      span: 157
       span: 1
     }
     location: {
       path: 4
       path: 3
       path: 1
-      span: 118
+      span: 147
       span: 8
       span: 21
     }
@@ -45406,7 +45454,7 @@ file: {
       path: 3
       path: 2
       path: 0
-      span: 119
+      span: 148
       span: 2
       span: 16
     }
@@ -45416,7 +45464,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 119
+      span: 148
       span: 2
       span: 6
     }
@@ -45426,7 +45474,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 119
+      span: 148
       span: 7
       span: 11
     }
@@ -45436,7 +45484,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 119
+      span: 148
       span: 14
       span: 15
     }
@@ -45445,7 +45493,7 @@ file: {
       path: 3
       path: 2
       path: 1
-      span: 127
+      span: 156
       span: 2
       span: 44
       leading_comments: " UpdateMask specifies which fields to perform the update on. If empty,\n the operation applies to all fields.\n\n In info, Digest, Size, and CreatedAt are immutable,\n other field may be updated using this mask.\n If no mask is provided, all mutable field are updated.\n"
@@ -45456,7 +45504,7 @@ file: {
       path: 2
       path: 1
       path: 6
-      span: 127
+      span: 156
       span: 2
       span: 27
     }
@@ -45466,7 +45514,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 127
+      span: 156
       span: 28
       span: 39
     }
@@ -45476,23 +45524,23 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 127
+      span: 156
       span: 42
       span: 43
     }
     location: {
       path: 4
       path: 4
-      span: 130
+      span: 159
       span: 0
-      span: 132
+      span: 161
       span: 1
     }
     location: {
       path: 4
       path: 4
       path: 1
-      span: 130
+      span: 159
       span: 8
       span: 22
     }
@@ -45501,7 +45549,7 @@ file: {
       path: 4
       path: 2
       path: 0
-      span: 131
+      span: 160
       span: 2
       span: 16
     }
@@ -45511,7 +45559,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 131
+      span: 160
       span: 2
       span: 6
     }
@@ -45521,7 +45569,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 131
+      span: 160
       span: 7
       span: 11
     }
@@ -45531,23 +45579,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 131
+      span: 160
       span: 14
       span: 15
     }
     location: {
       path: 4
       path: 5
-      span: 134
+      span: 163
       span: 0
-      span: 146
+      span: 175
       span: 1
     }
     location: {
       path: 4
       path: 5
       path: 1
-      span: 134
+      span: 163
       span: 8
       span: 26
     }
@@ -45556,7 +45604,7 @@ file: {
       path: 5
       path: 2
       path: 0
-      span: 145
+      span: 174
       span: 2
       span: 30
       leading_comments: " Filters contains one or more filters using the syntax defined in the\n containerd filter package.\n\n The returned result will be those that match any of the provided\n filters. Expanded, containers that match the following will be\n returned:\n\n\tfilters[0] or filters[1] or ... or filters[n-1] or filters[n]\n\n If filters is zero-length or nil, all items will be returned.\n"
@@ -45567,7 +45615,7 @@ file: {
       path: 2
       path: 0
       path: 4
-      span: 145
+      span: 174
       span: 2
       span: 10
     }
@@ -45577,7 +45625,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 145
+      span: 174
       span: 11
       span: 17
     }
@@ -45587,7 +45635,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 145
+      span: 174
       span: 18
       span: 25
     }
@@ -45597,23 +45645,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 145
+      span: 174
       span: 28
       span: 29
     }
     location: {
       path: 4
       path: 6
-      span: 148
+      span: 177
       span: 0
-      span: 150
+      span: 179
       span: 1
     }
     location: {
       path: 4
       path: 6
       path: 1
-      span: 148
+      span: 177
       span: 8
       span: 27
     }
@@ -45622,7 +45670,7 @@ file: {
       path: 6
       path: 2
       path: 0
-      span: 149
+      span: 178
       span: 2
       span: 25
     }
@@ -45632,7 +45680,7 @@ file: {
       path: 2
       path: 0
       path: 4
-      span: 149
+      span: 178
       span: 2
       span: 10
     }
@@ -45642,7 +45690,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 149
+      span: 178
       span: 11
       span: 15
     }
@@ -45652,7 +45700,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 149
+      span: 178
       span: 16
       span: 20
     }
@@ -45662,23 +45710,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 149
+      span: 178
       span: 23
       span: 24
     }
     location: {
       path: 4
       path: 7
-      span: 152
+      span: 181
       span: 0
-      span: 155
+      span: 184
       span: 1
     }
     location: {
       path: 4
       path: 7
       path: 1
-      span: 152
+      span: 181
       span: 8
       span: 28
     }
@@ -45687,7 +45735,7 @@ file: {
       path: 7
       path: 2
       path: 0
-      span: 154
+      span: 183
       span: 2
       span: 20
       leading_comments: " Digest specifies which content to delete.\n"
@@ -45698,7 +45746,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 154
+      span: 183
       span: 2
       span: 8
     }
@@ -45708,7 +45756,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 154
+      span: 183
       span: 9
       span: 15
     }
@@ -45718,16 +45766,16 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 154
+      span: 183
       span: 18
       span: 19
     }
     location: {
       path: 4
       path: 8
-      span: 159
+      span: 188
       span: 0
-      span: 171
+      span: 200
       span: 1
       leading_comments: " ReadContentRequest defines the fields that make up a request to read a portion of\n data from a stored object.\n"
     }
@@ -45735,7 +45783,7 @@ file: {
       path: 4
       path: 8
       path: 1
-      span: 159
+      span: 188
       span: 8
       span: 26
     }
@@ -45744,7 +45792,7 @@ file: {
       path: 8
       path: 2
       path: 0
-      span: 161
+      span: 190
       span: 2
       span: 20
       leading_comments: " Digest is the hash identity to read.\n"
@@ -45755,7 +45803,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 161
+      span: 190
       span: 2
       span: 8
     }
@@ -45765,7 +45813,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 161
+      span: 190
       span: 9
       span: 15
     }
@@ -45775,7 +45823,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 161
+      span: 190
       span: 18
       span: 19
     }
@@ -45784,7 +45832,7 @@ file: {
       path: 8
       path: 2
       path: 1
-      span: 166
+      span: 195
       span: 2
       span: 19
       leading_comments: " Offset specifies the number of bytes from the start at which to begin\n the read. If zero or less, the read will be from the start. This uses\n standard zero-indexed semantics.\n"
@@ -45795,7 +45843,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 166
+      span: 195
       span: 2
       span: 7
     }
@@ -45805,7 +45853,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 166
+      span: 195
       span: 8
       span: 14
     }
@@ -45815,7 +45863,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 166
+      span: 195
       span: 17
       span: 18
     }
@@ -45824,7 +45872,7 @@ file: {
       path: 8
       path: 2
       path: 2
-      span: 170
+      span: 199
       span: 2
       span: 17
       leading_comments: " size is the total size of the read. If zero, the entire blob will be\n returned by the service.\n"
@@ -45835,7 +45883,7 @@ file: {
       path: 2
       path: 2
       path: 5
-      span: 170
+      span: 199
       span: 2
       span: 7
     }
@@ -45845,7 +45893,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 170
+      span: 199
       span: 8
       span: 12
     }
@@ -45855,16 +45903,16 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 170
+      span: 199
       span: 15
       span: 16
     }
     location: {
       path: 4
       path: 9
-      span: 174
+      span: 203
       span: 0
-      span: 177
+      span: 206
       span: 1
       leading_comments: " ReadContentResponse carries byte data for a read request.\n"
     }
@@ -45872,7 +45920,7 @@ file: {
       path: 4
       path: 9
       path: 1
-      span: 174
+      span: 203
       span: 8
       span: 27
     }
@@ -45881,7 +45929,7 @@ file: {
       path: 9
       path: 2
       path: 0
-      span: 175
+      span: 204
       span: 2
       span: 19
       trailing_comments: " offset of the returned data\n"
@@ -45892,7 +45940,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 175
+      span: 204
       span: 2
       span: 7
     }
@@ -45902,7 +45950,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 175
+      span: 204
       span: 8
       span: 14
     }
@@ -45912,7 +45960,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 175
+      span: 204
       span: 17
       span: 18
     }
@@ -45921,7 +45969,7 @@ file: {
       path: 9
       path: 2
       path: 1
-      span: 176
+      span: 205
       span: 2
       span: 17
       trailing_comments: " actual data\n"
@@ -45932,7 +45980,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 176
+      span: 205
       span: 2
       span: 7
     }
@@ -45942,7 +45990,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 176
+      span: 205
       span: 8
       span: 12
     }
@@ -45952,23 +46000,23 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 176
+      span: 205
       span: 15
       span: 16
     }
     location: {
       path: 4
       path: 10
-      span: 179
+      span: 208
       span: 0
-      span: 186
+      span: 215
       span: 1
     }
     location: {
       path: 4
       path: 10
       path: 1
-      span: 179
+      span: 208
       span: 8
       span: 14
     }
@@ -45977,7 +46025,7 @@ file: {
       path: 10
       path: 2
       path: 0
-      span: 180
+      span: 209
       span: 2
       span: 43
     }
@@ -45987,7 +46035,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 180
+      span: 209
       span: 2
       span: 27
     }
@@ -45997,7 +46045,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 180
+      span: 209
       span: 28
       span: 38
     }
@@ -46007,7 +46055,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 180
+      span: 209
       span: 41
       span: 42
     }
@@ -46016,7 +46064,7 @@ file: {
       path: 10
       path: 2
       path: 1
-      span: 181
+      span: 210
       span: 2
       span: 43
     }
@@ -46026,7 +46074,7 @@ file: {
       path: 2
       path: 1
       path: 6
-      span: 181
+      span: 210
       span: 2
       span: 27
     }
@@ -46036,7 +46084,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 181
+      span: 210
       span: 28
       span: 38
     }
@@ -46046,7 +46094,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 181
+      span: 210
       span: 41
       span: 42
     }
@@ -46055,7 +46103,7 @@ file: {
       path: 10
       path: 2
       path: 2
-      span: 182
+      span: 211
       span: 2
       span: 17
     }
@@ -46065,7 +46113,7 @@ file: {
       path: 2
       path: 2
       path: 5
-      span: 182
+      span: 211
       span: 2
       span: 8
     }
@@ -46075,7 +46123,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 182
+      span: 211
       span: 9
       span: 12
     }
@@ -46085,7 +46133,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 182
+      span: 211
       span: 15
       span: 16
     }
@@ -46094,7 +46142,7 @@ file: {
       path: 10
       path: 2
       path: 3
-      span: 183
+      span: 212
       span: 2
       span: 19
     }
@@ -46104,7 +46152,7 @@ file: {
       path: 2
       path: 3
       path: 5
-      span: 183
+      span: 212
       span: 2
       span: 7
     }
@@ -46114,7 +46162,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 183
+      span: 212
       span: 8
       span: 14
     }
@@ -46124,7 +46172,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 183
+      span: 212
       span: 17
       span: 18
     }
@@ -46133,7 +46181,7 @@ file: {
       path: 10
       path: 2
       path: 4
-      span: 184
+      span: 213
       span: 2
       span: 18
     }
@@ -46143,7 +46191,7 @@ file: {
       path: 2
       path: 4
       path: 5
-      span: 184
+      span: 213
       span: 2
       span: 7
     }
@@ -46153,7 +46201,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 184
+      span: 213
       span: 8
       span: 13
     }
@@ -46163,7 +46211,7 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 184
+      span: 213
       span: 16
       span: 17
     }
@@ -46172,7 +46220,7 @@ file: {
       path: 10
       path: 2
       path: 5
-      span: 185
+      span: 214
       span: 2
       span: 22
     }
@@ -46182,7 +46230,7 @@ file: {
       path: 2
       path: 5
       path: 5
-      span: 185
+      span: 214
       span: 2
       span: 8
     }
@@ -46192,7 +46240,7 @@ file: {
       path: 2
       path: 5
       path: 1
-      span: 185
+      span: 214
       span: 9
       span: 17
     }
@@ -46202,23 +46250,23 @@ file: {
       path: 2
       path: 5
       path: 3
-      span: 185
+      span: 214
       span: 20
       span: 21
     }
     location: {
       path: 4
       path: 11
-      span: 188
+      span: 217
       span: 0
-      span: 190
+      span: 219
       span: 1
     }
     location: {
       path: 4
       path: 11
       path: 1
-      span: 188
+      span: 217
       span: 8
       span: 21
     }
@@ -46227,7 +46275,7 @@ file: {
       path: 11
       path: 2
       path: 0
-      span: 189
+      span: 218
       span: 2
       span: 17
     }
@@ -46237,7 +46285,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 189
+      span: 218
       span: 2
       span: 8
     }
@@ -46247,7 +46295,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 189
+      span: 218
       span: 9
       span: 12
     }
@@ -46257,23 +46305,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 189
+      span: 218
       span: 15
       span: 16
     }
     location: {
       path: 4
       path: 12
-      span: 192
+      span: 221
       span: 0
-      span: 194
+      span: 223
       span: 1
     }
     location: {
       path: 4
       path: 12
       path: 1
-      span: 192
+      span: 221
       span: 8
       span: 22
     }
@@ -46282,7 +46330,7 @@ file: {
       path: 12
       path: 2
       path: 0
-      span: 193
+      span: 222
       span: 2
       span: 20
     }
@@ -46292,7 +46340,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 193
+      span: 222
       span: 2
       span: 8
     }
@@ -46302,7 +46350,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 193
+      span: 222
       span: 9
       span: 15
     }
@@ -46312,23 +46360,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 193
+      span: 222
       span: 18
       span: 19
     }
     location: {
       path: 4
       path: 13
-      span: 196
+      span: 225
       span: 0
-      span: 198
+      span: 227
       span: 1
     }
     location: {
       path: 4
       path: 13
       path: 1
-      span: 196
+      span: 225
       span: 8
       span: 27
     }
@@ -46337,7 +46385,7 @@ file: {
       path: 13
       path: 2
       path: 0
-      span: 197
+      span: 226
       span: 2
       span: 30
     }
@@ -46347,7 +46395,7 @@ file: {
       path: 2
       path: 0
       path: 4
-      span: 197
+      span: 226
       span: 2
       span: 10
     }
@@ -46357,7 +46405,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 197
+      span: 226
       span: 11
       span: 17
     }
@@ -46367,7 +46415,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 197
+      span: 226
       span: 18
       span: 25
     }
@@ -46377,23 +46425,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 197
+      span: 226
       span: 28
       span: 29
     }
     location: {
       path: 4
       path: 14
-      span: 200
+      span: 229
       span: 0
-      span: 202
+      span: 231
       span: 1
     }
     location: {
       path: 4
       path: 14
       path: 1
-      span: 200
+      span: 229
       span: 8
       span: 28
     }
@@ -46402,7 +46450,7 @@ file: {
       path: 14
       path: 2
       path: 0
-      span: 201
+      span: 230
       span: 2
       span: 31
     }
@@ -46412,7 +46460,7 @@ file: {
       path: 2
       path: 0
       path: 4
-      span: 201
+      span: 230
       span: 2
       span: 10
     }
@@ -46422,7 +46470,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 201
+      span: 230
       span: 11
       span: 17
     }
@@ -46432,7 +46480,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 201
+      span: 230
       span: 18
       span: 26
     }
@@ -46442,16 +46490,16 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 201
+      span: 230
       span: 29
       span: 30
     }
     location: {
       path: 5
       path: 0
-      span: 205
+      span: 234
       span: 0
-      span: 226
+      span: 255
       span: 1
       leading_comments: " WriteAction defines the behavior of a WriteRequest.\n"
     }
@@ -46459,7 +46507,7 @@ file: {
       path: 5
       path: 0
       path: 1
-      span: 205
+      span: 234
       span: 5
       span: 16
     }
@@ -46468,7 +46516,7 @@ file: {
       path: 0
       path: 2
       path: 0
-      span: 208
+      span: 237
       span: 2
       span: 11
       leading_comments: " WriteActionStat instructs the writer to return the current status while\n holding the lock on the write.\n"
@@ -46479,7 +46527,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 208
+      span: 237
       span: 2
       span: 6
     }
@@ -46489,7 +46537,7 @@ file: {
       path: 2
       path: 0
       path: 2
-      span: 208
+      span: 237
       span: 9
       span: 10
     }
@@ -46498,7 +46546,7 @@ file: {
       path: 0
       path: 2
       path: 1
-      span: 216
+      span: 245
       span: 2
       span: 12
       leading_comments: " WriteActionWrite sets the action for the write request to write data.\n\n Any data included will be written at the provided offset. The\n transaction will be left open for further writes.\n\n This is the default.\n"
@@ -46509,7 +46557,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 216
+      span: 245
       span: 2
       span: 7
     }
@@ -46519,7 +46567,7 @@ file: {
       path: 2
       path: 1
       path: 2
-      span: 216
+      span: 245
       span: 10
       span: 11
     }
@@ -46528,7 +46576,7 @@ file: {
       path: 0
       path: 2
       path: 2
-      span: 225
+      span: 254
       span: 2
       span: 13
       leading_comments: " WriteActionCommit will write any outstanding data in the message and\n commit the write, storing it under the digest.\n\n This can be used in a single message to send the data, verify it and\n commit it.\n\n This action will always terminate the write.\n"
@@ -46539,7 +46587,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 225
+      span: 254
       span: 2
       span: 8
     }
@@ -46549,16 +46597,16 @@ file: {
       path: 2
       path: 2
       path: 2
-      span: 225
+      span: 254
       span: 11
       span: 12
     }
     location: {
       path: 4
       path: 15
-      span: 229
+      span: 258
       span: 0
-      span: 289
+      span: 318
       span: 1
       leading_comments: " WriteContentRequest writes data to the request ref at offset.\n"
     }
@@ -46566,7 +46614,7 @@ file: {
       path: 4
       path: 15
       path: 1
-      span: 229
+      span: 258
       span: 8
       span: 27
     }
@@ -46575,7 +46623,7 @@ file: {
       path: 15
       path: 2
       path: 0
-      span: 241
+      span: 270
       span: 2
       span: 25
       leading_comments: " Action sets the behavior of the write.\n\n When this is a write and the ref is not yet allocated, the ref will be\n allocated and the data will be written at offset.\n\n If the action is write and the ref is allocated, it will accept data to\n an offset that has not yet been written.\n\n If the action is write and there is no data, the current write status\n will be returned. This works differently from status because the stream\n holds a lock.\n"
@@ -46586,7 +46634,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 241
+      span: 270
       span: 2
       span: 13
     }
@@ -46596,7 +46644,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 241
+      span: 270
       span: 14
       span: 20
     }
@@ -46606,7 +46654,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 241
+      span: 270
       span: 23
       span: 24
     }
@@ -46615,7 +46663,7 @@ file: {
       path: 15
       path: 2
       path: 1
-      span: 244
+      span: 273
       span: 2
       span: 17
       leading_comments: " Ref identifies the pre-commit object to write to.\n"
@@ -46626,7 +46674,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 244
+      span: 273
       span: 2
       span: 8
     }
@@ -46636,7 +46684,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 244
+      span: 273
       span: 9
       span: 12
     }
@@ -46646,7 +46694,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 244
+      span: 273
       span: 15
       span: 16
     }
@@ -46655,7 +46703,7 @@ file: {
       path: 15
       path: 2
       path: 2
-      span: 255
+      span: 284
       span: 2
       span: 18
       leading_comments: " Total can be set to have the service validate the total size of the\n committed content.\n\n The latest value before or with the commit action message will be use to\n validate the content. If the offset overflows total, the service may\n report an error. It is only required on one message for the write.\n\n If the value is zero or less, no validation of the final content will be\n performed.\n"
@@ -46666,7 +46714,7 @@ file: {
       path: 2
       path: 2
       path: 5
-      span: 255
+      span: 284
       span: 2
       span: 7
     }
@@ -46676,7 +46724,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 255
+      span: 284
       span: 8
       span: 13
     }
@@ -46686,7 +46734,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 255
+      span: 284
       span: 16
       span: 17
     }
@@ -46695,7 +46743,7 @@ file: {
       path: 15
       path: 2
       path: 3
-      span: 266
+      span: 295
       span: 2
       span: 22
       leading_comments: " Expected can be set to have the service validate the final content against\n the provided digest.\n\n If the digest is already present in the object store, an AlreadyExists\n error will be returned.\n\n Only the latest version will be used to check the content against the\n digest. It is only required to include it on a single message, before or\n with the commit action message.\n"
@@ -46706,7 +46754,7 @@ file: {
       path: 2
       path: 3
       path: 5
-      span: 266
+      span: 295
       span: 2
       span: 8
     }
@@ -46716,7 +46764,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 266
+      span: 295
       span: 9
       span: 17
     }
@@ -46726,7 +46774,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 266
+      span: 295
       span: 20
       span: 21
     }
@@ -46735,7 +46783,7 @@ file: {
       path: 15
       path: 2
       path: 4
-      span: 277
+      span: 306
       span: 2
       span: 19
       leading_comments: " Offset specifies the number of bytes from the start at which to begin\n the write. For most implementations, this means from the start of the\n file. This uses standard, zero-indexed semantics.\n\n If the action is write, the remote may remove all previously written\n data after the offset. Implementations may support arbitrary offsets but\n MUST support reseting this value to zero with a write. If an\n implementation does not support a write at a particular offset, an\n OutOfRange error must be returned.\n"
@@ -46746,7 +46794,7 @@ file: {
       path: 2
       path: 4
       path: 5
-      span: 277
+      span: 306
       span: 2
       span: 7
     }
@@ -46756,7 +46804,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 277
+      span: 306
       span: 8
       span: 14
     }
@@ -46766,7 +46814,7 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 277
+      span: 306
       span: 17
       span: 18
     }
@@ -46775,7 +46823,7 @@ file: {
       path: 15
       path: 2
       path: 5
-      span: 283
+      span: 312
       span: 2
       span: 17
       leading_comments: " Data is the actual bytes to be written.\n\n If this is empty and the message is not a commit, a response will be\n returned with the current write state.\n"
@@ -46786,7 +46834,7 @@ file: {
       path: 2
       path: 5
       path: 5
-      span: 283
+      span: 312
       span: 2
       span: 7
     }
@@ -46796,7 +46844,7 @@ file: {
       path: 2
       path: 5
       path: 1
-      span: 283
+      span: 312
       span: 8
       span: 12
     }
@@ -46806,7 +46854,7 @@ file: {
       path: 2
       path: 5
       path: 3
-      span: 283
+      span: 312
       span: 15
       span: 16
     }
@@ -46815,7 +46863,7 @@ file: {
       path: 15
       path: 2
       path: 6
-      span: 288
+      span: 317
       span: 2
       span: 33
       leading_comments: " Labels are arbitrary data on snapshots.\n\n The combined size of a key/value pair cannot exceed 4096 bytes.\n"
@@ -46826,7 +46874,7 @@ file: {
       path: 2
       path: 6
       path: 6
-      span: 288
+      span: 317
       span: 2
       span: 21
     }
@@ -46836,7 +46884,7 @@ file: {
       path: 2
       path: 6
       path: 1
-      span: 288
+      span: 317
       span: 22
       span: 28
     }
@@ -46846,16 +46894,16 @@ file: {
       path: 2
       path: 6
       path: 3
-      span: 288
+      span: 317
       span: 31
       span: 32
     }
     location: {
       path: 4
       path: 16
-      span: 292
+      span: 321
       span: 0
-      span: 324
+      span: 353
       span: 1
       leading_comments: " WriteContentResponse is returned on the culmination of a write call.\n"
     }
@@ -46863,7 +46911,7 @@ file: {
       path: 4
       path: 16
       path: 1
-      span: 292
+      span: 321
       span: 8
       span: 28
     }
@@ -46872,7 +46920,7 @@ file: {
       path: 16
       path: 2
       path: 0
-      span: 295
+      span: 324
       span: 2
       span: 25
       leading_comments: " Action contains the action for the final message of the stream. A writer\n should confirm that they match the intended result.\n"
@@ -46883,7 +46931,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 295
+      span: 324
       span: 2
       span: 13
     }
@@ -46893,7 +46941,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 295
+      span: 324
       span: 14
       span: 20
     }
@@ -46903,7 +46951,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 295
+      span: 324
       span: 23
       span: 24
     }
@@ -46912,7 +46960,7 @@ file: {
       path: 16
       path: 2
       path: 1
-      span: 301
+      span: 330
       span: 2
       span: 43
       leading_comments: " StartedAt provides the time at which the write began.\n\n This must be set for stat and commit write actions. All other write\n actions may omit this.\n"
@@ -46923,7 +46971,7 @@ file: {
       path: 2
       path: 1
       path: 6
-      span: 301
+      span: 330
       span: 2
       span: 27
     }
@@ -46933,7 +46981,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 301
+      span: 330
       span: 28
       span: 38
     }
@@ -46943,7 +46991,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 301
+      span: 330
       span: 41
       span: 42
     }
@@ -46952,7 +47000,7 @@ file: {
       path: 16
       path: 2
       path: 2
-      span: 307
+      span: 336
       span: 2
       span: 43
       leading_comments: " UpdatedAt provides the last time of a successful write.\n\n This must be set for stat and commit write actions. All other write\n actions may omit this.\n"
@@ -46963,7 +47011,7 @@ file: {
       path: 2
       path: 2
       path: 6
-      span: 307
+      span: 336
       span: 2
       span: 27
     }
@@ -46973,7 +47021,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 307
+      span: 336
       span: 28
       span: 38
     }
@@ -46983,7 +47031,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 307
+      span: 336
       span: 41
       span: 42
     }
@@ -46992,7 +47040,7 @@ file: {
       path: 16
       path: 2
       path: 3
-      span: 310
+      span: 339
       span: 2
       span: 19
       leading_comments: " Offset is the current committed size for the write.\n"
@@ -47003,7 +47051,7 @@ file: {
       path: 2
       path: 3
       path: 5
-      span: 310
+      span: 339
       span: 2
       span: 7
     }
@@ -47013,7 +47061,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 310
+      span: 339
       span: 8
       span: 14
     }
@@ -47023,7 +47071,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 310
+      span: 339
       span: 17
       span: 18
     }
@@ -47032,7 +47080,7 @@ file: {
       path: 16
       path: 2
       path: 4
-      span: 318
+      span: 347
       span: 2
       span: 18
       leading_comments: " Total provides the current, expected total size of the write.\n\n We include this to provide consistency with the Status structure on the\n client writer.\n\n This is only valid on the Stat and Commit response.\n"
@@ -47043,7 +47091,7 @@ file: {
       path: 2
       path: 4
       path: 5
-      span: 318
+      span: 347
       span: 2
       span: 7
     }
@@ -47053,7 +47101,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 318
+      span: 347
       span: 8
       span: 13
     }
@@ -47063,7 +47111,7 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 318
+      span: 347
       span: 16
       span: 17
     }
@@ -47072,7 +47120,7 @@ file: {
       path: 16
       path: 2
       path: 5
-      span: 323
+      span: 352
       span: 2
       span: 20
       leading_comments: " Digest, if present, includes the digest up to the currently committed\n bytes. If action is commit, this field will be set. It is implementation\n defined if this is set for other actions.\n"
@@ -47083,7 +47131,7 @@ file: {
       path: 2
       path: 5
       path: 5
-      span: 323
+      span: 352
       span: 2
       span: 8
     }
@@ -47093,7 +47141,7 @@ file: {
       path: 2
       path: 5
       path: 1
-      span: 323
+      span: 352
       span: 9
       span: 15
     }
@@ -47103,23 +47151,23 @@ file: {
       path: 2
       path: 5
       path: 3
-      span: 323
+      span: 352
       span: 18
       span: 19
     }
     location: {
       path: 4
       path: 17
-      span: 326
+      span: 355
       span: 0
-      span: 328
+      span: 357
       span: 1
     }
     location: {
       path: 4
       path: 17
       path: 1
-      span: 326
+      span: 355
       span: 8
       span: 20
     }
@@ -47128,7 +47176,7 @@ file: {
       path: 17
       path: 2
       path: 0
-      span: 327
+      span: 356
       span: 2
       span: 17
     }
@@ -47138,7 +47186,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 327
+      span: 356
       span: 2
       span: 8
     }
@@ -47148,7 +47196,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 327
+      span: 356
       span: 9
       span: 12
     }
@@ -47158,9 +47206,24 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 327
+      span: 356
       span: 15
       span: 16
+    }
+    location: {
+      path: 4
+      path: 18
+      span: 359
+      span: 0
+      span: 25
+    }
+    location: {
+      path: 4
+      path: 18
+      path: 1
+      span: 359
+      span: 8
+      span: 22
     }
   }
   syntax: "proto3"

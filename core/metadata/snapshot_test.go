@@ -18,9 +18,11 @@ package metadata
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -264,6 +266,105 @@ type tmpSnapshotter struct {
 	l         sync.Mutex
 	snapshots map[string]snapshots.Info
 	targets   map[string][]string
+}
+
+// cleanerSnapshotter records calls to Remove and Cleanup on a backend
+// snapshotter.
+type cleanerSnapshotter struct {
+	snapshots.Snapshotter
+	mu      sync.Mutex
+	calls   []string
+	cleanup func() error
+	// removeErr, when set, is returned by the second call to Remove.
+	removeErr error
+	removes   int
+}
+
+func (s *cleanerSnapshotter) Remove(ctx context.Context, key string) error {
+	s.mu.Lock()
+	s.calls = append(s.calls, "remove")
+	s.removes++
+	fail := s.removeErr != nil && s.removes == 2
+	s.mu.Unlock()
+	if fail {
+		return s.removeErr
+	}
+	return s.Snapshotter.Remove(ctx, key)
+}
+
+func (s *cleanerSnapshotter) Cleanup(ctx context.Context) error {
+	s.mu.Lock()
+	s.calls = append(s.calls, "cleanup")
+	s.mu.Unlock()
+	return s.cleanup()
+}
+
+func (s *cleanerSnapshotter) record() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.calls...)
+}
+
+func TestSnapshotterCleanup(t *testing.T) {
+	cleanupErr := errors.New("cleanup failed")
+	removeErr := errors.New("remove failed")
+	for _, tc := range []struct {
+		name      string
+		removeErr error
+		cleanup   error
+		expected  []error
+	}{
+		{name: "Success"},
+		{name: "NotImplemented", cleanup: errdefs.ErrNotImplemented},
+		{name: "Error", cleanup: cleanupErr, expected: []error{cleanupErr}},
+		// Cleanup releases the snapshots removed before the sweep failed.
+		{name: "PartialSweep", removeErr: removeErr, expected: []error{removeErr}},
+		{name: "PartialSweepError", removeErr: removeErr, cleanup: cleanupErr, expected: []error{removeErr, cleanupErr}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &cleanerSnapshotter{Snapshotter: NewTmpSnapshotter(), removeErr: tc.removeErr}
+			ctx, db := testDB(t, withSnapshotter("cleaner", func(string) (snapshots.Snapshotter, error) {
+				return backend, nil
+			}))
+			sn := db.ss["cleaner"]
+
+			var locked bool
+			backend.cleanup = func() error {
+				// Cleanup must run after the snapshotter lock is released.
+				if sn.l.TryLock() {
+					sn.l.Unlock()
+				} else {
+					locked = true
+				}
+				return tc.cleanup
+			}
+
+			for _, key := range []string{"unreferenced-1", "unreferenced-2"} {
+				if _, err := sn.Prepare(ctx, key, ""); err != nil {
+					t.Fatal(err)
+				}
+				if err := sn.Remove(ctx, key); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			_, err := sn.garbageCollect(ctx)
+			if tc.expected == nil && err != nil {
+				t.Fatalf("garbageCollect() = %v, want nil", err)
+			}
+			for _, expected := range tc.expected {
+				if !errors.Is(err, expected) {
+					t.Errorf("garbageCollect() = %v, want error matching %v", err, expected)
+				}
+			}
+			if locked {
+				t.Fatal("cleanup called while holding the snapshotter lock")
+			}
+			if calls := backend.record(); !slices.Equal(calls, []string{"remove", "remove", "cleanup"}) {
+				t.Fatalf("backend calls = %v, want [remove remove cleanup]", calls)
+			}
+		})
+	}
 }
 
 func NewTmpSnapshotter() snapshots.Snapshotter {
