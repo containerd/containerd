@@ -119,12 +119,10 @@ func NewSocket(address string) (*net.UnixListener, error) {
 		isAbstract = sock.isAbstract()
 		// Socket file permissions: read/write for owner only
 		sockPerm = os.FileMode(0600)
-		// Directory permissions: need execute bit for traversal
-		dirPerm = os.FileMode(0700)
 	)
 
 	if !isAbstract {
-		if err := os.MkdirAll(filepath.Dir(path), dirPerm); err != nil {
+		if err := mkdirSocketDir(filepath.Dir(path), defaults.DefaultStateDir); err != nil {
 			return nil, fmt.Errorf("mkdir failed for %s: %w", path, err)
 		}
 	}
@@ -142,6 +140,65 @@ func NewSocket(address string) (*net.UnixListener, error) {
 	}
 
 	return l.(*net.UnixListener), nil
+}
+
+// mkdirSocketDir creates the directory that holds a shim socket, mode 0700.
+// When that directory is directly under the default state directory, that
+// directory is created as 0711. os.MkdirAll would otherwise create it as 0700,
+// and a user namespace then cannot traverse it to reach the task rootfs.
+// Mkdir applies the process umask, so a newly created directory is chmod'd to
+// 0711. An existing default state directory is corrected only when it is 0700,
+// the mode that call used to leave behind. Any other mode is left unchanged,
+// as is a custom state directory.
+func mkdirSocketDir(socketDir, stateDir string) error {
+	stateDir = filepath.Clean(stateDir)
+	if filepath.Clean(filepath.Dir(socketDir)) == stateDir {
+		created, err := createDefaultStateDir(stateDir)
+		if err != nil {
+			return err
+		}
+		fix := created
+		if !fix {
+			st, err := os.Stat(stateDir)
+			if err != nil {
+				return err
+			}
+			fix = st.Mode().Perm() == 0o700
+		}
+		if fix {
+			if err := os.Chmod(stateDir, 0o711); err != nil && !os.IsPermission(err) {
+				return err
+			}
+		}
+	}
+	return os.MkdirAll(socketDir, 0o700)
+}
+
+// createDefaultStateDir creates stateDir. created is true only when this call
+// created it, so the caller can set 0711 without rewriting another mode.
+// A missing parent is created first. An existing directory is left untouched.
+func createDefaultStateDir(stateDir string) (created bool, err error) {
+	err = os.Mkdir(stateDir, 0o711)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, os.ErrExist) {
+		return false, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	if err = os.MkdirAll(filepath.Dir(stateDir), 0o711); err != nil {
+		return false, err
+	}
+	err = os.Mkdir(stateDir, 0o711)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, os.ErrExist) {
+		return false, nil
+	}
+	return false, err
 }
 
 const abstractSocketPrefix = "\x00"
