@@ -19,7 +19,6 @@ package v2
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -41,11 +40,15 @@ func LoadBundle(ctx context.Context, root, id string) (*Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Bundle{
+	b := &Bundle{
 		ID:        id,
 		Path:      filepath.Join(root, ns, id),
 		Namespace: ns,
-	}, nil
+	}
+	if err := b.adoptTracked(ctx); err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 // NewBundle returns a new bundle on disk
@@ -64,20 +67,26 @@ func NewBundle(ctx context.Context, root, state, id string, spec typeurl.Any) (b
 		Path:      filepath.Join(state, ns, id),
 		Namespace: ns,
 	}
-	var paths []string
+	var (
+		paths   []string
+		created = b
+	)
 	defer func() {
 		if err != nil {
 			for _, d := range paths {
 				os.RemoveAll(d)
 			}
+			created.forget()
 		}
 	}()
 	// create state directory for the bundle
 	if err := os.MkdirAll(filepath.Dir(b.Path), 0711); err != nil {
 		return nil, err
 	}
-	if err := os.Mkdir(b.Path, 0700); err != nil {
-		if errors.Is(err, os.ErrExist) {
+	if err := b.mkdir(ctx); err != nil {
+		// os.IsExist does not unwrap, so a failed cleanup of a leftover does not
+		// match, though ENOTEMPTY would match errors.Is(err, os.ErrExist).
+		if os.IsExist(err) {
 			return nil, fmt.Errorf("bundle for %s: %w", id, errdefs.ErrAlreadyExists)
 		}
 		return nil, err
@@ -97,14 +106,9 @@ func NewBundle(ctx context.Context, root, state, id string, spec typeurl.Any) (b
 		return nil, err
 	}
 	paths = append(paths, rootfs)
-	if err := os.Mkdir(work, 0711); err != nil {
-		if !os.IsExist(err) {
-			return nil, err
-		}
-		os.RemoveAll(work)
-		if err := os.Mkdir(work, 0711); err != nil {
-			return nil, err
-		}
+	// The bundle is ours at this point, so an existing work dir is a leftover.
+	if err := mkdirReplace(ctx, work, 0711, true); err != nil {
+		return nil, err
 	}
 	paths = append(paths, work)
 	// create work link (symlink on unix, junction on windows)
@@ -145,18 +149,29 @@ type Bundle struct {
 	Path string
 	// Namespace of the bundle
 	Namespace string
+
+	// gen identifies the create of this bundle, tracked only on Windows.
+	gen uint64 //nolint:unused // used only on Windows
 }
 
 // Delete a bundle atomically
 func (b *Bundle) Delete() error {
+	return b.deleteTracked(b.remove)
+}
+
+// remove removes the bundle and its work dir.
+func (b *Bundle) remove() error {
 	work, werr := resolveWorkLink(b.Path)
 	rootfs := filepath.Join(b.Path, "rootfs")
-	if err := mount.UnmountRecursive(rootfs, 0); err != nil {
-		return fmt.Errorf("unmount rootfs %s: %w", rootfs, err)
+	err := cleanRootfs(rootfs)
+	if err == nil {
+		err = b.removeDirs(work, werr)
 	}
-	if err := os.Remove(rootfs); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove bundle rootfs: %w", err)
-	}
+	return err
+}
+
+// removeDirs removes the bundle directory and the work dir it links to.
+func (b *Bundle) removeDirs(work string, werr error) error {
 	err := atomicDelete(b.Path)
 	if err == nil {
 		if werr == nil {
@@ -175,10 +190,47 @@ func (b *Bundle) Delete() error {
 	return fmt.Errorf("failed to remove both bundle and workdir locations: %v: %w", err2, err)
 }
 
+// mkdirReplace creates dir. If dir already exists and replace is set, the old
+// one is removed first and the creation is retried once.
+func mkdirReplace(ctx context.Context, dir string, perm os.FileMode, replace bool) error {
+	err := os.Mkdir(dir, perm)
+	if err == nil || !replace || !os.IsExist(err) {
+		return err
+	}
+	log.G(ctx).WithField("path", dir).Warn("removing leftover directory")
+	// Only a bundle has a rootfs, which must be unmounted before it is
+	// removed, so that RemoveAll does not walk into a live mount.
+	if err := cleanRootfs(filepath.Join(dir, "rootfs")); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("failed to remove leftover directory %q: %w", dir, err)
+	}
+	return os.Mkdir(dir, perm)
+}
+
+// cleanRootfs unmounts rootfs and removes the emptied directory. Removing it
+// without recursion fails if a mount is still busy, so callers never delete
+// through a live mount.
+func cleanRootfs(rootfs string) error {
+	if err := mount.UnmountRecursive(rootfs, 0); err != nil {
+		return fmt.Errorf("unmount rootfs %s: %w", rootfs, err)
+	}
+	if err := os.Remove(rootfs); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove bundle rootfs: %w", err)
+	}
+	return nil
+}
+
 // atomicDelete renames the path to a hidden file before removal
 func atomicDelete(path string) error {
 	// create a hidden dir for an atomic removal
 	atomicPath := filepath.Join(filepath.Dir(path), "."+filepath.Base(path))
+	// A removal that failed after the rename left atomicPath behind, which
+	// would make every later rename fail.
+	if err := os.RemoveAll(atomicPath); err != nil {
+		return err
+	}
 	if err := os.Rename(path, atomicPath); err != nil {
 		if os.IsNotExist(err) {
 			return nil
