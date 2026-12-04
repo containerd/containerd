@@ -19,11 +19,16 @@
 package apparmor
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+
+	pkgapparmor "github.com/containerd/containerd/v2/pkg/apparmor"
+	"github.com/containerd/containerd/v2/pkg/testutil"
 )
 
 func TestDumpDefaultProfile(t *testing.T) {
-	if _, err := aaParser("--version"); err != nil {
+	if _, err := aaParser(nil, "--version"); err != nil {
 		t.Skipf("apparmor_parser not available: %+v", err)
 	}
 	name := "test-dump-default-profile"
@@ -33,4 +38,28 @@ func TestDumpDefaultProfile(t *testing.T) {
 	}
 	t.Logf("Generated profile %q", name)
 	t.Log(prof)
+}
+
+func TestLoadDefaultProfileMissingRuntimeDir(t *testing.T) {
+	testutil.RequiresRoot(t)
+	if !pkgapparmor.HostSupports() {
+		t.Skip("apparmor not available")
+	}
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(t.TempDir(), "nonexistent"))
+	name := "test-load-default-profile"
+	if err := LoadDefaultProfile(name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.WriteFile("/sys/kernel/security/apparmor/.remove", []byte(name), 0); err != nil {
+			t.Error(err)
+		}
+	})
+	loaded, err := isLoaded(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded {
+		t.Fatalf("profile %q is not loaded", name)
+	}
 }
