@@ -17,7 +17,7 @@ ARG BASE_IMAGE=ubuntu:${UBUNTU_VERSION}
 ARG GO_VERSION=1.27.4
 ARG GO_IMAGE=golang:${GO_VERSION}
 FROM --platform=$BUILDPLATFORM $GO_IMAGE AS go
-FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.6.1@sha256:923441d7c25f1e2eb5789f82d987693c47b8ed987c4ab3b075d6ed2b5d6779a3 AS xx
+FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.10.0@sha256:40fe21f44bb8cddf1eb1226db190d0a984118f62ee02a91b77d99448d28264a6 AS xx
 
 FROM --platform=$BUILDPLATFORM ${BASE_IMAGE} AS base
 COPY --from=xx / /
@@ -26,8 +26,9 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN	apt-get update && \
 	apt-get install -y dpkg-dev git make pkg-config
 ARG TARGETPLATFORM
+ARG TARGETARCH
 # gcc is needed for github.com/containerd/btrfs/v2
-RUN xx-apt-get install -y gcc
+RUN if [ "$TARGETARCH" != "loong64" ]; then xx-apt-get install -y gcc; fi
 ENV PATH=/usr/local/go/bin:$PATH
 ENV GOPATH=/go
 ENV CGO_ENABLED=1
@@ -42,12 +43,14 @@ FROM ${TARGETOS} AS target
 WORKDIR /go/src/github.com/containerd/containerd
 COPY . .
 ARG TARGETPLATFORM
+ARG TARGETARCH
 ARG RELEASE_VER
 ENV VERSION=$RELEASE_VER
 RUN \
 	--mount=type=bind,from=go,source=/usr/local/go,target=/usr/local/go \
 	--mount=type=cache,target=/root/.cache/go-build \
 	--mount=type=cache,target=/go/pkg \
+	if [ "$TARGETARCH" = "loong64" ]; then export CGO_ENABLED=0; fi && \
 	export CC=$(xx-info)-gcc && xx-go --wrap && \
 	make release static-release && \
 	for f in $(find bin -executable -type f); do xx-verify $f; done

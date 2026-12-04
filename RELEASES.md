@@ -200,7 +200,7 @@ addressed on a best-effort basis and may depend on the reporter or interested
 parties to diagnose, fix, and verify. Nightly builds are produced.
 
 __*Tier 3: Build-verified.*__ The platform is compiled in CI so that we do not
-knowingly break it, but no release artifacts are published and no testing is
+knowingly break it, but no release artifacts are published by default and no testing is
 performed. This tier exists primarily to support the adoption of containerd on
 platforms that we do not have the resources to support at a stronger level.
 
@@ -220,7 +220,7 @@ verification. Users are free to build from source for their own use.
 | linux/s390x     |  2   | ✅                | ✅             | ❌                    | ✅                    |
 | linux/arm/v7    |  3   | ❌                | ❌             | ❌                    | ✅                    |
 | linux/arm/v5    |  3   | ❌                | ❌             | ❌                    | ✅                    |
-| linux/loong64   |  3   | ❌                | ❌             | ❌                    | ✅                    |
+| linux/loong64   |  3   | ✅                | ❌             | ❌                    | ✅                    |
 | darwin/arm64    |  3   | ❌                | ❌             | ❌                    | ✅                    |
 | freebsd/amd64   |  3   | ❌                | ❌             | ❌                    | ✅                    |
 | freebsd/arm64   |  3   | ❌                | ❌             | ❌                    | ✅                    |
