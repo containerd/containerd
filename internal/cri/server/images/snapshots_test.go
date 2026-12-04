@@ -32,9 +32,11 @@ import (
 )
 
 // fakeSnapshotter is a minimal snapshotter for the syncer tests. It holds a
-// fixed set of committed snapshots with fixed usage.
+// fixed set of committed snapshots with fixed usage. When walkErr is set,
+// Walk fails with it.
 type fakeSnapshotter struct {
 	snapshots map[string]snapshot.Usage
+	walkErr   error
 }
 
 func (f *fakeSnapshotter) Stat(ctx context.Context, key string) (snapshot.Info, error) {
@@ -77,6 +79,9 @@ func (f *fakeSnapshotter) Remove(ctx context.Context, key string) error {
 }
 
 func (f *fakeSnapshotter) Walk(ctx context.Context, fn snapshot.WalkFunc, filters ...string) error {
+	if f.walkErr != nil {
+		return f.walkErr
+	}
 	for key := range f.snapshots {
 		if err := fn(ctx, snapshot.Info{Name: key, Kind: snapshot.KindCommitted}); err != nil {
 			return err
@@ -169,4 +174,63 @@ func TestSnapshotsSyncerCacheUsage(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, uint64(10), sn.Size)
 	})
+}
+
+// waitForClockTick returns once time.Now() has moved past every timestamp
+// written so far. The syncer treats an entry as stale when its timestamp is
+// older than the start of the current sync, so two syncs within one tick of
+// a coarse clock, as on Windows, would otherwise look like a single one.
+func waitForClockTick() {
+	last := time.Now().UnixNano()
+	for time.Now().UnixNano() <= last {
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestSnapshotsSyncerIsolatesSnapshotterFailures(t *testing.T) {
+	healthy := &fakeSnapshotter{snapshots: map[string]snapshot.Usage{
+		"healthy-1": {Size: 10, Inodes: 1},
+		"healthy-2": {Size: 20, Inodes: 2},
+	}}
+	broken := &fakeSnapshotter{snapshots: map[string]snapshot.Usage{
+		"broken-1": {Size: 30, Inodes: 3},
+	}}
+	store := snapshotstore.NewStore()
+	syncer := newSnapshotsSyncer(store, map[string]snapshot.Snapshotter{
+		"overlayfs": healthy,
+		"remote":    broken,
+	}, 10*time.Second, false)
+
+	// Both snapshotters are healthy: everything is recorded.
+	require.NoError(t, syncer.sync())
+	assert.Len(t, store.List(), 3)
+
+	// A snapshot of the healthy snapshotter goes away while the other
+	// snapshotter cannot be walked: the stale entry is removed, the broken
+	// snapshotter's previous stats are kept, and the error is reported.
+	delete(healthy.snapshots, "healthy-2")
+	broken.walkErr = errors.New("snapshotter unavailable")
+	waitForClockTick()
+	err := syncer.sync()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `walk all snapshots for "remote" failed`)
+
+	_, err = store.Get(snapshotstore.Key{Key: "healthy-2", Snapshotter: "overlayfs"})
+	assert.True(t, errdefs.IsNotFound(err), "stale entry of the healthy snapshotter should be removed")
+	_, err = store.Get(snapshotstore.Key{Key: "healthy-1", Snapshotter: "overlayfs"})
+	assert.NoError(t, err)
+	kept, err := store.Get(snapshotstore.Key{Key: "broken-1", Snapshotter: "remote"})
+	require.NoError(t, err, "the broken snapshotter's previous stats should be kept")
+	assert.Equal(t, uint64(30), kept.Size)
+
+	// Once the snapshotter is back, its stats are refreshed and stale ones go.
+	broken.walkErr = nil
+	delete(broken.snapshots, "broken-1")
+	broken.snapshots["broken-2"] = snapshot.Usage{Size: 40, Inodes: 4}
+	waitForClockTick()
+	require.NoError(t, syncer.sync())
+	_, err = store.Get(snapshotstore.Key{Key: "broken-1", Snapshotter: "remote"})
+	assert.True(t, errdefs.IsNotFound(err))
+	_, err = store.Get(snapshotstore.Key{Key: "broken-2", Snapshotter: "remote"})
+	assert.NoError(t, err)
 }

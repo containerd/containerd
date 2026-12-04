@@ -18,6 +18,7 @@ package images
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -84,11 +85,15 @@ func calculateEMA(previous, sample, alpha float64) float64 {
 	return previous + alpha*(sample-previous)
 }
 
-// sync updates all snapshots stats.
+// sync updates all snapshots stats. A snapshotter whose walk fails keeps
+// its previous stats and does not stop the other snapshotters from being
+// synced; the errors are joined and returned at the end.
 func (s *snapshotsSyncer) sync() error {
 	ctx := ctrdutil.NamespacedContext()
 	start := time.Now().UnixNano()
 
+	var errs []error
+	failed := map[string]bool{}
 	for key, snapshotter := range s.snapshotters {
 		var snapshots []snapshot.Info
 		// Do not call `Usage` directly in collect function, because
@@ -99,7 +104,9 @@ func (s *snapshotsSyncer) sync() error {
 			snapshots = append(snapshots, info)
 			return nil
 		}); err != nil {
-			return fmt.Errorf("walk all snapshots for %q failed: %w", key, err)
+			errs = append(errs, fmt.Errorf("walk all snapshots for %q failed: %w", key, err))
+			failed[key] = true
+			continue
 		}
 		for _, info := range snapshots {
 			snapshotKey := snapshotstore.Key{
@@ -139,13 +146,13 @@ func (s *snapshotsSyncer) sync() error {
 	}
 
 	for _, sn := range s.store.List() {
-		if sn.Timestamp >= start {
+		if sn.Timestamp >= start || failed[sn.Key.Snapshotter] {
 			continue
 		}
 		// Delete the snapshot stats if it's not updated this time.
 		s.store.Delete(sn.Key)
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // syncCacheUsage records the usage of data the snapshotter keeps on the image
