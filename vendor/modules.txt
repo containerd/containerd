@@ -974,8 +974,8 @@ k8s.io/client-go/util/workqueue
 # k8s.io/component-base v0.38.0-beta.0
 ## explicit; go 1.27.0
 k8s.io/component-base/logs/logreduction
-# k8s.io/cri-api v0.38.0-beta.0
-## explicit; go 1.27.0
+# k8s.io/cri-api v0.38.0-rc.0
+## explicit; go 1.26.0
 k8s.io/cri-api/pkg/apis
 k8s.io/cri-api/pkg/apis/runtime/v1
 k8s.io/cri-api/pkg/errors
