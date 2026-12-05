@@ -368,6 +368,8 @@ type pushWriter struct {
 	base *dockerBase
 	ref  string
 
+	// mu guards pipe, which Write and Close may touch concurrently.
+	mu   sync.Mutex
 	pipe *io.PipeWriter
 
 	done      chan struct{}
@@ -432,14 +434,31 @@ func (pw *pushWriter) setResponse(resp *http.Response) {
 	}
 }
 
+func (pw *pushWriter) getPipe() *io.PipeWriter {
+	pw.mu.Lock()
+	defer pw.mu.Unlock()
+	return pw.pipe
+}
+
 func (pw *pushWriter) replacePipe(p *io.PipeWriter) error {
-	if pw.pipe == nil {
-		pw.pipe = p
+	pw.mu.Lock()
+	// done is closed before Close takes mu, so if Close already ran and
+	// missed p, it is closed here instead of being left open.
+	select {
+	case <-pw.done:
+		pw.mu.Unlock()
+		p.CloseWithError(io.ErrClosedPipe)
+		return io.ErrClosedPipe
+	default:
+	}
+	old := pw.pipe
+	pw.pipe = p
+	pw.mu.Unlock()
+	if old == nil {
 		return nil
 	}
 
-	pw.pipe.CloseWithError(content.ErrReset)
-	pw.pipe = p
+	old.CloseWithError(content.ErrReset)
 
 	// If content has already been written, the bytes
 	// cannot be written again and the caller must reset
@@ -459,12 +478,14 @@ func (pw *pushWriter) Write(p []byte) (n int, err error) {
 		return n, err
 	}
 
-	if pw.pipe == nil {
+	if pw.getPipe() == nil {
 		select {
 		case <-pw.done:
 			return 0, io.ErrClosedPipe
 		case p := <-pw.pipeC:
-			pw.replacePipe(p)
+			if err := pw.replacePipe(p); errors.Is(err, io.ErrClosedPipe) {
+				return 0, err
+			}
 		}
 	} else {
 		select {
@@ -476,7 +497,7 @@ func (pw *pushWriter) Write(p []byte) (n int, err error) {
 		}
 	}
 
-	n, err = pw.pipe.Write(p)
+	n, err = pw.getPipe().Write(p)
 	if errors.Is(err, io.ErrClosedPipe) {
 		// if the pipe is closed, we might have the original error on the error
 		// channel - so we should try and get it
@@ -502,6 +523,7 @@ func (pw *pushWriter) Close() error {
 	pw.closeOnce.Do(func() {
 		close(pw.done)
 	})
+	pw.mu.Lock()
 	if pw.pipe == nil {
 		// No Write() happened, so the pipe is still waiting in pipeC.
 		select {
@@ -509,14 +531,16 @@ func (pw *pushWriter) Close() error {
 		default:
 		}
 	}
-	if pw.pipe != nil {
+	pipe := pw.pipe
+	pw.mu.Unlock()
+	if pipe != nil {
 		status, err := pw.tracker.GetStatus(pw.ref)
 		if err == nil && !status.Committed {
 			// Closing an incomplete writer. Record this as an error so that following write can retry it.
 			status.ErrClosed = errors.New("closed incomplete writer")
 			pw.tracker.SetStatus(pw.ref, status)
 		}
-		return pw.pipe.Close()
+		return pipe.Close()
 	}
 	return nil
 }
@@ -537,11 +561,11 @@ func (pw *pushWriter) Digest() digest.Digest {
 
 func (pw *pushWriter) Commit(ctx context.Context, size int64, expected digest.Digest, opts ...content.Opt) error {
 	// Check whether read has already thrown an error
-	if pw.pipe != nil {
-		if _, err := pw.pipe.Write([]byte{}); err != nil && !errors.Is(err, io.ErrClosedPipe) {
+	if pipe := pw.getPipe(); pipe != nil {
+		if _, err := pipe.Write([]byte{}); err != nil && !errors.Is(err, io.ErrClosedPipe) {
 			return fmt.Errorf("pipe error before commit: %w", err)
 		}
-		if err := pw.pipe.Close(); err != nil {
+		if err := pipe.Close(); err != nil {
 			return err
 		}
 	}

@@ -994,3 +994,44 @@ func TestPushWriterSetPipeAfterClose(t *testing.T) {
 		require.Empty(t, pw.pipeC)
 	}
 }
+
+func TestPushWriterConcurrentWriteClose(t *testing.T) {
+	for range 200 {
+		tracker := NewInMemoryTracker()
+		tracker.SetStatus("ref", Status{Status: content.Status{Ref: "ref"}})
+		pw := newPushWriter(nil, "ref", digest.FromString("x"), tracker, false)
+
+		pr, pwr := io.Pipe()
+		defer pr.Close()
+		pw.setPipe(pwr)
+
+		readErr := make(chan error, 1)
+		go func() {
+			_, err := io.Copy(io.Discard, pr)
+			readErr <- err
+		}()
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			pw.Write([]byte("x"))
+		}()
+		go func() {
+			defer wg.Done()
+			pw.Close()
+		}()
+		wg.Wait()
+
+		select {
+		case err := <-readErr:
+			// Close() closes the pipe cleanly (nil from io.Copy); Write()
+			// closes it with ErrClosedPipe when it loses the race.
+			if err != nil {
+				require.ErrorIs(t, err, io.ErrClosedPipe)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("upload pipe was left open after concurrent Write and Close")
+		}
+	}
+}
