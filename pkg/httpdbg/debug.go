@@ -37,6 +37,9 @@ type debugTransport struct {
 func (t debugTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	in, err := httputil.DumpRequestOut(req, true)
 	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
 		return nil, fmt.Errorf("failed to dump request: %w", err)
 	}
 
