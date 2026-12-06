@@ -1035,3 +1035,15 @@ func TestPushWriterConcurrentWriteClose(t *testing.T) {
 		}
 	}
 }
+
+func TestPushWriterReplacePipeAfterClose(t *testing.T) {
+	pw := newPushWriter(nil, "ref", digest.FromString("x"), NewInMemoryTracker(), false)
+	require.NoError(t, pw.Close())
+
+	pr, pwr := io.Pipe()
+	defer pr.Close()
+	require.ErrorIs(t, pw.replacePipe(pwr), io.ErrClosedPipe)
+
+	_, err := pr.Read(make([]byte, 1))
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+}
