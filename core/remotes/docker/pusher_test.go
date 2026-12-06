@@ -1047,3 +1047,71 @@ func TestPushWriterReplacePipeAfterClose(t *testing.T) {
 	_, err := pr.Read(make([]byte, 1))
 	require.ErrorIs(t, err, io.ErrClosedPipe)
 }
+
+func TestPushWriterCloseWithQueuedRetryPipe(t *testing.T) {
+	pw := newPushWriter(nil, "ref", digest.FromString("x"), NewInMemoryTracker(), false)
+
+	// First pipe is already taken by Write.
+	pr1, pwr1 := io.Pipe()
+	defer pr1.Close()
+	require.NoError(t, pw.replacePipe(pwr1))
+
+	// A retry queues a replacement that Write never picks up.
+	pr2, pwr2 := io.Pipe()
+	defer pr2.Close()
+	pw.setPipe(pwr2)
+
+	require.NoError(t, pw.Close())
+
+	readErr := make(chan error, 1)
+	go func() {
+		_, err := pr2.Read(make([]byte, 1))
+		readErr <- err
+	}()
+	select {
+	case err := <-readErr:
+		require.ErrorIs(t, err, io.ErrClosedPipe)
+	case <-time.After(5 * time.Second):
+		t.Fatal("queued retry pipe was not closed by Close()")
+	}
+	require.Empty(t, pw.pipeC)
+}
+
+func TestPushWriterConcurrentSetPipeClose(t *testing.T) {
+	for range 200 {
+		pw := newPushWriter(nil, "ref", digest.FromString("x"), NewInMemoryTracker(), false)
+
+		pr1, pwr1 := io.Pipe()
+		defer pr1.Close()
+		require.NoError(t, pw.replacePipe(pwr1))
+
+		pr2, pwr2 := io.Pipe()
+		defer pr2.Close()
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			pw.setPipe(pwr2)
+		}()
+		go func() {
+			defer wg.Done()
+			pw.Close()
+		}()
+
+		// p1 is already taken by Write, so p2 is never adopted and must
+		// always end up closed with ErrClosedPipe.
+		readErr := make(chan error, 1)
+		go func() {
+			_, err := pr2.Read(make([]byte, 1))
+			readErr <- err
+		}()
+		select {
+		case err := <-readErr:
+			require.ErrorIs(t, err, io.ErrClosedPipe)
+		case <-time.After(5 * time.Second):
+			t.Fatal("pipe sent concurrently with Close() was left open")
+		}
+		wg.Wait()
+	}
+}

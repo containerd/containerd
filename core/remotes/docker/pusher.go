@@ -524,12 +524,17 @@ func (pw *pushWriter) Close() error {
 		close(pw.done)
 	})
 	pw.mu.Lock()
-	if pw.pipe == nil {
-		// No Write() happened, so the pipe is still waiting in pipeC.
-		select {
-		case pw.pipe = <-pw.pipeC:
-		default:
+	select {
+	case p := <-pw.pipeC:
+		if pw.pipe == nil {
+			// No Write() happened, so the pipe is still waiting in pipeC.
+			pw.pipe = p
+		} else {
+			// A retry queued a replacement pipe that Write will never
+			// pick up, so close it to release the retry request.
+			p.CloseWithError(io.ErrClosedPipe)
 		}
+	default:
 	}
 	pipe := pw.pipe
 	pw.mu.Unlock()
