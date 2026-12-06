@@ -22,6 +22,7 @@ package apparmor
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -124,7 +125,38 @@ func cleanProfileName(profile string) string {
 	return profile
 }
 
+// profileNameChars are the characters accepted in a default profile name. The
+// name is written into the profile declaration and into its peer= rules, and
+// the peer= value is matched as an AARE pattern (see apparmor.d(5)), so a
+// pattern character would widen the signal and ptrace peers: '*', '?', '[',
+// '{' and '^' are how AARE spells a pattern, while a space, quote, comma or
+// newline makes the rendered policy fail to parse. Everything outside that set
+// is a literal, and AppArmor also accepts a path as a profile name, so '/'
+// stays accepted: the profile is rendered in memory and handed to the parser on
+// stdin, so nothing in the generation path treats the name as a file pattern.
+const profileNameChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-+/"
+
+// validateProfileName rejects a name that cannot be written into the default
+// profile template as a single literal label.
+func validateProfileName(name string) error {
+	if name == "" {
+		return errors.New("invalid default profile name: empty name")
+	}
+	for i, r := range name {
+		if strings.ContainsRune(profileNameChars, r) {
+			continue
+		}
+		return fmt.Errorf("invalid default profile name %q: character %q at offset %d is not allowed",
+			name, r, i)
+	}
+	return nil
+}
+
 func loadData(name string) (*data, error) {
+	if err := validateProfileName(name); err != nil {
+		return nil, err
+	}
+
 	p := data{
 		Name: name,
 	}

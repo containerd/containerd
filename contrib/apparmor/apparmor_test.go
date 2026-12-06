@@ -23,9 +23,23 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+
 	pkgapparmor "github.com/containerd/containerd/v2/pkg/apparmor"
 	"github.com/containerd/containerd/v2/pkg/testutil"
 )
+
+func TestDumpDefaultProfileRejectsInvalidName(t *testing.T) {
+	_, err := DumpDefaultProfile("stktest*")
+	assert.ErrorContains(t, err, "invalid default profile name")
+}
+
+func TestLoadDefaultProfileValidatesNameBeforeCache(t *testing.T) {
+	// The name is validated before the loaded-profile cache is read, so the
+	// result is the same on a host with AppArmor and on one without.
+	err := LoadDefaultProfile("stktest*")
+	assert.ErrorContains(t, err, "invalid default profile name")
+}
 
 func TestDumpDefaultProfile(t *testing.T) {
 	if _, err := aaParser(nil, "--version"); err != nil {
