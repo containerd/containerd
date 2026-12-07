@@ -46,6 +46,7 @@ import (
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/schedcore"
 	"github.com/containerd/containerd/v2/pkg/shim"
+	"github.com/containerd/containerd/v2/pkg/shim/podoperation"
 	"github.com/containerd/containerd/v2/version"
 	"github.com/containerd/errdefs"
 	runcC "github.com/containerd/go-runc"
@@ -386,7 +387,7 @@ func (m manager) Info(ctx context.Context, optionsR io.Reader) (*types.RuntimeIn
 			Version:  version.Version,
 			Revision: version.Revision,
 		},
-		Annotations: nil,
+		Annotations: map[string]string{podoperation.CompletionBarrierAnnotation: "true"},
 	}
 	binaryName := runcC.DefaultCommand
 	opts, err := shim.ReadRuntimeOptions[*options.Options](optionsR)

@@ -44,6 +44,7 @@ type ContainerIO struct {
 
 	stdoutGroup *cioutil.WriterGroup
 	stderrGroup *cioutil.WriterGroup
+	outputMu    sync.Mutex
 
 	closer *wgCloser
 }
@@ -233,6 +234,8 @@ func (c *ContainerIO) Attach(ctx context.Context, opts AttachOptions) {
 // AddOutput adds new write closers to the container stream, and returns existing
 // write closers if there are any.
 func (c *ContainerIO) AddOutput(name string, stdout, stderr io.WriteCloser) (io.WriteCloser, io.WriteCloser) {
+	c.outputMu.Lock()
+	defer c.outputMu.Unlock()
 	var oldStdout, oldStderr io.WriteCloser
 	if stdout != nil {
 		key := streamKey(c.id, name, Stdout)
@@ -245,6 +248,19 @@ func (c *ContainerIO) AddOutput(name string, stdout, stderr io.WriteCloser) (io.
 		c.stderrGroup.Add(key, stderr)
 	}
 	return oldStdout, oldStderr
+}
+
+// SnapshotLog pins a bounded prefix of the active CRI log file. It includes only
+// complete records already written to the file, not output still buffered in the
+// runtime or logger. The caller must close the returned reader.
+func (c *ContainerIO) SnapshotLog(ctx context.Context) (io.ReadCloser, int64, error) {
+	c.outputMu.Lock()
+	defer c.outputMu.Unlock()
+	logger, ok := c.stdoutGroup.Get(streamKey(c.id, "log", Stdout)).(*criLogger)
+	if !ok {
+		return nil, 0, errors.New("container CRI log is not available")
+	}
+	return logger.file.snapshot(ctx)
 }
 
 // Cancel cancels container io.

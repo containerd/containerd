@@ -549,3 +549,237 @@ var Sandbox_ServiceDesc = grpc.ServiceDesc{
 	Streams:  []grpc.StreamDesc{},
 	Metadata: "runtime/sandbox/v1/sandbox.proto",
 }
+
+// CheckpointClient is the client API for Checkpoint service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+type CheckpointClient interface {
+	// Fence and join native work while preserving workloads for ordinary stop.
+	QuiesceCheckpoint(ctx context.Context, in *CancelOperationRequest, opts ...grpc.CallOption) (*CancelOperationResponse, error)
+	QuiesceRestore(ctx context.Context, in *CancelOperationRequest, opts ...grpc.CallOption) (*CancelOperationResponse, error)
+	// Success fences delayed requests and confirms backend work and recovery ended.
+	CancelCheckpoint(ctx context.Context, in *CancelOperationRequest, opts ...grpc.CallOption) (*CancelOperationResponse, error)
+	CancelRestore(ctx context.Context, in *CancelOperationRequest, opts ...grpc.CallOption) (*CancelOperationResponse, error)
+	Capabilities(ctx context.Context, in *CheckpointCapabilitiesRequest, opts ...grpc.CallOption) (*CheckpointCapabilitiesResponse, error)
+}
+
+type checkpointClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewCheckpointClient(cc grpc.ClientConnInterface) CheckpointClient {
+	return &checkpointClient{cc}
+}
+
+func (c *checkpointClient) QuiesceCheckpoint(ctx context.Context, in *CancelOperationRequest, opts ...grpc.CallOption) (*CancelOperationResponse, error) {
+	out := new(CancelOperationResponse)
+	err := c.cc.Invoke(ctx, "/containerd.runtime.sandbox.v1.Checkpoint/QuiesceCheckpoint", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *checkpointClient) QuiesceRestore(ctx context.Context, in *CancelOperationRequest, opts ...grpc.CallOption) (*CancelOperationResponse, error) {
+	out := new(CancelOperationResponse)
+	err := c.cc.Invoke(ctx, "/containerd.runtime.sandbox.v1.Checkpoint/QuiesceRestore", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *checkpointClient) CancelCheckpoint(ctx context.Context, in *CancelOperationRequest, opts ...grpc.CallOption) (*CancelOperationResponse, error) {
+	out := new(CancelOperationResponse)
+	err := c.cc.Invoke(ctx, "/containerd.runtime.sandbox.v1.Checkpoint/CancelCheckpoint", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *checkpointClient) CancelRestore(ctx context.Context, in *CancelOperationRequest, opts ...grpc.CallOption) (*CancelOperationResponse, error) {
+	out := new(CancelOperationResponse)
+	err := c.cc.Invoke(ctx, "/containerd.runtime.sandbox.v1.Checkpoint/CancelRestore", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *checkpointClient) Capabilities(ctx context.Context, in *CheckpointCapabilitiesRequest, opts ...grpc.CallOption) (*CheckpointCapabilitiesResponse, error) {
+	out := new(CheckpointCapabilitiesResponse)
+	err := c.cc.Invoke(ctx, "/containerd.runtime.sandbox.v1.Checkpoint/Capabilities", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// CheckpointServer is the server API for Checkpoint service.
+// All implementations must embed UnimplementedCheckpointServer
+// for forward compatibility
+type CheckpointServer interface {
+	// Fence and join native work while preserving workloads for ordinary stop.
+	QuiesceCheckpoint(context.Context, *CancelOperationRequest) (*CancelOperationResponse, error)
+	QuiesceRestore(context.Context, *CancelOperationRequest) (*CancelOperationResponse, error)
+	// Success fences delayed requests and confirms backend work and recovery ended.
+	CancelCheckpoint(context.Context, *CancelOperationRequest) (*CancelOperationResponse, error)
+	CancelRestore(context.Context, *CancelOperationRequest) (*CancelOperationResponse, error)
+	Capabilities(context.Context, *CheckpointCapabilitiesRequest) (*CheckpointCapabilitiesResponse, error)
+	mustEmbedUnimplementedCheckpointServer()
+}
+
+// UnimplementedCheckpointServer must be embedded to have forward compatible implementations.
+type UnimplementedCheckpointServer struct {
+}
+
+func (UnimplementedCheckpointServer) QuiesceCheckpoint(context.Context, *CancelOperationRequest) (*CancelOperationResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method QuiesceCheckpoint not implemented")
+}
+func (UnimplementedCheckpointServer) QuiesceRestore(context.Context, *CancelOperationRequest) (*CancelOperationResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method QuiesceRestore not implemented")
+}
+func (UnimplementedCheckpointServer) CancelCheckpoint(context.Context, *CancelOperationRequest) (*CancelOperationResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method CancelCheckpoint not implemented")
+}
+func (UnimplementedCheckpointServer) CancelRestore(context.Context, *CancelOperationRequest) (*CancelOperationResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method CancelRestore not implemented")
+}
+func (UnimplementedCheckpointServer) Capabilities(context.Context, *CheckpointCapabilitiesRequest) (*CheckpointCapabilitiesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method Capabilities not implemented")
+}
+func (UnimplementedCheckpointServer) mustEmbedUnimplementedCheckpointServer() {}
+
+// UnsafeCheckpointServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to CheckpointServer will
+// result in compilation errors.
+type UnsafeCheckpointServer interface {
+	mustEmbedUnimplementedCheckpointServer()
+}
+
+func RegisterCheckpointServer(s grpc.ServiceRegistrar, srv CheckpointServer) {
+	s.RegisterService(&Checkpoint_ServiceDesc, srv)
+}
+
+func _Checkpoint_QuiesceCheckpoint_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelOperationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CheckpointServer).QuiesceCheckpoint(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/containerd.runtime.sandbox.v1.Checkpoint/QuiesceCheckpoint",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CheckpointServer).QuiesceCheckpoint(ctx, req.(*CancelOperationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Checkpoint_QuiesceRestore_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelOperationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CheckpointServer).QuiesceRestore(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/containerd.runtime.sandbox.v1.Checkpoint/QuiesceRestore",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CheckpointServer).QuiesceRestore(ctx, req.(*CancelOperationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Checkpoint_CancelCheckpoint_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelOperationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CheckpointServer).CancelCheckpoint(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/containerd.runtime.sandbox.v1.Checkpoint/CancelCheckpoint",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CheckpointServer).CancelCheckpoint(ctx, req.(*CancelOperationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Checkpoint_CancelRestore_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelOperationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CheckpointServer).CancelRestore(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/containerd.runtime.sandbox.v1.Checkpoint/CancelRestore",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CheckpointServer).CancelRestore(ctx, req.(*CancelOperationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Checkpoint_Capabilities_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CheckpointCapabilitiesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CheckpointServer).Capabilities(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/containerd.runtime.sandbox.v1.Checkpoint/Capabilities",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CheckpointServer).Capabilities(ctx, req.(*CheckpointCapabilitiesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// Checkpoint_ServiceDesc is the grpc.ServiceDesc for Checkpoint service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var Checkpoint_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "containerd.runtime.sandbox.v1.Checkpoint",
+	HandlerType: (*CheckpointServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "QuiesceCheckpoint",
+			Handler:    _Checkpoint_QuiesceCheckpoint_Handler,
+		},
+		{
+			MethodName: "QuiesceRestore",
+			Handler:    _Checkpoint_QuiesceRestore_Handler,
+		},
+		{
+			MethodName: "CancelCheckpoint",
+			Handler:    _Checkpoint_CancelCheckpoint_Handler,
+		},
+		{
+			MethodName: "CancelRestore",
+			Handler:    _Checkpoint_CancelRestore_Handler,
+		},
+		{
+			MethodName: "Capabilities",
+			Handler:    _Checkpoint_Capabilities_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
+	Metadata: "runtime/sandbox/v1/sandbox.proto",
+}

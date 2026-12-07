@@ -18,9 +18,12 @@ package sandbox
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/containerd/errdefs"
@@ -41,6 +44,8 @@ import (
 	"github.com/containerd/containerd/v2/core/runtime"
 	v2 "github.com/containerd/containerd/v2/core/runtime/v2"
 	"github.com/containerd/containerd/v2/core/sandbox"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
+	"github.com/containerd/containerd/v2/pkg/shim/podoperation"
 	"github.com/containerd/containerd/v2/plugins"
 )
 
@@ -94,11 +99,20 @@ func init() {
 	})
 }
 
+type sandboxShims interface {
+	Start(context.Context, string, *v2.Bundle, runtime.CreateOpts) (v2.ShimInstance, error)
+	Get(context.Context, string) (v2.ShimInstance, error)
+	Delete(context.Context, string) error
+	RuntimeInfo(context.Context, *types.RuntimeRequest) (*types.RuntimeInfo, error)
+}
+
 type controllerLocal struct {
-	root      string
-	state     string
-	shims     *v2.ShimManager
-	publisher events.Publisher
+	root        string
+	state       string
+	shims       sandboxShims
+	publisher   events.Publisher
+	operationMu sync.Mutex
+	operations  map[string]*podoperation.Manager
 }
 
 var _ sandbox.Controller = (*controllerLocal)(nil)
@@ -143,6 +157,36 @@ func (c *controllerLocal) Create(ctx context.Context, info sandbox.Sandbox, opts
 		}
 	}
 
+	if coptions.PrepareRestore != nil {
+		if err := sandbox.ValidateOperationID(coptions.PrepareRestore.OperationID); err != nil {
+			return err
+		}
+	}
+	ownedRestore := coptions.PrepareRestore != nil
+
+	if prepare := coptions.PrepareRestore; prepare != nil && prepare.OperationID != "" {
+		capabilities, err := c.CheckpointCapabilities(ctx, info.Runtime, prepare.RuntimeHandler, "")
+		if err != nil {
+			return err
+		}
+		if !capabilities.Restore || !capabilities.OperationCancellation || !capabilities.PrepareRestore || !capabilities.DeferredStart {
+			return fmt.Errorf("runtime %q does not support prepared Pod restore with cancellation: %w", info.Runtime.Name, errdefs.ErrNotImplemented)
+		}
+		manager, err := c.operationManager(ctx)
+		if err != nil {
+			return err
+		}
+		operation := podoperation.Operation{Kind: podoperation.Restore, ID: prepare.OperationID}
+		if err := manager.Bind(operation, sandboxID); err != nil {
+			return err
+		}
+		_, finish, err := manager.Begin(ctx, operation, sandboxID, "create")
+		if err != nil {
+			return err
+		}
+		defer func() { retErr = errors.Join(retErr, finish(retErr)) }()
+	}
+
 	if _, err := c.shims.Get(ctx, sandboxID); err == nil {
 		return fmt.Errorf("sandbox %s already running: %w", sandboxID, errdefs.ErrAlreadyExists)
 	}
@@ -152,7 +196,7 @@ func (c *controllerLocal) Create(ctx context.Context, info sandbox.Sandbox, opts
 		return err
 	}
 	defer func() {
-		if retErr != nil {
+		if retErr != nil && !ownedRestore {
 			bundle.Delete()
 		}
 	}()
@@ -178,22 +222,60 @@ func (c *controllerLocal) Create(ctx context.Context, info sandbox.Sandbox, opts
 		return err
 	}
 
-	if _, err := svc.CreateSandbox(ctx, &runtimeAPI.CreateSandboxRequest{
-		SandboxID:   sandboxID,
-		BundlePath:  shim.Bundle(),
-		Rootfs:      mount.ToProto(coptions.Rootfs),
-		Options:     typeurl.MarshalProto(coptions.Options),
-		NetnsPath:   coptions.NetNSPath,
-		Annotations: coptions.Annotations,
-	}); err != nil {
-		c.cleanupShim(ctx, sandboxID, svc)
+	if prepare := coptions.PrepareRestore; prepare != nil && prepare.OperationID != "" {
+		// Keep the admitted operation's shim until cancellation can persist
+		// its fence, including when capability negotiation fails before create.
+		checkpoint, err := sandbox.NewCheckpointClient(shim.Client())
+		if err != nil {
+			return err
+		}
+		response, err := checkpoint.Capabilities(ctx, &runtimeAPI.CheckpointCapabilitiesRequest{
+			RuntimeName: info.Runtime.Name, RuntimeHandler: prepare.RuntimeHandler, RuntimeOptions: typeurl.MarshalProto(info.Runtime.Options),
+		})
+		capabilities := sandbox.CheckpointCapabilitiesFromProto(response.GetCapabilities())
+		if err != nil || !capabilities.Restore || !capabilities.PrepareRestore || !capabilities.OperationCancellation || !capabilities.DeferredStart {
+			if err != nil {
+				return errgrpc.ToNative(err)
+			}
+			return fmt.Errorf("sandbox shim cannot prepare Pod restore: %w", errdefs.ErrNotImplemented)
+		}
+	}
+
+	req := createSandboxRequest(sandboxID, shim.Bundle(), coptions)
+	if _, err := svc.CreateSandbox(ctx, req); err != nil {
+		// A lost response can leave VM restore using the bundle. The operation
+		// owner must confirm cancellation before deleting either resource.
+		if !ownedRestore {
+			c.cleanupShim(ctx, sandboxID, svc)
+		}
 		return fmt.Errorf("failed to create sandbox %s: %w", sandboxID, errgrpc.ToNative(err))
 	}
 
 	return nil
 }
 
+func createSandboxRequest(sandboxID, bundlePath string, options sandbox.CreateOptions) *runtimeAPI.CreateSandboxRequest {
+	req := &runtimeAPI.CreateSandboxRequest{
+		SandboxID:   sandboxID,
+		BundlePath:  bundlePath,
+		Rootfs:      mount.ToProto(options.Rootfs),
+		Options:     typeurl.MarshalProto(options.Options),
+		NetnsPath:   options.NetNSPath,
+		Annotations: options.Annotations,
+	}
+	req.PrepareRestore = options.PrepareRestore.ToProto()
+	return req
+}
+
 func (c *controllerLocal) Start(ctx context.Context, sandboxID string) (sandbox.ControllerInstance, error) {
+	manager, err := c.operationManager(ctx)
+	if err != nil {
+		return sandbox.ControllerInstance{}, err
+	}
+	if _, owned := manager.Owner(sandboxID); owned {
+		return sandbox.ControllerInstance{}, fmt.Errorf("sandbox %q requires RestoreSandbox: %w", sandboxID, errdefs.ErrFailedPrecondition)
+	}
+
 	shim, err := c.shims.Get(ctx, sandboxID)
 	if err != nil {
 		return sandbox.ControllerInstance{}, fmt.Errorf("unable to find sandbox %q", sandboxID)
@@ -386,12 +468,204 @@ func (c *controllerLocal) Update(
 	return nil
 }
 
-func (c *controllerLocal) Checkpoint(ctx context.Context, sandboxID string, opts sandbox.CheckpointOptions) (sandbox.CheckpointResult, error) {
+func (c *controllerLocal) getSandbox(ctx context.Context, id string) (runtimeAPI.TTRPCSandboxService, error) {
+	shim, err := c.shims.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	return sandbox.NewClient(shim.Client())
+}
+
+func (c *controllerLocal) getCheckpointService(ctx context.Context, id string) (runtimeAPI.TTRPCCheckpointService, error) {
+	shim, err := c.shims.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return sandbox.NewCheckpointClient(shim.Client())
+}
+
+func (c *controllerLocal) operationManager(ctx context.Context) (*podoperation.Manager, error) {
+	namespace, err := namespaces.NamespaceRequired(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.operationMu.Lock()
+	defer c.operationMu.Unlock()
+	if manager := c.operations[namespace]; manager != nil {
+		return manager, nil
+	}
+	// Namespace values never become path components. Fences live outside bundles
+	// so deleting an abandoned sandbox cannot permit a delayed CreateSandbox.
+	directory := filepath.Join(c.root, "pod-operations", fmt.Sprintf("%x", sha256.Sum256([]byte(namespace))))
+	manager, err := podoperation.NewManager(directory)
+	if err != nil {
+		return nil, err
+	}
+	if c.operations == nil {
+		c.operations = make(map[string]*podoperation.Manager)
+	}
+	c.operations[namespace] = manager
+	return manager, nil
+}
+
+func (c *controllerLocal) PodOperationCancellationSupported() bool { return true }
+
+func (c *controllerLocal) CheckpointCapabilities(ctx context.Context, runtime sandbox.RuntimeOpts, _, sandboxID string) (sandbox.CheckpointCapabilities, error) {
+	info, err := c.shims.RuntimeInfo(ctx, &types.RuntimeRequest{RuntimePath: runtime.Name, Options: typeurl.MarshalProto(runtime.Options)})
+	if err != nil {
+		return sandbox.CheckpointCapabilities{}, err
+	}
+	capabilities := sandbox.CheckpointCapabilitiesFromProto(info.GetSandboxCheckpointCapabilities())
+	if sandboxID != "" && capabilities.Checkpoint && capabilities.CheckpointStorageIsolation {
+		svc, err := c.getCheckpointService(ctx, sandboxID)
+		if err != nil {
+			return sandbox.CheckpointCapabilities{}, err
+		}
+		if err := requireShimCheckpointCapabilities(ctx, svc, false); err != nil {
+			return sandbox.CheckpointCapabilities{}, err
+		}
+	}
+	return capabilities, nil
+}
+
+func (c *controllerLocal) finishOperation(ctx context.Context, sandboxID, operationID, kind string, quiesce bool) error {
+	manager, err := c.operationManager(ctx)
+	if err != nil {
+		return err
+	}
+	operation := podoperation.Operation{Kind: kind, ID: operationID}
+	if sandboxID != "" {
+		if err := manager.Bind(operation, sandboxID); err != nil {
+			return err
+		}
+	}
+	targets, settled, err := manager.Fence(operation)
+	if err != nil {
+		return err
+	}
+	if settled || (quiesce && manager.IsQuiesced(operation)) {
+		return nil
+	}
+	if len(targets) == 0 {
+		if quiesce {
+			return manager.Quiesce(operation)
+		}
+		return manager.Settle(operation)
+	}
+	for _, target := range targets {
+		if target != sandboxID {
+			return fmt.Errorf("pod operation belongs to another sandbox: %w", errdefs.ErrInvalidArgument)
+		}
+	}
+	// A lower abort may be required for the active RPC to return. Send it
+	// before joining local calls; preserve their cancellable transport context.
+	var service runtimeAPI.TTRPCCheckpointService
+	for {
+		service, err = c.getCheckpointService(ctx, sandboxID)
+		if err == nil {
+			break
+		}
+		_, active, _ := manager.Status(operation)
+		if !active || !errdefs.IsNotFound(err) {
+			return fmt.Errorf("cannot confirm backend completion for sandbox %q: %w", sandboxID, err)
+		}
+		// Creation has been admitted but its shim may not be registered yet.
+		// The durable controller fence prevents a later request from replacing it.
+		timer := time.NewTimer(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	request := &runtimeAPI.CancelOperationRequest{SandboxID: sandboxID, OperationID: operationID}
+	if quiesce && kind == podoperation.Restore {
+		_, err = service.QuiesceRestore(ctx, request)
+	} else if quiesce {
+		_, err = service.QuiesceCheckpoint(ctx, request)
+	} else if kind == podoperation.Restore {
+		_, err = service.CancelRestore(ctx, request)
+	} else {
+		_, err = service.CancelCheckpoint(ctx, request)
+	}
+	if err != nil {
+		return errgrpc.ToNative(err)
+	}
+	if _, _, err := manager.FenceAndWaitForRecovery(ctx, operation); err != nil {
+		return err
+	}
+	if quiesce {
+		return manager.QuiesceAfterRecovery(operation)
+	}
+	return manager.SettleAfterRecovery(operation)
+}
+
+func (c *controllerLocal) CancelCheckpoint(ctx context.Context, sandboxID, operationID string) error {
+	return c.finishOperation(ctx, sandboxID, operationID, podoperation.Checkpoint, false)
+}
+
+func (c *controllerLocal) CancelRestore(ctx context.Context, sandboxID, operationID string) error {
+	return c.finishOperation(ctx, sandboxID, operationID, podoperation.Restore, false)
+}
+
+func (c *controllerLocal) QuiesceCheckpoint(ctx context.Context, sandboxID, operationID string) error {
+	return c.finishOperation(ctx, sandboxID, operationID, podoperation.Checkpoint, true)
+}
+
+func (c *controllerLocal) QuiesceRestore(ctx context.Context, sandboxID, operationID string) error {
+	return c.finishOperation(ctx, sandboxID, operationID, podoperation.Restore, true)
+}
+
+func requireShimCheckpointCapabilities(ctx context.Context, service runtimeAPI.TTRPCCheckpointService, restore bool) error {
+	response, err := service.Capabilities(ctx, &runtimeAPI.CheckpointCapabilitiesRequest{})
+	if err != nil {
+		return errgrpc.ToNative(err)
+	}
+	capabilities := sandbox.CheckpointCapabilitiesFromProto(response.GetCapabilities())
+	supported := capabilities.Checkpoint && capabilities.OperationCancellation && capabilities.CheckpointStorageIsolation
+	if restore {
+		supported = capabilities.Restore && capabilities.OperationCancellation && capabilities.PrepareRestore && capabilities.DeferredStart
+	}
+	if !supported {
+		return fmt.Errorf("running sandbox shim lacks the requested Pod checkpoint capability: %w", errdefs.ErrNotImplemented)
+	}
+	return nil
+}
+
+func (c *controllerLocal) Checkpoint(ctx context.Context, sandboxID string, opts sandbox.CheckpointOptions) (_ sandbox.CheckpointResult, retErr error) {
 	svc, err := c.getSandbox(ctx, sandboxID)
 	if err != nil {
 		return sandbox.CheckpointResult{}, err
 	}
 
+	if _, ok := opts.Extensions[sandbox.PodCheckpointExtension]; ok {
+		pod, err := sandbox.PodCheckpointFromOptions(opts)
+		if err != nil {
+			return sandbox.CheckpointResult{}, err
+		}
+		service, err := c.getCheckpointService(ctx, sandboxID)
+		if err != nil {
+			return sandbox.CheckpointResult{}, err
+		}
+		if err := requireShimCheckpointCapabilities(ctx, service, false); err != nil {
+			return sandbox.CheckpointResult{}, err
+		}
+		manager, err := c.operationManager(ctx)
+		if err != nil {
+			return sandbox.CheckpointResult{}, err
+		}
+		operation := podoperation.Operation{Kind: podoperation.Checkpoint, ID: pod.OperationID}
+		if err := manager.Bind(operation, sandboxID); err != nil {
+			return sandbox.CheckpointResult{}, err
+		}
+		_, finish, err := manager.Begin(ctx, operation, sandboxID, "checkpoint")
+		if err != nil {
+			return sandbox.CheckpointResult{}, err
+		}
+		defer func() { retErr = errors.Join(retErr, finish(retErr)) }()
+	}
 	resp, err := svc.CheckpointSandbox(ctx, &runtimeAPI.CheckpointSandboxRequest{
 		SandboxID:   sandboxID,
 		Path:        opts.Path,
@@ -409,7 +683,7 @@ func (c *controllerLocal) Checkpoint(ctx context.Context, sandboxID string, opts
 	}, nil
 }
 
-func (c *controllerLocal) Restore(ctx context.Context, sandboxID string, opts sandbox.RestoreOptions) (sandbox.RestoreResult, error) {
+func (c *controllerLocal) Restore(ctx context.Context, sandboxID string, opts sandbox.RestoreOptions) (_ sandbox.RestoreResult, retErr error) {
 	shim, err := c.shims.Get(ctx, sandboxID)
 	if err != nil {
 		return sandbox.RestoreResult{}, err
@@ -418,6 +692,34 @@ func (c *controllerLocal) Restore(ctx context.Context, sandboxID string, opts sa
 	svc, err := sandbox.NewClient(shim.Client())
 	if err != nil {
 		return sandbox.RestoreResult{}, err
+	}
+
+	manager, err := c.operationManager(ctx)
+	if err != nil {
+		return sandbox.RestoreResult{}, err
+	}
+	owner, owned := manager.Owner(sandboxID)
+	extension, hasMetadata := opts.Extensions[sandbox.PodRestoreExtension]
+	if hasMetadata != owned {
+		return sandbox.RestoreResult{}, fmt.Errorf("sandbox %q has no matching Pod restore request: %w", sandboxID, errdefs.ErrFailedPrecondition)
+	}
+	if owned {
+		metadata := new(types.SandboxPrepareRestoreOptions)
+		encoded := typeurl.MarshalProto(extension)
+		if encoded == nil {
+			return sandbox.RestoreResult{}, fmt.Errorf("missing Pod restore metadata: %w", errdefs.ErrInvalidArgument)
+		}
+		if err := encoded.UnmarshalTo(metadata); err != nil {
+			return sandbox.RestoreResult{}, fmt.Errorf("invalid Pod restore metadata: %v: %w", err, errdefs.ErrInvalidArgument)
+		}
+		if metadata.OperationID != owner.ID {
+			return sandbox.RestoreResult{}, fmt.Errorf("sandbox %q belongs to a different Pod restore: %w", sandboxID, errdefs.ErrFailedPrecondition)
+		}
+		_, finish, err := manager.Begin(ctx, owner, sandboxID, "restore")
+		if err != nil {
+			return sandbox.RestoreResult{}, err
+		}
+		defer func() { retErr = errors.Join(retErr, finish(retErr)) }()
 	}
 
 	resp, err := svc.RestoreSandbox(ctx, &runtimeAPI.RestoreSandboxRequest{
@@ -431,7 +733,7 @@ func (c *controllerLocal) Restore(ctx context.Context, sandboxID string, opts sa
 		err = errgrpc.ToNative(err)
 		// A shim that does not implement RestoreSandbox has not touched the
 		// sandbox, so the caller can still Start it.
-		if !errdefs.IsNotImplemented(err) {
+		if !owned && !errdefs.IsNotImplemented(err) {
 			c.cleanupShim(ctx, sandboxID, svc)
 		}
 		return sandbox.RestoreResult{}, fmt.Errorf("failed to restore sandbox %s: %w", sandboxID, err)
@@ -448,13 +750,4 @@ func (c *controllerLocal) Restore(ctx context.Context, sandboxID string, opts sa
 		},
 		Extensions: sandbox.ExtensionsFromProto(resp.GetExtensions()),
 	}, nil
-}
-
-func (c *controllerLocal) getSandbox(ctx context.Context, id string) (runtimeAPI.TTRPCSandboxService, error) {
-	shim, err := c.shims.Get(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-
-	return sandbox.NewClient(shim.Client())
 }

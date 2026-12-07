@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/containerd/containerd/v2/core/leases"
+	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
 	"github.com/containerd/containerd/v2/pkg/tracing"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
@@ -32,6 +33,33 @@ import (
 // RemovePodSandbox removes the sandbox. If there are running containers in the
 // sandbox, they should be forcibly removed.
 func (c *criService) RemovePodSandbox(ctx context.Context, r *runtime.RemovePodSandboxRequest) (*runtime.RemovePodSandboxResponse, error) {
+	sb, err := c.sandboxStore.Get(r.GetPodSandboxId())
+	if err == nil && sb.PodRestoreOperationID != "" {
+		manager, err := c.podOperationManager(ctx)
+		if err != nil {
+			return nil, err
+		}
+		record, err := podoperation.Read(manager.StateDirectory(), podoperation.Restore, sb.PodRestoreOperationID)
+		if err != nil {
+			return nil, err
+		}
+		if record.ResourceID != sb.ID {
+			return nil, fmt.Errorf("restore operation %q does not own sandbox %q: %w", sb.PodRestoreOperationID, sb.ID, errdefs.ErrFailedPrecondition)
+		}
+		// Fence starts before ordinary removal, and retain ownership until the
+		// backend confirms that no delayed work can recreate its resources.
+		cleanupCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		if err := c.cancelPodOperation(cleanupCtx, podoperation.Restore, sb.PodRestoreOperationID); err != nil {
+			c.schedulePodOperationCleanup(ctx, podoperation.Restore, sb.PodRestoreOperationID)
+			return nil, err
+		}
+		return &runtime.RemovePodSandboxResponse{}, nil
+	}
+	return c.removePodSandbox(ctx, r)
+}
+
+func (c *criService) removePodSandbox(ctx context.Context, r *runtime.RemovePodSandboxRequest) (*runtime.RemovePodSandboxResponse, error) {
 	span := tracing.SpanFromContext(ctx)
 	start := time.Now()
 	sandbox, err := c.sandboxStore.Get(r.GetPodSandboxId())
@@ -109,17 +137,21 @@ func (c *criService) RemovePodSandbox(ctx context.Context, r *runtime.RemovePodS
 	// 1) ListPodSandbox will not include this sandbox.
 	// 2) PodSandboxStatus and StopPodSandbox will return error.
 	// 3) On-going operations which have held the reference will not be affected.
-	c.sandboxStore.Delete(id)
-
 	if err := c.client.SandboxStore().Delete(ctx, id); err != nil {
 		if !errdefs.IsNotFound(err) {
 			return nil, fmt.Errorf("failed to remove sandbox metadata from store: %w", err)
 		}
 		log.G(ctx).WithError(err).Warnf("failed to delete sandbox metadata from store: %q maybe recovered from v1.x release", id)
 	}
+	c.sandboxStore.Delete(id)
 
 	// Release the sandbox name reserved for the sandbox.
 	c.sandboxNameIndex.ReleaseByKey(id)
+	if value, loaded := c.podOperations.Load(podOperationNamespace(ctx)); loaded {
+		if err := value.(*podoperation.Manager).ForgetRemovedResource(id); err != nil {
+			return nil, fmt.Errorf("remove retirement fence for sandbox %q: %w", id, err)
+		}
+	}
 
 	sandboxRemoveTimer.WithValues(sandbox.RuntimeHandler).UpdateSince(start)
 

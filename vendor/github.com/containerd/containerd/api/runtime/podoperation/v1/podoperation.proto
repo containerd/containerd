@@ -1,0 +1,51 @@
+/*
+   Copyright The containerd Authors.
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+*/
+
+syntax = "proto3";
+
+package containerd.runtime.podoperation.v1;
+
+import "google/protobuf/empty.proto";
+
+option go_package = "github.com/containerd/containerd/api/runtime/podoperation/v1;podoperation";
+
+// PodOperation is an optional task-shim completion barrier. Cancellation success
+// fences future dispatch and confirms that admitted backend work has settled.
+service PodOperation {
+  // Quiesce fences native work while preserving adopted tasks for normal stop.
+  rpc Quiesce(OperationRequest) returns (google.protobuf.Empty);
+  rpc Cancel(OperationRequest) returns (google.protobuf.Empty);
+  rpc Status(OperationRequest) returns (StatusResponse);
+  rpc Capabilities(google.protobuf.Empty) returns (CapabilitiesResponse);
+}
+
+message OperationRequest {
+  string kind = 1;
+  string operation_id = 2;
+}
+
+message StatusResponse {
+  bool fenced = 1;
+  bool active = 2;
+  bool uncertain = 3;
+}
+
+message CapabilitiesResponse {
+  bool completion_barrier = 1;
+  bool quiescence = 2;
+  // Checkpoint writes, including error logs, remain on caller-owned image/work storage.
+  bool checkpoint_storage_isolation = 3;
+}

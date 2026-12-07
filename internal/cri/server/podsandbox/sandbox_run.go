@@ -35,11 +35,13 @@ import (
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	crilabels "github.com/containerd/containerd/v2/internal/cri/labels"
 	customopts "github.com/containerd/containerd/v2/internal/cri/opts"
+	"github.com/containerd/containerd/v2/internal/cri/server/podoperation"
 	"github.com/containerd/containerd/v2/internal/cri/server/podsandbox/types"
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
 	ctrdutil "github.com/containerd/containerd/v2/internal/cri/util"
 	containerdio "github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/deprecation"
+	shimoperation "github.com/containerd/containerd/v2/pkg/shim/podoperation"
 	"github.com/containerd/errdefs"
 	dockerref "github.com/distribution/reference"
 )
@@ -58,8 +60,17 @@ type CleanupErr struct {
 // alongside the error.  If the teardown was successful, a nil response is returned with the error.
 // TODO(samuelkarp) Determine whether this error indication is reasonable to retain once controller.Delete is implemented.
 func (c *Controller) Start(ctx context.Context, id string) (cin sandbox.ControllerInstance, retErr error) {
+	operation, identified, err := shimoperation.FromContext(ctx)
+	if err != nil {
+		return cin, err
+	}
+	restoreOwned := identified && operation.Kind == shimoperation.Restore
+	taskDispatched := false
 	var cleanupErr error
 	defer func() {
+		if retErr != nil && taskDispatched && restoreOwned {
+			retErr = errors.Join(retErr, CleanupErr{podoperation.ErrUncertain})
+		}
 		if retErr != nil && cleanupErr != nil {
 			log.G(ctx).WithField("id", id).WithError(cleanupErr).Errorf("failed to fully teardown sandbox resources after earlier error: %s", retErr)
 			retErr = errors.Join(retErr, CleanupErr{cleanupErr})
@@ -107,7 +118,7 @@ func (c *Controller) Start(ctx context.Context, id string) (cin sandbox.Controll
 			sandboxRootDir, err)
 	}
 	defer func() {
-		if retErr != nil && cleanupErr == nil {
+		if retErr != nil && cleanupErr == nil && (!restoreOwned || !taskDispatched) {
 			// Cleanup the sandbox root directory.
 			if cleanupErr = c.os.RemoveAll(sandboxRootDir); cleanupErr != nil {
 				log.G(ctx).WithError(cleanupErr).Errorf("Failed to remove sandbox root directory %q",
@@ -122,7 +133,7 @@ func (c *Controller) Start(ctx context.Context, id string) (cin sandbox.Controll
 			volatileSandboxRootDir, err)
 	}
 	defer func() {
-		if retErr != nil && cleanupErr == nil {
+		if retErr != nil && cleanupErr == nil && (!restoreOwned || !taskDispatched) {
 			deferCtx, deferCancel := ctrdutil.DeferContext()
 			defer deferCancel()
 			// Cleanup the volatile sandbox root directory.
@@ -208,7 +219,7 @@ func (c *Controller) Start(ctx context.Context, id string) (cin sandbox.Controll
 	}
 	podSandbox.Container = container
 	defer func() {
-		if retErr != nil && cleanupErr == nil {
+		if retErr != nil && cleanupErr == nil && (!restoreOwned || !taskDispatched) {
 			deferCtx, deferCancel := ctrdutil.DeferContext()
 			defer deferCancel()
 			if cleanupErr = container.Delete(deferCtx, containerd.WithSnapshotCleanup); cleanupErr != nil {
@@ -223,7 +234,7 @@ func (c *Controller) Start(ctx context.Context, id string) (cin sandbox.Controll
 		return cin, fmt.Errorf("failed to setup sandbox files: %w", err)
 	}
 	defer func() {
-		if retErr != nil && cleanupErr == nil {
+		if retErr != nil && cleanupErr == nil && (!restoreOwned || !taskDispatched) {
 			if cleanupErr = c.cleanupSandboxFiles(id, config); cleanupErr != nil {
 				log.G(ctx).WithError(cleanupErr).Errorf("Failed to cleanup sandbox files in %q",
 					sandboxRootDir)
@@ -246,12 +257,20 @@ func (c *Controller) Start(ctx context.Context, id string) (cin sandbox.Controll
 	}
 
 	// We don't need stdio for sandbox container.
+	// A lost Create/Start reply leaves the operation owner responsible for
+	// task, snapshot and file cleanup after the shim completion barrier.
+	if restoreOwned {
+		if err := podoperation.StartRestoreBackend(ctx); err != nil {
+			return cin, err
+		}
+	}
+	taskDispatched = true
 	task, err := container.NewTask(ctx, containerdio.NullIO, taskOpts...)
 	if err != nil {
 		return cin, fmt.Errorf("failed to create containerd task: %w", err)
 	}
 	defer func() {
-		if retErr != nil && cleanupErr == nil {
+		if retErr != nil && cleanupErr == nil && (!restoreOwned || !taskDispatched) {
 			deferCtx, deferCancel := ctrdutil.DeferContext()
 			defer deferCancel()
 			// Cleanup the sandbox container if an error is returned.

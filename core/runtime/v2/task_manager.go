@@ -42,6 +42,7 @@ import (
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/runtime"
 	"github.com/containerd/containerd/v2/pkg/protobuf/proto"
+	"github.com/containerd/containerd/v2/pkg/shim/podoperation"
 	"github.com/containerd/containerd/v2/pkg/timeout"
 	"github.com/containerd/containerd/v2/plugins"
 	"github.com/containerd/containerd/v2/plugins/services/warning"
@@ -157,12 +158,20 @@ func (m *TaskManager) ID() string {
 
 // Create launches new shim instance and creates new task
 func (m *TaskManager) Create(ctx context.Context, taskID string, opts runtime.CreateOpts) (_ runtime.Task, retErr error) {
+	operation, identified, err := podoperation.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Transport failure does not release a restored task's bundle or mounts.
+	// Its operation owner cleans them after the native completion barrier.
+	retainRestoreResources := false
+
 	bundle, err := NewBundle(ctx, m.root, m.state, taskID, opts.Spec)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
-		if retErr != nil {
+		if retErr != nil && !retainRestoreResources {
 			bundle.Delete()
 		}
 	}()
@@ -176,7 +185,7 @@ func (m *TaskManager) Create(ctx context.Context, taskID string, opts runtime.Cr
 	// cleanup below: the shim may still be using these mounts.
 	var activation mountActivation
 	defer func() {
-		if retErr != nil && activation.owned {
+		if retErr != nil && activation.owned && !retainRestoreResources {
 			dctx, cancel := timeout.WithContext(context.WithoutCancel(ctx), cleanupTimeout)
 			defer cancel()
 			if err := m.taskMounts.Deactivate(dctx, taskID); err != nil {
@@ -194,7 +203,7 @@ func (m *TaskManager) Create(ctx context.Context, taskID string, opts runtime.Cr
 		return nil, fmt.Errorf("failed to start shim: %w", err)
 	}
 	defer func() {
-		if retErr != nil {
+		if retErr != nil && !retainRestoreResources {
 			m.cleanupStartedShim(ctx, taskID, shim)
 		}
 	}()
@@ -222,9 +231,10 @@ func (m *TaskManager) Create(ctx context.Context, taskID string, opts runtime.Cr
 		return nil, fmt.Errorf("failed to validate OCI runtime features: %w", err)
 	}
 
+	retainRestoreResources = identified && operation.Kind == podoperation.Restore
 	t, err := func() (runtime.Task, error) {
 		t, err := shimTask.Create(ctx, opts)
-		if err == nil || !errdefs.IsNotImplemented(err) {
+		if err == nil || !errdefs.IsNotImplemented(err) || retainRestoreResources {
 			return t, err
 		}
 
@@ -244,8 +254,8 @@ func (m *TaskManager) Create(ctx context.Context, taskID string, opts runtime.Cr
 		return t, err
 	}()
 	if err != nil {
-		// The shim is torn down, including removing it from m.manager.shims,
-		// by the deferred cleanupStartedShim above.
+		// Ordinary failures tear down the shim. Identified restore failures
+		// leave the alias reachable for cancellation and subsequent cleanup.
 		return nil, fmt.Errorf("failed to create shim task: %w", err)
 	}
 

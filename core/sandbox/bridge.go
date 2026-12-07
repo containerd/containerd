@@ -38,6 +38,19 @@ func NewClient(client any) (api.TTRPCSandboxService, error) {
 	}
 }
 
+// NewCheckpointClient returns a checkpoint client that handles both GRPC and
+// TTRPC shim endpoints.
+func NewCheckpointClient(client any) (api.TTRPCCheckpointService, error) {
+	switch c := client.(type) {
+	case *ttrpc.Client:
+		return api.NewTTRPCCheckpointClient(c), nil
+	case grpc.ClientConnInterface:
+		return &grpcCheckpointBridge{api.NewCheckpointClient(c)}, nil
+	default:
+		return nil, fmt.Errorf("unsupported client type %T", client)
+	}
+}
+
 type grpcBridge struct {
 	client api.SandboxClient
 }
@@ -82,6 +95,32 @@ func (g *grpcBridge) SandboxMetrics(ctx context.Context, request *api.SandboxMet
 
 func (g *grpcBridge) UpdateSandbox(ctx context.Context, request *api.UpdateSandboxRequest) (*api.UpdateSandboxResponse, error) {
 	return g.client.UpdateSandbox(ctx, request)
+}
+
+type grpcCheckpointBridge struct {
+	client api.CheckpointClient
+}
+
+var _ api.TTRPCCheckpointService = (*grpcCheckpointBridge)(nil)
+
+func (g *grpcCheckpointBridge) CancelCheckpoint(ctx context.Context, request *api.CancelOperationRequest) (*api.CancelOperationResponse, error) {
+	return g.client.CancelCheckpoint(ctx, request)
+}
+
+func (g *grpcCheckpointBridge) QuiesceCheckpoint(ctx context.Context, request *api.CancelOperationRequest) (*api.CancelOperationResponse, error) {
+	return g.client.QuiesceCheckpoint(ctx, request)
+}
+
+func (g *grpcCheckpointBridge) QuiesceRestore(ctx context.Context, request *api.CancelOperationRequest) (*api.CancelOperationResponse, error) {
+	return g.client.QuiesceRestore(ctx, request)
+}
+
+func (g *grpcCheckpointBridge) CancelRestore(ctx context.Context, request *api.CancelOperationRequest) (*api.CancelOperationResponse, error) {
+	return g.client.CancelRestore(ctx, request)
+}
+
+func (g *grpcCheckpointBridge) Capabilities(ctx context.Context, request *api.CheckpointCapabilitiesRequest) (*api.CheckpointCapabilitiesResponse, error) {
+	return g.client.Capabilities(ctx, request)
 }
 
 func (g *grpcBridge) CheckpointSandbox(ctx context.Context, request *api.CheckpointSandboxRequest) (*api.CheckpointSandboxResponse, error) {

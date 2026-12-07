@@ -23,6 +23,7 @@ import (
 	"github.com/containerd/errdefs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 func TestWithRuntimePath(t *testing.T) {
@@ -39,4 +40,44 @@ func TestWithRuntimePath(t *testing.T) {
 	err := WithRuntimePath("containerd-shim-example-v1")(&opts)
 	require.Error(t, err, "a relative path would be taken for a runtime name")
 	assert.True(t, errdefs.IsInvalidArgument(err))
+}
+
+func TestPrepareRestoreRetainsIndependentDestinationConfiguration(t *testing.T) {
+	config := &anypb.Any{TypeUrl: "example/container", Value: []byte("saved")}
+	options := PrepareRestoreOptions{OperationID: "restore-id", CheckpointPath: "/checkpoint", Options: map[string]string{"mode": "native"},
+		SandboxConfig: config, Containers: []PodRestoreContainer{{Name: "app", Config: config}}, RuntimeHandler: "kata-qemu"}
+	apply := WithPrepareRestore(options)
+	var first, second CreateOptions
+	require.NoError(t, apply(&first))
+	config.Value[0] = 'X'
+	options.Options["mode"] = "changed"
+	require.NoError(t, apply(&second))
+	first.PrepareRestore.Options["mode"] = "first-only"
+	wire := first.PrepareRestore.ToProto()
+	require.Equal(t, "restore-id", wire.GetOperationID())
+	require.Equal(t, "kata-qemu", wire.GetRuntimeHandler())
+	require.Equal(t, "saved", string(wire.GetSandboxConfig().GetValue()))
+	require.Equal(t, "saved", string(wire.GetContainers()[0].GetConfig().GetValue()))
+	require.Equal(t, "changed", second.PrepareRestore.Options["mode"])
+	require.Equal(t, first.PrepareRestore.OperationID, PrepareRestoreFromProto(wire).OperationID)
+}
+
+func TestPrepareRestoreRejectsAllocatedContainerIDs(t *testing.T) {
+	var options CreateOptions
+	err := WithPrepareRestore(PrepareRestoreOptions{OperationID: "restore-id", Containers: []PodRestoreContainer{{ID: "already-allocated", Name: "app"}}})(&options)
+	require.Error(t, err)
+	require.Nil(t, options.PrepareRestore)
+}
+
+func TestMissingCheckpointCapabilitiesRemainUnsupported(t *testing.T) {
+	require.Equal(t, CheckpointCapabilities{}, CheckpointCapabilitiesFromProto(nil))
+	require.Nil(t, (*PrepareRestoreOptions)(nil).ToProto())
+	var encoded *anypb.Any
+	require.Nil(t, cloneAny(encoded))
+}
+
+func TestPrepareRestoreRequiresOperationIdentity(t *testing.T) {
+	var options CreateOptions
+	require.Error(t, WithPrepareRestore(PrepareRestoreOptions{CheckpointPath: "/checkpoint"})(&options))
+	require.Nil(t, options.PrepareRestore)
 }

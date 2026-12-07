@@ -218,3 +218,103 @@ func (c *ttrpcsandboxClient) RestoreSandbox(ctx context.Context, req *RestoreSan
 	}
 	return &resp, nil
 }
+
+type TTRPCCheckpointService interface {
+	QuiesceCheckpoint(context.Context, *CancelOperationRequest) (*CancelOperationResponse, error)
+	QuiesceRestore(context.Context, *CancelOperationRequest) (*CancelOperationResponse, error)
+	CancelCheckpoint(context.Context, *CancelOperationRequest) (*CancelOperationResponse, error)
+	CancelRestore(context.Context, *CancelOperationRequest) (*CancelOperationResponse, error)
+	Capabilities(context.Context, *CheckpointCapabilitiesRequest) (*CheckpointCapabilitiesResponse, error)
+}
+
+func RegisterTTRPCCheckpointService(srv *ttrpc.Server, svc TTRPCCheckpointService) {
+	srv.RegisterService("containerd.runtime.sandbox.v1.Checkpoint", &ttrpc.ServiceDesc{
+		Methods: map[string]ttrpc.Method{
+			"QuiesceCheckpoint": func(ctx context.Context, unmarshal func(interface{}) error) (interface{}, error) {
+				var req CancelOperationRequest
+				if err := unmarshal(&req); err != nil {
+					return nil, err
+				}
+				return svc.QuiesceCheckpoint(ctx, &req)
+			},
+			"QuiesceRestore": func(ctx context.Context, unmarshal func(interface{}) error) (interface{}, error) {
+				var req CancelOperationRequest
+				if err := unmarshal(&req); err != nil {
+					return nil, err
+				}
+				return svc.QuiesceRestore(ctx, &req)
+			},
+			"CancelCheckpoint": func(ctx context.Context, unmarshal func(interface{}) error) (interface{}, error) {
+				var req CancelOperationRequest
+				if err := unmarshal(&req); err != nil {
+					return nil, err
+				}
+				return svc.CancelCheckpoint(ctx, &req)
+			},
+			"CancelRestore": func(ctx context.Context, unmarshal func(interface{}) error) (interface{}, error) {
+				var req CancelOperationRequest
+				if err := unmarshal(&req); err != nil {
+					return nil, err
+				}
+				return svc.CancelRestore(ctx, &req)
+			},
+			"Capabilities": func(ctx context.Context, unmarshal func(interface{}) error) (interface{}, error) {
+				var req CheckpointCapabilitiesRequest
+				if err := unmarshal(&req); err != nil {
+					return nil, err
+				}
+				return svc.Capabilities(ctx, &req)
+			},
+		},
+	})
+}
+
+type ttrpccheckpointClient struct {
+	client *ttrpc.Client
+}
+
+func NewTTRPCCheckpointClient(client *ttrpc.Client) TTRPCCheckpointService {
+	return &ttrpccheckpointClient{
+		client: client,
+	}
+}
+
+func (c *ttrpccheckpointClient) QuiesceCheckpoint(ctx context.Context, req *CancelOperationRequest) (*CancelOperationResponse, error) {
+	var resp CancelOperationResponse
+	if err := c.client.Call(ctx, "containerd.runtime.sandbox.v1.Checkpoint", "QuiesceCheckpoint", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *ttrpccheckpointClient) QuiesceRestore(ctx context.Context, req *CancelOperationRequest) (*CancelOperationResponse, error) {
+	var resp CancelOperationResponse
+	if err := c.client.Call(ctx, "containerd.runtime.sandbox.v1.Checkpoint", "QuiesceRestore", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *ttrpccheckpointClient) CancelCheckpoint(ctx context.Context, req *CancelOperationRequest) (*CancelOperationResponse, error) {
+	var resp CancelOperationResponse
+	if err := c.client.Call(ctx, "containerd.runtime.sandbox.v1.Checkpoint", "CancelCheckpoint", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *ttrpccheckpointClient) CancelRestore(ctx context.Context, req *CancelOperationRequest) (*CancelOperationResponse, error) {
+	var resp CancelOperationResponse
+	if err := c.client.Call(ctx, "containerd.runtime.sandbox.v1.Checkpoint", "CancelRestore", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *ttrpccheckpointClient) Capabilities(ctx context.Context, req *CheckpointCapabilitiesRequest) (*CheckpointCapabilitiesResponse, error) {
+	var resp CheckpointCapabilitiesResponse
+	if err := c.client.Call(ctx, "containerd.runtime.sandbox.v1.Checkpoint", "Capabilities", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}

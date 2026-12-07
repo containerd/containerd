@@ -39,6 +39,7 @@ type CreateConfig struct {
 	Stdout           string
 	Stderr           string
 	Checkpoint       string
+	OwnedCheckpoint  bool
 	ParentCheckpoint string
 	Options          *google_protobuf.Any
 }

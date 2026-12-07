@@ -62,6 +62,8 @@ type Metadata struct {
 	CNIResult *cni.Result
 	// ProcessLabel is the SELinux process label for the container
 	ProcessLabel string
+	// PodRestoreOperationID keeps ordinary removal under the restore fence.
+	PodRestoreOperationID string
 }
 
 // MarshalJSON encodes Metadata into bytes in json format.

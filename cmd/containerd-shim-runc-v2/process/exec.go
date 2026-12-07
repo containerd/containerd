@@ -31,6 +31,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/containerd/console"
+	"github.com/containerd/containerd/v2/pkg/shim/podoperation"
 	"github.com/containerd/containerd/v2/pkg/stdio"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/fifo"
@@ -232,6 +233,9 @@ func (e *execProcess) start(ctx context.Context) (err error) {
 	}
 	if socket != nil {
 		opts.ConsoleSocket = socket
+	}
+	if err := podoperation.MarkDispatched(ctx); err != nil {
+		return err
 	}
 	if err := e.parent.runtime.Exec(ctx, e.parent.id, e.spec, opts); err != nil {
 		close(e.waitBlock)

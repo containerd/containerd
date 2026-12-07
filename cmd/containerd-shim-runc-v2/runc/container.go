@@ -40,6 +40,7 @@ import (
 	"github.com/containerd/containerd/v2/cmd/containerd-shim-runc-v2/process"
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
+	"github.com/containerd/containerd/v2/pkg/shim/podoperation"
 	"github.com/containerd/containerd/v2/pkg/stdio"
 )
 
@@ -93,6 +94,12 @@ func NewContainer(ctx context.Context, platform stdio.Platform, r *task.CreateTa
 		Options:          r.Options,
 	}
 
+	if r.Checkpoint != "" {
+		config.OwnedCheckpoint, err = podoperation.OwnsCheckpointInput(ctx, r.Checkpoint, r.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := WriteOptions(r.Bundle, opts); err != nil {
 		return nil, err
 	}
