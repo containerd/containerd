@@ -306,8 +306,9 @@ func (r *dockerResolver) Resolve(ctx context.Context, ref string) (string, ocisp
 		// support legacy registries. we want to limit the fallback to when /manifests endpoint
 		// returned 404. Falling back on transient errors could do more harm, like polluting
 		// the local content store with incorrectly typed descriptors as /blobs endpoint tends
-		// always return with application/octet-stream.
-		if firstErrPriority > 2 {
+		// always return with application/octet-stream. A transport error never saw a status
+		// code, so it is no more a reason to fall back than a 5xx is.
+		if firstErrPriority != 0 && firstErrPriority != 2 {
 			break
 		}
 		for i, host := range hosts {
