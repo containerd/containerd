@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"time"
 
@@ -67,6 +68,10 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 		return nil, errors.New("sandbox config must include metadata")
 	}
 	name := makeSandboxName(metadata)
+
+	if goruntime.GOOS != "linux" && isNetworkIsolated(config) && !hostNetwork(config) {
+		return nil, fmt.Errorf("network-isolated pod sandboxes are not supported on %s: %w", goruntime.GOOS, errdefs.ErrNotImplemented)
+	}
 
 	// CgroupnsOptions can be set only for containers (KEP-5714).
 	if cgroupnsOpts := config.GetLinux().GetSecurityContext().GetNamespaceOptions().GetCgroupnsOptions(); cgroupnsOpts != nil {
@@ -513,12 +518,19 @@ func (c *criService) setupPodNetwork(ctx context.Context, sandbox *sandboxstore.
 		tracing.Attribute("runtime.handler", sandbox.RuntimeHandler),
 	)
 
+	if isNetworkIsolated(config) {
+		log.G(ctx).WithField("podsandboxid", id).Debugf("skipping cni setup for network-isolated sandbox")
+
+		if err := c.bringUpLoopback(path); err != nil {
+			return fmt.Errorf("unable to set lo to up: %w", err)
+		}
+		return nil
+	}
 	if netPlugin == nil {
 		return errors.New("cni config not initialized")
 	}
 	if c.config.UseInternalLoopback {
-		err := c.bringUpLoopback(path)
-		if err != nil {
+		if err := c.bringUpLoopback(path); err != nil {
 			return fmt.Errorf("unable to set lo to up: %w", err)
 		}
 	}

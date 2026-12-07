@@ -63,6 +63,13 @@ const (
 	// Disabling it restores a single shared transport per config.
 	ClientsAllowConnectionPool Feature = "ClientsAllowConnectionPool"
 
+	// owner: @mborsz
+	// beta: v1.38
+	//
+	// If enabled, a connection pool (see ClientsAllowConnectionPool) sends a request through
+	// another member when the member it picked fails to connect to the server.
+	ClientsAllowConnectionPoolFailureAvoidance Feature = "ClientsAllowConnectionPoolFailureAvoidance"
+
 	// owner: @enj
 	// beta: v1.36
 	//
@@ -114,6 +121,7 @@ const (
 
 	// owner: @p0lyn0mial
 	// beta: v1.30
+	// GA: v1.38
 	//
 	// Allow the client to get a stream of individual items instead of chunking from the server.
 	WatchListClient Feature = "WatchListClient"
@@ -142,6 +150,9 @@ var defaultVersionedKubernetesFeatureGates = map[Feature]VersionedSpecs{
 	ClientsAllowConnectionPool: {
 		{Version: version.MustParse("1.38"), Default: true, PreRelease: Beta},
 	},
+	ClientsAllowConnectionPoolFailureAvoidance: {
+		{Version: version.MustParse("1.38"), Default: true, PreRelease: Beta},
+	},
 	ClientsAllowTLSCacheGC: {
 		{Version: version.MustParse("1.36"), Default: true, PreRelease: Beta},
 	},
@@ -168,6 +179,7 @@ var defaultVersionedKubernetesFeatureGates = map[Feature]VersionedSpecs{
 	WatchListClient: {
 		{Version: version.MustParse("1.30"), Default: false, PreRelease: Beta},
 		{Version: version.MustParse("1.35"), Default: true, PreRelease: Beta},
+		{Version: version.MustParse("1.38"), Default: true, PreRelease: GA, LockToDefault: true},
 	},
 	WatchListClientConcurrentDecoding: {
 		{Version: version.MustParse("1.38"), Default: true, PreRelease: Beta},
