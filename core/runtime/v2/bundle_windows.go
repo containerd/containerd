@@ -48,7 +48,17 @@ var (
 // key is the owner and lock key of the bundle. Windows paths ignore case, so
 // IDs that differ only in case share one directory.
 func (b *Bundle) key() string {
-	return strings.ToLower(filepath.Clean(b.Path))
+	p, err := filepath.Abs(b.Path)
+	if err != nil {
+		p = b.Path
+	}
+	return strings.ToLower(p)
+}
+
+// replaced reports whether a newer create took over the path of the bundle.
+func (b *Bundle) replaced() bool {
+	o, ok := bundleOwners.Load(b.key())
+	return ok && o.(bundleOwner).gen != b.gen
 }
 
 // adoptTracked takes the gen tracked for the path, so that a bundle created in
@@ -97,7 +107,7 @@ func (b *Bundle) deleteTracked(del func() error) error {
 	// Cannot fail without a cancelable context.
 	bundleLocks.Lock(context.Background(), b.key())
 	defer bundleLocks.Unlock(b.key())
-	if o, ok := bundleOwners.Load(b.key()); ok && o.(bundleOwner).gen != b.gen {
+	if b.replaced() {
 		// A newer create replaced this bundle, so the path is not ours.
 		log.L.WithField("bundle", b.Path).Warn("not deleting bundle replaced by a newer create")
 		return nil

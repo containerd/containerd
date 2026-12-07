@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/containerd/containerd/v2/core/runtime"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/errdefs"
 	"github.com/stretchr/testify/assert"
@@ -191,6 +192,42 @@ func TestStaleBundleDeleteKeepsCaseOnlyReplacement(t *testing.T) {
 
 	require.NoError(t, old.Delete())
 	assert.FileExists(t, live)
+}
+
+// TestStaleBundleDeleteKeepsRelativeReplacement verifies that a relative and an
+// absolute path of one bundle share one owner.
+func TestStaleBundleDeleteKeepsRelativeReplacement(t *testing.T) {
+	ctx, root, state := bundleDirs(t)
+	t.Chdir(filepath.Dir(state))
+
+	old, err := NewBundle(ctx, root, state, "rel", nil)
+	require.NoError(t, err)
+	failDelete(t, old)()
+
+	repl, err := NewBundle(ctx, filepath.Base(root), filepath.Base(state), "rel", nil)
+	require.NoError(t, err)
+	live := filepath.Join(repl.Path, "live")
+	require.NoError(t, os.WriteFile(live, []byte("x"), 0600))
+
+	require.NoError(t, old.Delete())
+	assert.FileExists(t, live)
+}
+
+// TestCleanupAfterDeadShimIgnoresCaseOnlyReuse verifies that a late disconnect
+// of an old shim does not act on a bundle reused by an ID that differs only in
+// case, which the shim registry does not match.
+func TestCleanupAfterDeadShimIgnoresCaseOnlyReuse(t *testing.T) {
+	ctx, root, state := bundleDirs(t)
+
+	old, err := NewBundle(ctx, root, state, "Task", nil)
+	require.NoError(t, err)
+	failDelete(t, old)()
+	repl, err := NewBundle(ctx, root, state, "task", nil)
+	require.NoError(t, err)
+
+	owned := cleanupAfterDeadShim(ctx, old.ID, runtime.NewNSMap[ShimInstance](), nil, &binary{bundle: old})
+	assert.False(t, owned)
+	assert.DirExists(t, repl.Path)
 }
 
 // TestBundleLocksSamePath verifies that create and delete of one bundle path

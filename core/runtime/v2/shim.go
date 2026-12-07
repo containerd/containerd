@@ -152,6 +152,9 @@ func cleanupAfterDeadShim(ctx context.Context, id string, rt *runtime.NSMap[Shim
 
 	// The ID was reused before this late callback ran.
 	replaced := func() bool {
+		if binaryCall.bundle.replaced() {
+			return true
+		}
 		cur, err := rt.Get(ctx, id)
 		if err != nil {
 			return false

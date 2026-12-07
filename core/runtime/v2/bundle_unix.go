@@ -32,4 +32,6 @@ func (b *Bundle) mkdir(context.Context) error { return os.Mkdir(b.Path, 0700) }
 
 func (b *Bundle) forget() {}
 
+func (b *Bundle) replaced() bool { return false }
+
 func (b *Bundle) deleteTracked(del func() error) error { return del() }
