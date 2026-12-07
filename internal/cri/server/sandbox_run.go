@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"time"
 
@@ -67,6 +68,10 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 		return nil, errors.New("sandbox config must include metadata")
 	}
 	name := makeSandboxName(metadata)
+
+	if goruntime.GOOS != "linux" && isNetworkIsolated(config) && !hostNetwork(config) {
+		return nil, fmt.Errorf("network-isolated pod sandboxes are not supported on %s: %w", goruntime.GOOS, errdefs.ErrNotImplemented)
+	}
 
 	// CgroupnsOptions can be set only for containers (KEP-5714).
 	if cgroupnsOpts := config.GetLinux().GetSecurityContext().GetNamespaceOptions().GetCgroupnsOptions(); cgroupnsOpts != nil {
