@@ -175,6 +175,24 @@ func TestStaleBundleDeleteKeepsReplacement(t *testing.T) {
 	}
 }
 
+// TestStaleBundleDeleteKeepsCaseOnlyReplacement verifies that IDs differing only
+// in case share one owner, as Windows paths ignore case.
+func TestStaleBundleDeleteKeepsCaseOnlyReplacement(t *testing.T) {
+	ctx, root, state := bundleDirs(t)
+
+	old, err := NewBundle(ctx, root, state, "Task", nil)
+	require.NoError(t, err)
+	failDelete(t, old)()
+
+	repl, err := NewBundle(ctx, root, state, "task", nil)
+	require.NoError(t, err)
+	live := filepath.Join(repl.Path, "live")
+	require.NoError(t, os.WriteFile(live, []byte("x"), 0600))
+
+	require.NoError(t, old.Delete())
+	assert.FileExists(t, live)
+}
+
 // TestBundleLocksSamePath verifies that create and delete of one bundle path
 // wait for each other, so a Delete cannot publish a stale leftover marker after
 // a create. Other paths must not wait.
@@ -183,7 +201,7 @@ func TestBundleLocksSamePath(t *testing.T) {
 
 	b, err := NewBundle(ctx, root, state, "locked", nil)
 	require.NoError(t, err)
-	require.NoError(t, bundleLocks.Lock(ctx, b.Path))
+	require.NoError(t, bundleLocks.Lock(ctx, b.key()))
 
 	_, err = NewBundle(ctx, root, state, "other", nil)
 	assert.NoError(t, err, "other paths must not wait")
@@ -200,6 +218,6 @@ func TestBundleLocksSamePath(t *testing.T) {
 		t.Fatalf("Delete must wait for the lock, got %v", err)
 	case <-time.After(100 * time.Millisecond):
 	}
-	bundleLocks.Unlock(b.Path)
+	bundleLocks.Unlock(b.key())
 	require.NoError(t, <-done)
 }

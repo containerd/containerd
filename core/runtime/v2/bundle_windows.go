@@ -18,6 +18,8 @@ package v2
 
 import (
 	"context"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -43,14 +45,20 @@ var (
 	bundleLocks = kmutex.New()
 )
 
+// key is the owner and lock key of the bundle. Windows paths ignore case, so
+// IDs that differ only in case share one directory.
+func (b *Bundle) key() string {
+	return strings.ToLower(filepath.Clean(b.Path))
+}
+
 // adoptTracked takes the gen tracked for the path, so that a bundle created in
 // this process can be deleted through the loaded handle.
 func (b *Bundle) adoptTracked(ctx context.Context) error {
-	if err := bundleLocks.Lock(ctx, b.Path); err != nil {
+	if err := bundleLocks.Lock(ctx, b.key()); err != nil {
 		return err
 	}
-	defer bundleLocks.Unlock(b.Path)
-	if o, ok := bundleOwners.Load(b.Path); ok {
+	defer bundleLocks.Unlock(b.key())
+	if o, ok := bundleOwners.Load(b.key()); ok {
 		b.gen = o.(bundleOwner).gen
 	}
 	return nil
@@ -62,23 +70,23 @@ func (b *Bundle) adoptTracked(ctx context.Context) error {
 // or still being created, so a second create for the same ID fails with "file
 // exists" and leaves it alone.
 func (b *Bundle) mkdir(ctx context.Context) error {
-	if err := bundleLocks.Lock(ctx, b.Path); err != nil {
+	if err := bundleLocks.Lock(ctx, b.key()); err != nil {
 		return err
 	}
-	defer bundleLocks.Unlock(b.Path)
-	o, _ := bundleOwners.Load(b.Path)
+	defer bundleLocks.Unlock(b.key())
+	o, _ := bundleOwners.Load(b.key())
 	if err := mkdirReplace(ctx, b.Path, 0700, o != nil && o.(bundleOwner).leftover); err != nil {
 		return err
 	}
 	b.gen = bundleGen.Add(1)
-	bundleOwners.Store(b.Path, bundleOwner{gen: b.gen})
+	bundleOwners.Store(b.key(), bundleOwner{gen: b.gen})
 	return nil
 }
 
 // forget drops the tracking of a bundle whose create failed.
 func (b *Bundle) forget() {
 	if b.gen != 0 {
-		bundleOwners.CompareAndDelete(b.Path, bundleOwner{gen: b.gen})
+		bundleOwners.CompareAndDelete(b.key(), bundleOwner{gen: b.gen})
 	}
 }
 
@@ -87,18 +95,18 @@ func (b *Bundle) forget() {
 func (b *Bundle) deleteTracked(del func() error) error {
 	// Held through the owner update, so a create never sees it stale.
 	// Cannot fail without a cancelable context.
-	bundleLocks.Lock(context.Background(), b.Path)
-	defer bundleLocks.Unlock(b.Path)
-	if o, ok := bundleOwners.Load(b.Path); ok && o.(bundleOwner).gen != b.gen {
+	bundleLocks.Lock(context.Background(), b.key())
+	defer bundleLocks.Unlock(b.key())
+	if o, ok := bundleOwners.Load(b.key()); ok && o.(bundleOwner).gen != b.gen {
 		// A newer create replaced this bundle, so the path is not ours.
 		log.L.WithField("bundle", b.Path).Warn("not deleting bundle replaced by a newer create")
 		return nil
 	}
 	err := del()
 	if err != nil {
-		bundleOwners.Store(b.Path, bundleOwner{gen: b.gen, leftover: true})
+		bundleOwners.Store(b.key(), bundleOwner{gen: b.gen, leftover: true})
 	} else {
-		bundleOwners.Delete(b.Path)
+		bundleOwners.Delete(b.key())
 	}
 	return err
 }
