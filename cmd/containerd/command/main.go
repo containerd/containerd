@@ -174,17 +174,16 @@ can be used and modified as necessary as a custom configuration.`,
 			signal.Notify(signals, handledSignals...)
 
 			// cleanup temp mounts
-			if err := mount.SetTempMountLocation(filepath.Join(config.Root, "tmpmounts")); err != nil {
-				return fmt.Errorf("creating temp mount location: %w", err)
+			if err := setupTempMountLocation(ctx, config.Root); err != nil {
+				return err
 			}
-			// unmount all temp mounts on boot for the server
-			warnings, err := mount.CleanupTempMounts(0)
-			if err != nil {
-				log.G(ctx).WithError(err).Error("unmounting temp mounts")
-			}
-			for _, w := range warnings {
-				log.G(ctx).WithError(w).Warn("cleanup temp mount")
-			}
+			// Unmount the self-bind mount created for the temp mount location on daemon shutdown
+			// so the directory is not left mounted after containerd exits.
+			defer func() {
+				if err := mount.UnmountTempMountLocation(); err != nil {
+					log.G(ctx).WithError(err).Warn("unmounting temp mount location")
+				}
+			}()
 
 			log.G(ctx).WithFields(log.Fields{
 				"version":  version.Version,
@@ -354,6 +353,43 @@ func setLogFormat(config *srvconfig.Config) error {
 	}
 
 	return log.SetFormat(f)
+}
+
+func setupTempMountLocation(ctx context.Context, root string) error {
+	return setupTempMountLocationWithOps(
+		ctx,
+		filepath.Join(root, "tmpmounts"),
+		mount.SetTempMountLocation,
+		mount.CleanupTempMounts,
+	)
+}
+
+func setupTempMountLocationWithOps(
+	ctx context.Context,
+	location string,
+	setLocation func(string) error,
+	cleanup func(int) ([]error, error),
+) error {
+	if err := setLocation(location); err != nil {
+		return fmt.Errorf("creating temp mount location: %w", err)
+	}
+	// unmount all temp mounts on boot for the server
+	warnings, err := cleanup(0)
+	if err != nil {
+		log.G(ctx).WithError(err).Error("unmounting temp mounts")
+	}
+	for _, w := range warnings {
+		log.G(ctx).WithError(w).Warn("cleanup temp mount")
+	}
+	if err == nil && len(warnings) == 0 {
+		// Retry isolation in case a transient busy leftover submount caused the
+		// initial SetTempMountLocation call to skip creating the self-bind.
+		// When already isolated this is an idempotent no-op.
+		if err := setLocation(location); err != nil {
+			log.G(ctx).WithError(err).Warn("retrying temp mount location isolation after cleanup")
+		}
+	}
+	return nil
 }
 
 func dumpStacks(writeToFile bool) {
