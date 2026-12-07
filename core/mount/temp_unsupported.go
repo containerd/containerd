@@ -23,6 +23,12 @@ func SetTempMountLocation(root string) error {
 	return nil
 }
 
+// UnmountTempMountLocation unmounts the temporary mount location if it was
+// self-mounted by SetTempMountLocation.
+func UnmountTempMountLocation() error {
+	return nil
+}
+
 // CleanupTempMounts all temp mounts and remove the directories
 func CleanupTempMounts(flags int) ([]error, error) {
 	return nil, nil
