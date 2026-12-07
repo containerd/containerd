@@ -37,6 +37,11 @@ export GOPATH="${GOPATH:-/go}"
 export PATH="/usr/local/go/bin:${GOPATH}/bin:/usr/local/bin:/usr/local/sbin:${PATH}"
 
 cleanup() {
+	for mp in /var/lib/containerd*/tmpmounts; do
+		if mountpoint -q "${mp}" 2>/dev/null; then
+			umount "${mp}" || true
+		fi
+	done
 	rm -rf /var/lib/containerd* /run/containerd* /tmp/containerd* /tmp/test* /tmp/failpoint* /tmp/nri*
 }
 
