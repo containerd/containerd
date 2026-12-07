@@ -145,16 +145,15 @@ func loadShim(ctx context.Context, bundle *Bundle, onClose func()) (_ ShimInstan
 
 // cleanupAfterDeadShim returns false if the ID is now registered to another
 // bundle, in which case it does nothing and the caller must leave the
-// registration alone.
+// registration alone. It also does nothing if a newer create took over the
+// bundle path, but returns true so the caller drops the dead shim's own
+// registration.
 func cleanupAfterDeadShim(ctx context.Context, id string, rt *runtime.NSMap[ShimInstance], events *exchange.Exchange, binaryCall *binary) bool {
 	ctx, cancel := timeout.WithContext(ctx, cleanupTimeout)
 	defer cancel()
 
 	// The ID was reused before this late callback ran.
-	replaced := func() bool {
-		if binaryCall.bundle.replaced() {
-			return true
-		}
+	idReused := func() bool {
 		cur, err := rt.Get(ctx, id)
 		if err != nil {
 			return false
@@ -166,9 +165,13 @@ func cleanupAfterDeadShim(ctx context.Context, id string, rt *runtime.NSMap[Shim
 		b := h.heldBundle()
 		return b != nil && b != binaryCall.bundle
 	}
-	if replaced() {
+	if idReused() {
 		log.G(ctx).WithField("id", id).Warn("ignoring disconnect of a replaced shim")
 		return false
+	}
+	if binaryCall.bundle.replaced() {
+		log.G(ctx).WithField("id", id).Warn("not cleaning up bundle replaced by a newer create")
+		return true
 	}
 
 	log.G(ctx).WithField("id", id).Info("cleaning up after shim disconnected")
@@ -183,8 +186,11 @@ func cleanupAfterDeadShim(ctx context.Context, id string, rt *runtime.NSMap[Shim
 		// No need to publish events.
 		return true
 	}
-	if replaced() {
+	if idReused() {
 		return false
+	}
+	if binaryCall.bundle.replaced() {
+		return true
 	}
 
 	// If the task delete already succeeded, the shim itself has delivered the

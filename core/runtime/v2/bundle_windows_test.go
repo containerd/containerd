@@ -215,7 +215,7 @@ func TestStaleBundleDeleteKeepsRelativeReplacement(t *testing.T) {
 
 // TestCleanupAfterDeadShimIgnoresCaseOnlyReuse verifies that a late disconnect
 // of an old shim does not act on a bundle reused by an ID that differs only in
-// case, which the shim registry does not match.
+// case, but still lets the caller drop the old shim's own registration.
 func TestCleanupAfterDeadShimIgnoresCaseOnlyReuse(t *testing.T) {
 	ctx, root, state := bundleDirs(t)
 
@@ -225,8 +225,11 @@ func TestCleanupAfterDeadShimIgnoresCaseOnlyReuse(t *testing.T) {
 	repl, err := NewBundle(ctx, root, state, "task", nil)
 	require.NoError(t, err)
 
-	owned := cleanupAfterDeadShim(ctx, old.ID, runtime.NewNSMap[ShimInstance](), nil, &binary{bundle: old})
-	assert.False(t, owned)
+	rt := runtime.NewNSMap[ShimInstance]()
+	require.NoError(t, rt.Add(ctx, &shimTask{ShimInstance: &shim{bundle: old}}))
+
+	owned := cleanupAfterDeadShim(ctx, old.ID, rt, nil, &binary{bundle: old})
+	assert.True(t, owned, "the old shim's registration must be dropped")
 	assert.DirExists(t, repl.Path)
 }
 
