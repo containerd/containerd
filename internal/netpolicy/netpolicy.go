@@ -96,6 +96,35 @@ func ModeFromContext(ctx context.Context) Mode {
 	return mode
 }
 
+// ExportKey is the plugin.Meta.Exports key used by daemon plugins to publish
+// their configured destination policy mode.
+const ExportKey = "destination_policy"
+
+// String returns the string representation of m for plugin metadata exports.
+func (m Mode) String() string {
+	switch m {
+	case ModeEnforce:
+		return "enforce"
+	case ModeReportOnly:
+		return "report-only"
+	default:
+		return "disabled"
+	}
+}
+
+// ParseMode parses a destination policy mode string from plugin metadata
+// exports. Unrecognized values return ModeDisabled.
+func ParseMode(s string) Mode {
+	switch s {
+	case "enforce":
+		return ModeEnforce
+	case "report-only":
+		return ModeReportOnly
+	default:
+		return ModeDisabled
+	}
+}
+
 // FormatTargetURL returns the base URL for scheme and host, bracketing bare
 // IPv6 addresses and percent-encoding IPv6 zone identifiers. When host is
 // empty, it returns scheme + "://".
