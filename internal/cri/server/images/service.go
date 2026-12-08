@@ -29,6 +29,7 @@ import (
 	imagestore "github.com/containerd/containerd/v2/internal/cri/store/image"
 	snapshotstore "github.com/containerd/containerd/v2/internal/cri/store/snapshot"
 	"github.com/containerd/containerd/v2/internal/kmutex"
+	"github.com/containerd/containerd/v2/internal/netpolicy"
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
 	"golang.org/x/sync/semaphore"
@@ -71,6 +72,9 @@ type CRIImageService struct {
 	snapshotStore *snapshotstore.Store
 	// transferrer is used to pull image with transfer service
 	transferrer transfer.Transferrer
+	// transferPolicyMode is the destination policy mode exported by the
+	// transfer plugin for transfer-service pulls.
+	transferPolicyMode netpolicy.Mode
 	// unpackDuplicationSuppressor is used to make sure that there is only
 	// one in-flight fetch request or unpack handler for a given descriptor's
 	// or chain ID.
@@ -98,6 +102,8 @@ type CRIImageServiceOptions struct {
 	Client imageClient
 
 	Transferrer transfer.Transferrer
+
+	TransferDestinationPolicyMode netpolicy.Mode
 }
 
 // NewService creates a new CRI Image Service
@@ -124,6 +130,7 @@ func NewService(config criconfig.ImageConfig, options *CRIImageServiceOptions) (
 		runtimePlatforms:            options.RuntimePlatforms,
 		snapshotStore:               snapshotstore.NewStore(),
 		transferrer:                 options.Transferrer,
+		transferPolicyMode:          options.TransferDestinationPolicyMode,
 		unpackDuplicationSuppressor: kmutex.New(),
 		downloadLimiter:             downloadLimiter,
 	}
