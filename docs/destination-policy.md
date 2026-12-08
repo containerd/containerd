@@ -262,7 +262,7 @@ hostOpts := config.HostOptions{
 }
 ```
 
-The policy in this sample uses the `Timeout` of the `net.Dialer` passed to `callscreen.WithDialer` for every connection and does not apply a `dial_timeout` set for a host in `hosts.toml`. To apply a host's `dial_timeout`, use the `UpdateHostClient` sample above. For an example, see `cmd/ctr/commands/resolver.go`.
+The policy in this sample uses the `Timeout` of the `net.Dialer` passed to `callscreen.WithDialer` for every connection and does not apply a `dial_timeout` set for a host in `hosts.toml`. To apply a host's `dial_timeout`, use the `UpdateHostClient` sample above. For an example, see `cmd/ctr/commands/resolver.go`. `cmd/containerd-stress/resolver.go` is an example of `UpdateHostClient` in a program that does not read `hosts.toml`.
 
 Keep these `callscreen` transport requirements in mind when calling `Policy.Wrap`:
 

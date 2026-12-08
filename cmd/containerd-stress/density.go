@@ -76,8 +76,12 @@ var densityCommand = &cli.Command{
 		if err := cleanup(ctx, client); err != nil {
 			return err
 		}
+		resolver, err := newScreenedResolver(ctx)
+		if err != nil {
+			return err
+		}
 		log.G(ctx).Infof("pulling %s", cfg.Image)
-		image, err := client.Pull(ctx, cfg.Image, containerd.WithPullUnpack, containerd.WithPullSnapshotter(cfg.Snapshotter))
+		image, err := client.Pull(ctx, cfg.Image, containerd.WithPullUnpack, containerd.WithPullSnapshotter(cfg.Snapshotter), containerd.WithResolver(resolver))
 		if err != nil {
 			return err
 		}
