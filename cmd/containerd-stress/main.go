@@ -60,11 +60,6 @@ func init() {
 	errCounter = ns.NewLabeledCounter("errors", "Errors encountered running the stress tests", "err")
 	metrics.Register(ns)
 
-	// set higher ulimits
-	if err := setRlimit(); err != nil {
-		panic(err)
-	}
-
 	cli.VersionPrinter = func(cliContext *cli.Context) {
 		fmt.Println(cliContext.App.Name, version.Package, cliContext.App.Version)
 	}
@@ -140,6 +135,11 @@ type result struct {
 }
 
 func main() {
+	// set higher ulimits
+	if err := setRlimit(); err != nil {
+		panic(err)
+	}
+
 	// more power!
 	runtime.GOMAXPROCS(runtime.NumCPU())
 
@@ -383,8 +383,12 @@ func test(c config) error {
 		return err
 	}
 
+	resolver, err := newScreenedResolver(ctx)
+	if err != nil {
+		return err
+	}
 	log.L.Infof("pulling %s", c.Image)
-	image, err := client.Pull(ctx, c.Image, containerd.WithPullUnpack, containerd.WithPullSnapshotter(c.Snapshotter))
+	image, err := client.Pull(ctx, c.Image, containerd.WithPullUnpack, containerd.WithPullSnapshotter(c.Snapshotter), containerd.WithResolver(resolver))
 	if err != nil {
 		return err
 	}
