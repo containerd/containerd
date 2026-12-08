@@ -210,7 +210,7 @@ There are some differences in how image pull configurations are specified betwee
 | ImageDecryption | ❌ Disabled | ❌ Disabled |
 | MaxConcurrentDownloads | ✅ Uses CRI Image config | ⚠️ Must be configured in transfer service plugin: `plugins."io.containerd.transfer.v1.local"` |
 | IgnoreDescriptorURLs | ✅ Uses CRI Image config | ⚠️ Must be configured in transfer service plugin: `plugins."io.containerd.transfer.v1.local"` |
-| ImagePullWithSyncFs | ✅ Supported | ❌ Not Supported |
+| ImagePullWithSyncFs | ✅ Supported | ⚠️ CRI setting not supported; use the diff service's `sync_fs` setting instead |
 | StatsCollectPeriod | ✅ Supported | ✅ Supported |
 
 To ensure compatibility, ***containerd 2.1 automatically detects configuration conflicts and falls back to local image pull mode when necessary***.
@@ -227,6 +227,9 @@ If you have any of the following configurations in your CRI image config, contai
 - `ImagePullWithSyncFs = true`
 
 The warning message will indicate which configuration option triggered the fallback and provide guidance on how to properly configure the option when using the Transfer Service.
+For transfer-based pulls, the experimental diff service `sync_fs` setting requests
+filesystem sync during unpack without enabling the CRI `ImagePullWithSyncFs`
+setting or triggering its fallback. See [Transfer Service](../transfer.md#local-containerd-daemon-support).
 
 ## Full configuration
 The explanation and default value of each configuration item are as follows:

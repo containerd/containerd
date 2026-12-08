@@ -183,7 +183,8 @@ func (c *CRIImageService) PullImage(ctx context.Context, name string, credential
 	// If UseLocalImagePull is true, use client.Pull to pull the image, else use transfer service by default.
 	//
 	// Transfer service does not currently support all the CRI image config options.
-	// TODO: Add support for DisableSnapshotAnnotations, DiscardUnpackedLayers, ImagePullWithSyncFs and unpackDuplicationSuppressor
+	// TODO: Add support for DisableSnapshotAnnotations, DiscardUnpackedLayers, ImagePullWithSyncFs and unpackDuplicationSuppressor.
+	// Transfer pulls honor the diff service's sync_fs setting, but not the CRI ImagePullWithSyncFs setting.
 	//
 	// The transfer service only unpacks the platform/snapshotter combinations it is
 	// configured with, so fall back to the local pull when it can't unpack this one.

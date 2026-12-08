@@ -56,6 +56,17 @@ containerd has a single built in transfer plugin which implements most basic tra
 [plugins."io.containerd.transfer.v1"]
 ```
 
+Transfer-based image pulls and archive imports honor the diff service’s
+`sync_fs` setting. Enable it to request that
+the layer applier sync the extracted files before each new snapshot is committed.
+The setting defaults to false. Its effect depends on the applier and mount type.
+Enabling it can increase unpack time.
+
+```toml
+[plugins."io.containerd.service.v1.diff-service"]
+  sync_fs = true
+```
+
 ## Diagram
 
 Pull Components

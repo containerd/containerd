@@ -98,6 +98,11 @@ type local struct {
 
 var _ diffapi.DiffClient = &local{}
 
+// SyncFsEnabled reports whether unpacking should force a filesystem sync (experimental).
+func (l *local) SyncFsEnabled() bool {
+	return l.syncfs
+}
+
 func (l *local) Apply(ctx context.Context, er *diffapi.ApplyRequest, _ ...grpc.CallOption) (*diffapi.ApplyResponse, error) {
 	var (
 		ocidesc ocispec.Descriptor

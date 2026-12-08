@@ -36,6 +36,7 @@ import (
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/plugins"
 	contentlocal "github.com/containerd/containerd/v2/plugins/content/local"
+	"github.com/containerd/containerd/v2/plugins/services"
 	"github.com/containerd/platforms"
 	"github.com/containerd/plugin"
 	"github.com/containerd/plugin/registry"
@@ -138,6 +139,48 @@ func TestConfigureUnpackPlatforms(t *testing.T) {
 					t.Fatalf("expected test applier, got %T", lc.UnpackPlatforms[0].Applier)
 				}
 			}
+		})
+	}
+}
+
+type testSyncFsPolicy bool
+
+func (p testSyncFsPolicy) SyncFsEnabled() bool { return bool(p) }
+
+func TestDiffServiceSyncFsOnUnpack(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		service any
+		want    bool
+	}{
+		{"absent service", nil, false},
+		{"service without policy", struct{}{}, false},
+		{"disabled", testSyncFsPolicy(false), false},
+		{"enabled", testSyncFsPolicy(true), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			platform := platforms.DefaultSpec()
+			candidates := []*plugin.Registration{newTestDiffPlugin("usable", testApplier{}, nil, platform)}
+			if tc.service != nil {
+				candidates = append(candidates, &plugin.Registration{
+					Type: plugins.ServicePlugin,
+					ID:   services.DiffService,
+					InitFn: func(*plugin.InitContext) (any, error) {
+						return tc.service, nil
+					},
+				})
+			}
+			ms, ic := newTestInitContext(t, map[string]snapshots.Snapshotter{"native": &testSnapshotter{}}, candidates)
+			cfg := defaultConfig()
+			cfg.UnpackConfiguration = []unpackConfiguration{{Platform: platforms.Format(platform), Snapshotter: "native"}}
+			var lc local.TransferConfig
+			require.NoError(t, configureUnpackPlatforms(ic, ms, cfg, &lc))
+			require.Len(t, lc.UnpackPlatforms, 1)
+			var applied diff.ApplyConfig
+			for _, opt := range lc.UnpackPlatforms[0].ApplyOpts {
+				require.NoError(t, opt(t.Context(), ocispec.Descriptor{}, &applied))
+			}
+			require.Equal(t, tc.want, applied.SyncFs)
 		})
 	}
 }
