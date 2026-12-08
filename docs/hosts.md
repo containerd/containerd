@@ -163,6 +163,10 @@ For example, when containerd is the container runtime implementation for `Kubern
 authentication credentials from kubelet as retrieved from
 [Kubernetes Image Pull Secrets](https://kubernetes.io/docs/tasks/configure-pod-container/pull-image-private-registry/)
 
+## Destination Policy
+
+By default, the containerd daemon enforces a destination policy on outbound registry HTTP requests, including redirects, token endpoints (`WWW-Authenticate` realms), upload `Location` headers, and image-supplied layer URLs. See [docs/destination-policy.md](./destination-policy.md) for scheme and IP address class rules, configuration, affected topologies, and Go library usage.
+
 # Registry Configuration - Examples
 
 ## Simple (default) Host Config for Docker
