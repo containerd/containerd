@@ -199,6 +199,7 @@ There are some differences in how image pull configurations are specified betwee
 | ImageDecryption | ❌ Disabled | ❌ Disabled |
 | MaxConcurrentDownloads | ✅ Uses CRI Image config | ⚠️ Must be configured in transfer service plugin: `plugins."io.containerd.transfer.v1.local"` |
 | ImagePullWithSyncFs | ✅ Supported | ❌ Not Supported |
+| EnforceLocalPullDestinationPolicy | ✅ Supported | ⚠️ Must be configured in transfer service plugin: `plugins."io.containerd.transfer.v1.local"` as `enforce_destination_policy` |
 | StatsCollectPeriod | ✅ Supported | ✅ Supported |
 
 To ensure compatibility, ***containerd 2.1 automatically detects configuration conflicts and falls back to local image pull mode when necessary***.
@@ -242,6 +243,7 @@ version = 3
     image_pull_with_sync_fs = false
     stats_collect_period = 10
     use_local_image_pull = false
+    enforce_local_pull_destination_policy = true
 
     [plugins.'io.containerd.cri.v1.images'.pinned_images]
       sandbox = 'registry.k8s.io/pause:3.10.2'
@@ -737,6 +739,8 @@ server = "https://192.168.12.34:5000"
 ```
 
 See [`docs/hosts.md`](https://github.com/containerd/containerd/blob/main/docs/hosts.md) for the further information.
+
+`enforce_local_pull_destination_policy` under `[plugins."io.containerd.cri.v1.images"]` (default `true`) enforces the destination policy on outbound registry HTTP requests for local CRI image pulls (when `use_local_image_pull = true` or when containerd falls back to local pull). CRI pulls through the transfer service use `[plugins."io.containerd.transfer.v1.local"].enforce_destination_policy`. Setting `enforce_local_pull_destination_policy = false` selects report-only mode, which logs warnings and allows requests to proceed. Requests denied directly by the destination policy fail with gRPC `FailedPrecondition`. Fallback paths may return `NotFound` or another fallback error. See [`docs/destination-policy.md`](../destination-policy.md) for scheme and IP address class rules, proxy handling, and affected topologies.
 
 ## Untrusted Workload
 
