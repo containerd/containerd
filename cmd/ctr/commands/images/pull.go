@@ -104,7 +104,7 @@ command. As part of this process, we do the following:
 
 		if !cmd.Bool("local") {
 			unsupportedFlags := []string{"max-concurrent-downloads", "print-chainid",
-				"skip-verify", "tlscacert", "tlscert", "tlskey", // RegistryFlags
+				"skip-verify", "tlscacert", "tlscert", "tlskey", "disable-local-destination-policy", // RegistryFlags
 			}
 			for _, s := range unsupportedFlags {
 				if cmd.IsSet(s) {

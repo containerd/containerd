@@ -98,7 +98,7 @@ var pushCommand = &cli.Command{
 		if !cmd.Bool("local") {
 			unsupportedFlags := []string{
 				"manifest", "manifest-type", "max-concurrent-uploaded-layers", "allow-non-distributable-blobs",
-				"skip-verify", "tlscacert", "tlscert", "tlskey", "http-dump", "http-trace", // RegistryFlags
+				"skip-verify", "tlscacert", "tlscert", "tlskey", "http-dump", "http-trace", "disable-local-destination-policy", // RegistryFlags
 			}
 			for _, s := range unsupportedFlags {
 				if cmd.IsSet(s) {

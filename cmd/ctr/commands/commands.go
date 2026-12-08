@@ -96,6 +96,10 @@ var (
 			Name:  "http-trace",
 			Usage: "Enable HTTP tracing for registry interactions",
 		},
+		&cli.BoolFlag{
+			Name:  "disable-local-destination-policy",
+			Usage: "Disable destination policy for local registry requests",
+		},
 	}
 
 	// RuntimeFlags are cli flags specifying runtime

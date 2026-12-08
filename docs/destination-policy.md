@@ -47,6 +47,7 @@ When an image-supplied layer URL is denied by the destination policy, containerd
 
 - **Transfer service:** Set `enforce_destination_policy = false` under `[plugins."io.containerd.transfer.v1.local"]` for daemon transfer-service operations (including CRI transfer-service pulls and `ctr images pull` and `ctr images push` without `--local`).
 - **Local CRI pulls:** Set `enforce_local_pull_destination_policy = false` under `[plugins."io.containerd.cri.v1.images"]` for local CRI image pulls (`use_local_image_pull = true` or legacy fallback).
+- **Client-side `ctr`:** Client-side `ctr` commands enforce the destination policy by default and accept `--disable-local-destination-policy` to turn it off.
 
 Setting either daemon option to `false` selects report-only mode (which logs warnings and allows requests; the daemon does not have a fully-off state).
 
@@ -261,7 +262,7 @@ hostOpts := config.HostOptions{
 }
 ```
 
-The policy in this sample uses the `Timeout` of the `net.Dialer` passed to `callscreen.WithDialer` for every connection and does not apply a `dial_timeout` set for a host in `hosts.toml`. To apply a host's `dial_timeout`, use the `UpdateHostClient` sample above.
+The policy in this sample uses the `Timeout` of the `net.Dialer` passed to `callscreen.WithDialer` for every connection and does not apply a `dial_timeout` set for a host in `hosts.toml`. To apply a host's `dial_timeout`, use the `UpdateHostClient` sample above. For an example, see `cmd/ctr/commands/resolver.go`.
 
 Keep these `callscreen` transport requirements in mind when calling `Policy.Wrap`:
 
