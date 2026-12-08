@@ -17,14 +17,26 @@
 package images
 
 import (
+	"bytes"
 	"context"
+	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/containerd/platforms"
+	"github.com/containerd/plugin"
+	"github.com/containerd/plugin/registry"
+	"github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	bolt "go.etcd.io/bbolt"
 
+	"github.com/containerd/containerd/v2/core/metadata"
+	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
+	"github.com/containerd/containerd/v2/internal/netpolicy"
 	"github.com/containerd/containerd/v2/plugins"
+	contentlocal "github.com/containerd/containerd/v2/plugins/content/local"
+	_ "github.com/containerd/containerd/v2/plugins/transfer"
 )
 
 func TestSandboxImageConfigMigration(t *testing.T) {
@@ -50,25 +62,38 @@ func TestSandboxImageConfigMigration(t *testing.T) {
 
 func TestRegistryConfigMigration(t *testing.T) {
 	path := "/etc/containerd/certs.d"
-	grpcCri := map[string]any{
-		"registry": map[string]any{
-			"config_path": path,
-		},
-	}
-	pluginConfigs := map[string]any{
-		string(plugins.GRPCPlugin) + ".cri": grpcCri,
-	}
-	configMigration(context.Background(), 2, pluginConfigs)
-	v, ok := pluginConfigs[string(plugins.CRIServicePlugin)+".images"]
-	images := v.(map[string]any)
-	require.True(t, ok)
-	v, ok = images["registry"]
-	require.True(t, ok)
-	registry := v.(map[string]any)
-	v, ok = registry["config_path"]
-	require.True(t, ok)
-	configPath := v.(string)
-	assert.Equal(t, path, configPath)
+
+	t.Run("omitted enforce_local_pull_destination_policy defaults to true", func(t *testing.T) {
+		grpcCri := map[string]any{
+			"registry": map[string]any{
+				"config_path": path,
+			},
+		}
+		pluginConfigs := map[string]any{
+			string(plugins.GRPCPlugin) + ".cri": grpcCri,
+		}
+		require.NoError(t, configMigration(context.Background(), 2, pluginConfigs))
+		v, ok := pluginConfigs[string(plugins.CRIServicePlugin)+".images"]
+		require.True(t, ok)
+		images := v.(map[string]any)
+		v, ok = images["registry"]
+		require.True(t, ok)
+		registry := v.(map[string]any)
+		v, ok = registry["config_path"]
+		require.True(t, ok)
+		configPath := v.(string)
+		assert.Equal(t, path, configPath)
+		_, ok = images["enforce_local_pull_destination_policy"]
+		assert.False(t, ok)
+
+		raw, err := toml.Marshal(images)
+		require.NoError(t, err)
+		cfg := criconfig.DefaultImageConfig()
+		require.NoError(t, toml.NewDecoder(bytes.NewReader(raw)).DisallowUnknownFields().Decode(&cfg))
+		assert.Equal(t, path, cfg.Registry.ConfigPath)
+		require.NotNil(t, cfg.EnforceLocalPullDestinationPolicy)
+		assert.True(t, *cfg.EnforceLocalPullDestinationPolicy)
+	})
 }
 
 func TestRuntimePlatformsConfigMigration(t *testing.T) {
@@ -108,4 +133,90 @@ func TestRuntimePlatformsConfigMigration(t *testing.T) {
 
 	_, ok = runtimePlatforms["runc"]
 	assert.False(t, ok, "runc has no snapshotter and must not appear in runtime_platforms")
+}
+
+func TestTransferDestinationPolicyMode(t *testing.T) {
+	var localReg *plugin.Registration
+	for _, r := range registry.Graph(func(*plugin.Registration) bool { return false }) {
+		if r.Type == plugins.TransferPlugin && r.ID == "local" {
+			rc := r
+			localReg = &rc
+			break
+		}
+	}
+	require.NotNil(t, localReg, "local transfer plugin registration not found")
+
+	for _, tc := range []struct {
+		name     string
+		tomlCfg  string
+		wantMode netpolicy.Mode
+	}{
+		{
+			name:     "default enforce",
+			tomlCfg:  "unpack_config = []\n",
+			wantMode: netpolicy.ModeEnforce,
+		},
+		{
+			name:     "explicit report-only",
+			tomlCfg:  "unpack_config = []\nenforce_destination_policy = false\n",
+			wantMode: netpolicy.ModeReportOnly,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cs, err := contentlocal.NewStore(t.TempDir())
+			require.NoError(t, err)
+			bdb, err := bolt.Open(filepath.Join(t.TempDir(), "metadata.db"), 0o644, nil)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				require.NoError(t, bdb.Close())
+			})
+			db := metadata.NewDB(bdb, cs, nil)
+
+			ps := plugin.NewPluginSet()
+			baseIC := plugin.NewContext(t.Context(), ps, nil)
+			require.NoError(t, ps.Add((&plugin.Registration{
+				Type: plugins.LeasePlugin,
+				ID:   "manager",
+				InitFn: func(*plugin.InitContext) (any, error) {
+					return metadata.NewLeaseManager(db), nil
+				},
+			}).Init(baseIC)))
+			require.NoError(t, ps.Add((&plugin.Registration{
+				Type: plugins.MetadataPlugin,
+				ID:   "bolt",
+				InitFn: func(*plugin.InitContext) (any, error) {
+					return db, nil
+				},
+			}).Init(baseIC)))
+
+			cfgVal := reflect.New(reflect.TypeOf(localReg.Config).Elem())
+			cfgVal.Elem().Set(reflect.ValueOf(localReg.Config).Elem())
+			if f := cfgVal.Elem().FieldByName("EnforceDestinationPolicy"); f.IsValid() && !f.IsNil() {
+				v := f.Elem().Bool()
+				f.Set(reflect.ValueOf(&v))
+			}
+			localCfg := cfgVal.Interface()
+			require.NoError(t, toml.Unmarshal([]byte(tc.tomlCfg), localCfg))
+
+			localIC := plugin.NewContext(t.Context(), ps, nil)
+			localIC.Config = localCfg
+			require.NoError(t, ps.Add(localReg.Init(localIC)))
+
+			criIC := plugin.NewContext(t.Context(), ps, nil)
+			assert.Equal(t, tc.wantMode, transferDestinationPolicyMode(criIC))
+		})
+	}
+
+	t.Run("no export returns disabled", func(t *testing.T) {
+		ps := plugin.NewPluginSet()
+		ic := plugin.NewContext(t.Context(), ps, nil)
+		require.NoError(t, ps.Add((&plugin.Registration{
+			Type: plugins.TransferPlugin,
+			ID:   "custom",
+			InitFn: func(*plugin.InitContext) (any, error) {
+				return struct{}{}, nil
+			},
+		}).Init(ic)))
+		assert.Equal(t, netpolicy.ModeDisabled, transferDestinationPolicyMode(plugin.NewContext(t.Context(), ps, nil)))
+	})
 }

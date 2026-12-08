@@ -61,7 +61,9 @@ Enforces the destination policy on outbound registry HTTP requests for daemon
 transfer-service operations (including CRI transfer-service pulls and
 `ctr images pull` / `ctr images push` without `--local`). Defaults to `true`.
 Setting `enforce_destination_policy = false` selects report-only mode, which
-logs warnings and allows requests to proceed.
+logs warnings and allows requests to proceed. Local CRI image pulls
+(`use_local_image_pull = true` or legacy fallback) use
+`[plugins."io.containerd.cri.v1.images"].enforce_local_pull_destination_policy`.
 
 See [`docs/destination-policy.md`](./destination-policy.md) for
 destination policy rules, error mapping, proxy handling, and affected
