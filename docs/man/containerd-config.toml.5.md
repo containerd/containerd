@@ -166,7 +166,9 @@ documentation.
   - **enforce_destination_policy** (Default: **true**) enforces the destination
     policy for daemon transfer-service operations (including CRI transfer-service
     pulls and `ctr images pull` and `ctr images push` without `--local`). Setting
-    this to **false** selects report-only mode. See
+    this to **false** selects report-only mode. Client-side `ctr` commands
+    enforce the destination policy by default and accept
+    `--disable-local-destination-policy` to turn it off. See
     `docs/destination-policy.md` for details.
 
 

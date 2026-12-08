@@ -143,6 +143,7 @@ OPTIONS:
    --tlskey value                    path to TLS client key
    --http-dump                       dump all HTTP request/responses when interacting with container registry
    --http-trace                      enable HTTP tracing for registry interactions
+   --disable-local-destination-policy  disable destination policy for local registry requests
    --snapshotter value               snapshotter name. Empty value stands for the default value. [$CONTAINERD_SNAPSHOTTER]
    --label value                     labels to attach to the image
    --platform value                  Pull content from a specific platform
