@@ -36,6 +36,7 @@ import (
 	"github.com/containerd/containerd/v2/core/streaming"
 	"github.com/containerd/containerd/v2/core/transfer"
 	tplugins "github.com/containerd/containerd/v2/core/transfer/plugins"
+	"github.com/containerd/containerd/v2/internal/netpolicy"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	ptypes "github.com/containerd/containerd/v2/pkg/protobuf/types"
 	"github.com/containerd/containerd/v2/plugins"
@@ -58,6 +59,7 @@ func init() {
 type service struct {
 	transferrers  []transfer.Transferrer
 	streamManager streaming.StreamManager
+	policyMode    netpolicy.Mode
 	transferapi.UnimplementedTransferServer
 }
 
@@ -72,6 +74,16 @@ func newService(ic *plugin.InitContext) (any, error) {
 	for _, p := range sps {
 		t = append(t, p.(transfer.Transferrer))
 	}
+	var policyMode netpolicy.Mode
+	for _, p := range ic.GetAll() {
+		if p.Registration.Type != plugins.TransferPlugin || p.Err() != nil {
+			continue
+		}
+		if mode := netpolicy.ParseMode(p.Meta.Exports[netpolicy.ExportKey]); mode != netpolicy.ModeDisabled {
+			policyMode = mode
+			break
+		}
+	}
 	sp, err := ic.GetByID(plugins.StreamingPlugin, "manager")
 	if err != nil {
 		return nil, err
@@ -79,6 +91,7 @@ func newService(ic *plugin.InitContext) (any, error) {
 	return &service{
 		transferrers:  t,
 		streamManager: sp.(streaming.StreamManager),
+		policyMode:    policyMode,
 	}, nil
 }
 
@@ -122,6 +135,9 @@ func (s *service) Transfer(ctx context.Context, req *transferapi.TransferRequest
 
 			transferOpts = append(transferOpts, transfer.WithProgress(pf))
 		}
+	}
+	if s.policyMode != netpolicy.ModeDisabled {
+		ctx = netpolicy.WithMode(ctx, s.policyMode)
 	}
 	src, err := s.convertAny(ctx, req.Source)
 	if err != nil {
