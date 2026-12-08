@@ -33,6 +33,11 @@ These represent the absolute baseline requirements that containerd assumes are m
 *   **Debug Endpoint:** containerd serves pprof on the debug endpoint when an address is configured (`[debug]` in `config.toml`); no address is set by default. pprof output includes heap dumps of daemon memory, which may contain registry credentials and other secrets, and profiling requests consume host CPU and memory. Restrict access as you would for `containerd.sock`: containerd sets file permissions to `0660` for a Unix domain socket address and applies the configured UID/GID, so assign GID ownership to a system GID with no unprivileged users. No permissions are enforced for a TCP socket address; never configure one.
 *   **Metrics Endpoint:** containerd serves Prometheus metrics at `/v1/metrics` when an address is configured (`[metrics]` in `config.toml`); no address is set by default. The listener is TCP only, with no authentication or TLS, and the metrics describe the daemon and the containers it runs. Bind it to a loopback or management interface, never a public one.
 
+### 1.7. Network Egress Controls
+*   **Host Egress Controls:** containerd connects to the registry named in a requested image reference (and configured mirrors) and screens outbound HTTP destinations (see [Destination Policy](../destination-policy.md)). Operators should use orchestrator admission control to restrict which registries tenants may reference, and host or network egress policy to block unauthorized registries, sensitive internal services on public or same-class addresses, and direct references to internal or cloud metadata endpoints.
+*   **Proxy Egress Policy:** When containerd reaches registries through an outbound proxy, the proxy opens the connection to the destination. Operators should enforce network egress policy on the proxy itself.
+*   **Destination Policy Enforcement:** Keep `enforce_destination_policy` (and `enforce_local_pull_destination_policy` for local CRI pulls) enabled. When set to false, containerd logs any denials that would have occurred with enforcement turned on, but does not actually block any requests.
+
 ---
 
 ## 2. Prioritized Hardening Suggestions
