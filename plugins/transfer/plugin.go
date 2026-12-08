@@ -24,6 +24,7 @@ import (
 	"github.com/containerd/containerd/v2/core/metadata"
 	"github.com/containerd/containerd/v2/core/transfer/local"
 	"github.com/containerd/containerd/v2/core/unpack"
+	"github.com/containerd/containerd/v2/internal/netpolicy"
 	"github.com/containerd/containerd/v2/pkg/imageverifier"
 	"github.com/containerd/containerd/v2/plugins"
 	"github.com/containerd/errdefs"
@@ -144,6 +145,12 @@ func init() {
 			}
 			lc.RegistryConfigPath = config.RegistryConfigPath
 
+			if ic.Meta != nil {
+				if ic.Meta.Exports == nil {
+					ic.Meta.Exports = map[string]string{}
+				}
+				ic.Meta.Exports[netpolicy.ExportKey] = netpolicy.ModeForEnforce(netpolicy.EnforceBool(config.EnforceDestinationPolicy)).String()
+			}
 			return local.NewTransferService(ms.ContentStore(), metadata.NewImageStore(ms), lc), nil
 		},
 	})
@@ -161,6 +168,10 @@ type transferConfig struct {
 
 	// RegistryConfigPath is a path to the root directory containing registry-specific configurations
 	RegistryConfigPath string `toml:"config_path"`
+	// EnforceDestinationPolicy controls whether destination IP address and
+	// scheme policy is enforced on outbound registry HTTP requests. If false,
+	// policy denials are logged at warning level and requests are allowed.
+	EnforceDestinationPolicy *bool `toml:"enforce_destination_policy"`
 }
 
 type unpackConfiguration struct {
@@ -178,5 +189,6 @@ func defaultConfig() *transferConfig {
 	return &transferConfig{
 		MaxConcurrentDownloads:      3,
 		MaxConcurrentUploadedLayers: 3,
+		EnforceDestinationPolicy:    new(true),
 	}
 }

@@ -116,6 +116,11 @@ documentation.
 - **[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.<runtime>]** a runtime named `<runtime>`
 - **[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.<runtime>.options]** options for the named `<runtime>`, most important:
   -  **BinaryName** specifies the path to the actual runtime to be invoked by the shim, e.g. `"/usr/bin/runc"`
+- **[plugins."io.containerd.transfer.v1.local"]** configures the local transfer service:
+  - **enforce_destination_policy** (Default: **true**) enforces the destination
+    policy for daemon transfer-service operations (including `ctr images pull`
+    and `ctr images push` without `--local`). Setting this to **false** selects
+    report-only mode. See `docs/destination-policy.md` for details.
 
 
 

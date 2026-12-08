@@ -50,10 +50,26 @@ message TransferOptions {
 
 ### Local containerd daemon support
 
-containerd has a single built in transfer plugin which implements most basic transfer operations. The local plugin can be configured the same way as other containerd plugins
-```
-[plugins]
-[plugins."io.containerd.transfer.v1"]
+containerd has a single built in transfer plugin which implements most basic
+transfer operations. The local plugin can be configured under
+`[plugins."io.containerd.transfer.v1.local"]` in the containerd daemon
+configuration.
+
+#### `enforce_destination_policy`
+
+Enforces the destination policy on outbound registry HTTP requests for daemon
+transfer-service operations (including `ctr images pull` and `ctr images push`
+without `--local`). Defaults to `true`. Setting
+`enforce_destination_policy = false` selects report-only mode, which logs
+warnings and allows requests to proceed.
+
+See [`docs/destination-policy.md`](./destination-policy.md) for
+destination policy rules, error mapping, proxy handling, and affected
+topologies.
+
+```toml
+[plugins."io.containerd.transfer.v1.local"]
+  enforce_destination_policy = true
 ```
 
 ## Diagram
