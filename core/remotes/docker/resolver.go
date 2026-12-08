@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/containerd/callscreen"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
 	"github.com/opencontainers/go-digest"
@@ -39,6 +40,7 @@ import (
 	"github.com/containerd/containerd/v2/core/remotes"
 	"github.com/containerd/containerd/v2/core/remotes/docker/schema1" //nolint:staticcheck // Ignore SA1019. Need to keep deprecated package for compatibility.
 	remoteerrors "github.com/containerd/containerd/v2/core/remotes/errors"
+	"github.com/containerd/containerd/v2/internal/netpolicy"
 	"github.com/containerd/containerd/v2/pkg/reference"
 	"github.com/containerd/containerd/v2/pkg/tracing"
 	"github.com/containerd/containerd/v2/version"
@@ -101,6 +103,40 @@ type ResolverOptions struct {
 	// mechanism for getting blob upload status is expensive.
 	Tracker StatusTracker
 
+	// DescriptorURLClient is the HTTP client used to fetch image-supplied
+	// Descriptor.URLs on origins other than the image's canonical registry
+	// host. That includes mirrors, hosts.toml server overrides on another
+	// host, external origins, and URLs on the image reference's hostname
+	// with a different scheme or port.
+	//
+	// When DescriptorURLClient is set, the resolver bypasses it and uses a
+	// RegistryHost.Client only when all of these hold:
+	//
+	//   - The RegistryHost has the pull capability.
+	//   - The RegistryHost's hostname and port match the image reference
+	//     (an image reference without a port uses the default port for the
+	//     RegistryHost's scheme; for docker.io, registry-1.docker.io also
+	//     matches).
+	//   - The URL's scheme, hostname, and port match the RegistryHost.
+	//
+	// When DescriptorURLClient is nil, URLs matching any configured pull host
+	// (including mirrors and hosts.toml server overrides) use that host's
+	// client, and all other URLs use unscreened http.DefaultClient.
+	//
+	// To screen a pull with github.com/containerd/callscreen, create a
+	// callscreen.Policy with callscreen.WithTarget for each RegistryHost, wrap
+	// that RegistryHost.Client's transport with the policy, and pass that client
+	// to the RegistryHost's Authorizer. Also set DescriptorURLClient to an
+	// *http.Client wrapped with a policy that permits only HTTPS to public IP
+	// addresses. See "Go Library Usage" in docs/destination-policy.md.
+	//
+	// For DescriptorURLClient requests, the resolver omits
+	// RegistryHost.Authorizer and RegistryHost.Header. It also strips
+	// Authorization, Proxy-Authorization, Cookie, and Cookie2 from
+	// ResolverOptions.Headers. If CheckRedirect is nil, the resolver enforces a
+	// 10-redirect limit on a per-request copy without modifying the client.
+	DescriptorURLClient *http.Client
+
 	// Authorizer is used to authorize registry requests
 	//
 	// Deprecated: use Hosts.
@@ -138,10 +174,11 @@ func DefaultHost(ns string) (string, error) {
 }
 
 type dockerResolver struct {
-	hosts         RegistryHosts
-	header        http.Header
-	resolveHeader http.Header
-	tracker       StatusTracker
+	hosts               RegistryHosts
+	header              http.Header
+	resolveHeader       http.Header
+	tracker             StatusTracker
+	descriptorURLClient *http.Client
 }
 
 // NewResolver returns a new resolver to a Docker registry
@@ -181,12 +218,14 @@ func NewResolver(options ResolverOptions) remotes.Resolver {
 		}
 
 		if options.Authorizer == nil {
-			options.Authorizer = NewDockerAuthorizer(
+			opts = append(opts, WithAuthorizer(NewDockerAuthorizer(
 				WithAuthClient(options.Client),
 				WithAuthHeader(options.Headers),
-				WithAuthCreds(options.Credentials))
+				WithAuthCreds(options.Credentials),
+			)))
+		} else {
+			opts = append(opts, WithAuthorizer(options.Authorizer))
 		}
-		opts = append(opts, WithAuthorizer(options.Authorizer))
 
 		if options.Client != nil {
 			opts = append(opts, WithClient(options.Client))
@@ -199,10 +238,11 @@ func NewResolver(options ResolverOptions) remotes.Resolver {
 		options.Hosts = ConfigureDefaultRegistries(opts...)
 	}
 	return &dockerResolver{
-		hosts:         options.Hosts,
-		header:        options.Headers,
-		resolveHeader: resolveHeader,
-		tracker:       options.Tracker,
+		hosts:               options.Hosts,
+		header:              options.Headers,
+		resolveHeader:       resolveHeader,
+		tracker:             options.Tracker,
+		descriptorURLClient: options.DescriptorURLClient,
 	}
 }
 
@@ -491,10 +531,11 @@ func (r *dockerResolver) resolveDockerBase(ref string) (*dockerBase, error) {
 }
 
 type dockerBase struct {
-	refspec    reference.Spec
-	repository string
-	hosts      []RegistryHost
-	header     http.Header
+	refspec                   reference.Spec
+	repository                string
+	hosts                     []RegistryHost
+	header                    http.Header
+	customDescriptorURLClient *http.Client
 }
 
 func (r *dockerResolver) base(refspec reference.Spec) (*dockerBase, error) {
@@ -504,10 +545,11 @@ func (r *dockerResolver) base(refspec reference.Spec) (*dockerBase, error) {
 		return nil, err
 	}
 	return &dockerBase{
-		refspec:    refspec,
-		repository: strings.TrimPrefix(refspec.Locator, host+"/"),
-		hosts:      hosts,
-		header:     r.header,
+		refspec:                   refspec,
+		repository:                strings.TrimPrefix(refspec.Locator, host+"/"),
+		hosts:                     hosts,
+		header:                    r.header,
+		customDescriptorURLClient: r.descriptorURLClient,
 	}, nil
 }
 
@@ -587,8 +629,8 @@ type request struct {
 }
 
 func (r *request) do(ctx context.Context) (*http.Response, error) {
-	u := r.host.Scheme + "://" + r.host.Host + r.path
-	req, err := http.NewRequestWithContext(ctx, r.method, u, nil)
+	ctx = log.WithLogger(ctx, log.G(ctx).WithField("url", r.sanitizedURL()))
+	req, err := http.NewRequestWithContext(ctx, r.method, r.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -609,7 +651,6 @@ func (r *request) do(ctx context.Context) (*http.Response, error) {
 		}
 	}
 
-	ctx = log.WithLogger(ctx, log.G(ctx).WithField("url", u))
 	log.G(ctx).WithFields(requestFields(req)).Debug("do request")
 	if err := r.authorize(ctx, req); err != nil {
 		// Authorization failed before the request was handed to the HTTP
@@ -642,6 +683,7 @@ func (r *request) do(ctx context.Context) (*http.Response, error) {
 
 	resp, err := client.Do(req)
 	if err != nil {
+		err = netpolicy.SanitizeDeniedURLError(err)
 		return nil, fmt.Errorf("failed to do request: %w", err)
 	}
 	log.G(ctx).WithFields(responseFields(resp)).Debug("fetch response received")
@@ -701,6 +743,14 @@ func (r *request) retryRequest(ctx context.Context, responses []*http.Response) 
 
 func (r *request) String() string {
 	return r.host.Scheme + "://" + r.host.Host + r.path
+}
+
+// sanitizedURL returns the request URL with query parameters and auth (if any)
+// sanitized. It is intended for errors and logging, and similar to [internal/cri/util.sanitizeURL].
+//
+// [internal/cri/util.sanitizeURL]: https://github.com/containerd/containerd/blob/v2.2.1/internal/cri/util/sanitize.go#L53-L75
+func (r *request) sanitizedURL() string {
+	return callscreen.RedactURL(r.String())
 }
 
 func requestFields(req *http.Request) log.Fields {
