@@ -34,9 +34,10 @@ func DefaultImageConfig() ImageConfig {
 		PinnedImages: map[string]string{
 			"sandbox": DefaultSandboxImage,
 		},
-		ImagePullProgressTimeout: defaultImagePullProgressTimeoutDuration.String(),
-		ImagePullWithSyncFs:      false,
-		StatsCollectPeriod:       10,
+		ImagePullProgressTimeout:          defaultImagePullProgressTimeoutDuration.String(),
+		ImagePullWithSyncFs:               false,
+		StatsCollectPeriod:                10,
+		EnforceLocalPullDestinationPolicy: new(true),
 	}
 }
 

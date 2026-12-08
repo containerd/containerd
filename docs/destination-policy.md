@@ -26,9 +26,9 @@ Requests must use `https` unless the registry endpoint uses `http` or the image 
 
 ### Scope, Proxies, and Errors
 
-- **Per-operation scope:** Destination policy state is created per Transfer RPC. A registry hostname's recorded IP address class applies only to that operation.
+- **Per-operation scope:** Destination policy state is created per CRI pull and per Transfer RPC. A registry hostname's recorded IP address class applies only to that operation.
 - **Proxies:** Requests routed through a configured HTTP, HTTPS, or SOCKS5 (`socks5://` and `socks5h://`) proxy receive scheme checks only because the proxy opens the destination connection. Proxied requests leave the registry hostname's IP address class unrecorded.
-- **Error mapping:** Requests denied directly by the destination policy fail with gRPC `FailedPrecondition` on Transfer endpoints. Fallback paths (such as digest pulls falling back from `/manifests/` to `/blobs/`, image-supplied layer URL fallback, or multi-host mirror fallback) may return gRPC `NotFound` or another fallback error.
+- **Error mapping:** Requests denied directly by the destination policy fail with gRPC `FailedPrecondition` on Transfer and CRI endpoints. Fallback paths (such as digest pulls falling back from `/manifests/` to `/blobs/`, image-supplied layer URL fallback, or multi-host mirror fallback) may return gRPC `NotFound` or another fallback error.
 
 ### Image-Supplied Layer URLs
 
@@ -46,8 +46,9 @@ When an image-supplied layer URL is denied by the destination policy, containerd
 ## Configuration
 
 - **Transfer service:** Set `enforce_destination_policy = false` under `[plugins."io.containerd.transfer.v1.local"]` for daemon transfer-service operations (including `ctr images pull` and `ctr images push` without `--local`).
+- **CRI pulls:** Set `enforce_local_pull_destination_policy = false` under `[plugins."io.containerd.cri.v1.images"]` for CRI image pulls.
 
-Setting `enforce_destination_policy = false` selects report-only mode (which logs warnings and allows requests; the daemon does not have a fully-off state).
+Setting either daemon option to `false` selects report-only mode (which logs warnings and allows requests; the daemon does not have a fully-off state).
 
 Under enforcement, containerd logs denials at warning level (`destination policy: callscreen: blocked ...`) and returns an error containing `destination policy:` with the HTTP method, sanitized URL, and `callscreen` reason:
 

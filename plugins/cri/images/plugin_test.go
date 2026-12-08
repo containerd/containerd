@@ -17,13 +17,16 @@
 package images
 
 import (
+	"bytes"
 	"context"
 	"testing"
 
 	"github.com/containerd/platforms"
+	"github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	"github.com/containerd/containerd/v2/plugins"
 )
 
@@ -50,25 +53,38 @@ func TestSandboxImageConfigMigration(t *testing.T) {
 
 func TestRegistryConfigMigration(t *testing.T) {
 	path := "/etc/containerd/certs.d"
-	grpcCri := map[string]interface{}{
-		"registry": map[string]interface{}{
-			"config_path": path,
-		},
-	}
-	pluginConfigs := map[string]interface{}{
-		string(plugins.GRPCPlugin) + ".cri": grpcCri,
-	}
-	configMigration(context.Background(), 2, pluginConfigs)
-	v, ok := pluginConfigs[string(plugins.CRIServicePlugin)+".images"]
-	images := v.(map[string]interface{})
-	require.True(t, ok)
-	v, ok = images["registry"]
-	require.True(t, ok)
-	registry := v.(map[string]interface{})
-	v, ok = registry["config_path"]
-	require.True(t, ok)
-	configPath := v.(string)
-	assert.Equal(t, path, configPath)
+
+	t.Run("omitted enforce_local_pull_destination_policy defaults to true", func(t *testing.T) {
+		grpcCri := map[string]any{
+			"registry": map[string]any{
+				"config_path": path,
+			},
+		}
+		pluginConfigs := map[string]any{
+			string(plugins.GRPCPlugin) + ".cri": grpcCri,
+		}
+		require.NoError(t, configMigration(context.Background(), 2, pluginConfigs))
+		v, ok := pluginConfigs[string(plugins.CRIServicePlugin)+".images"]
+		require.True(t, ok)
+		images := v.(map[string]any)
+		v, ok = images["registry"]
+		require.True(t, ok)
+		registry := v.(map[string]any)
+		v, ok = registry["config_path"]
+		require.True(t, ok)
+		configPath := v.(string)
+		assert.Equal(t, path, configPath)
+		_, ok = images["enforce_local_pull_destination_policy"]
+		assert.False(t, ok)
+
+		raw, err := toml.Marshal(images)
+		require.NoError(t, err)
+		cfg := criconfig.DefaultImageConfig()
+		require.NoError(t, toml.NewDecoder(bytes.NewReader(raw)).DisallowUnknownFields().Decode(&cfg))
+		assert.Equal(t, path, cfg.Registry.ConfigPath)
+		require.NotNil(t, cfg.EnforceLocalPullDestinationPolicy)
+		assert.True(t, *cfg.EnforceLocalPullDestinationPolicy)
+	})
 }
 
 func TestRuntimePlatformsConfigMigration(t *testing.T) {
