@@ -2,7 +2,7 @@
 
 Pulling or pushing a container image is a network procedure involving multiple HTTP requests. This includes authenticating, tag resolution, retrieving objects such as an index, manifest, and config, and retrieving individual layers. Some of these requests follow URLs supplied by the registry or image: HTTP redirects, `WWW-Authenticate` token realms, upload `Location` headers, and layer URLs embedded in a manifest (`Descriptor.URLs`).
 
-containerd's destination policy screens these outbound requests to prevent server-side request forgery (SSRF) and protocol downgrades. The policy checks each request's **IP address class** and **URL scheme**. Every IP address is classified into one of eight classes (Public, Private, Loopback, Link-local, Carrier-grade NAT, Metadata, Testing, or Reserved). When containerd pulls or pushes an image, it keeps track of the classification and scheme of the first responding IP address used for the pull or push (generally the registry's address, or a configured mirror). For the rest of that pull or push:
+By default, containerd enforces a destination policy on these outbound requests to prevent server-side request forgery (SSRF) and protocol downgrades. The policy checks each request's **IP address class** and **URL scheme**. Every IP address is classified into one of eight classes (Public, Private, Loopback, Link-local, Carrier-grade NAT, Metadata, Testing, or Reserved). When containerd pulls or pushes an image, it keeps track of the classification and scheme of the first responding IP address used for the pull or push (generally the registry's address, or a configured mirror). For the rest of that pull or push:
 
 - **Public IPs and the registry's own IP class are allowed**, regardless of hostname. For example, a public registry (`registry-1.docker.io`) can redirect to a public auth server (`auth.docker.io`) or CDN, and a private registry (`10.0.0.0/8`) can redirect to another private IP (`192.168.0.0/16`) or to a public IP.
 - **Other non-public IP classes are blocked.** A public registry cannot redirect to a private IP, and a private registry cannot redirect to loopback (`127.0.0.1`), link-local, or a cloud metadata endpoint (`169.254.169.254`).
@@ -26,9 +26,9 @@ Requests must use `https` unless the registry endpoint uses `http` or the image 
 
 ### Scope, Proxies, and Errors
 
-- **Per-operation scope:** Destination policy state is created per operation. A registry hostname's recorded IP address class applies only to that operation.
+- **Per-operation scope:** Destination policy state is created per Transfer RPC. A registry hostname's recorded IP address class applies only to that operation.
 - **Proxies:** Requests routed through a configured HTTP, HTTPS, or SOCKS5 (`socks5://` and `socks5h://`) proxy receive scheme checks only because the proxy opens the destination connection. Proxied requests leave the registry hostname's IP address class unrecorded.
-- **Error mapping:** Requests denied directly by the destination policy fail with `FailedPrecondition`. Fallback paths (such as digest pulls falling back from `/manifests/` to `/blobs/`, image-supplied layer URL fallback, or multi-host mirror fallback) may return `NotFound` or another fallback error.
+- **Error mapping:** Requests denied directly by the destination policy fail with gRPC `FailedPrecondition` on Transfer endpoints. Fallback paths (such as digest pulls falling back from `/manifests/` to `/blobs/`, image-supplied layer URL fallback, or multi-host mirror fallback) may return gRPC `NotFound` or another fallback error.
 
 ### Image-Supplied Layer URLs
 
@@ -44,6 +44,10 @@ When destination policy screening is active, containerd strips sensitive headers
 When an image-supplied layer URL is denied by the destination policy, containerd logs warnings, tries any remaining layer URLs, and falls back to the configured hosts' `/manifests/` or `/blobs/` endpoints. Entries that return HTTP 404 also continue to remaining entries and fall back. Other fetch errors stop immediately and are returned to the caller. If fallback endpoints return HTTP 404, containerd returns `NotFound`.
 
 ## Configuration
+
+- **Transfer service:** Set `enforce_destination_policy = false` under `[plugins."io.containerd.transfer.v1.local"]` for daemon transfer-service operations (including CRI transfer-service pulls and `ctr images pull` and `ctr images push` without `--local`).
+
+Setting `enforce_destination_policy = false` selects report-only mode (which logs warnings and allows requests; the daemon does not have a fully-off state).
 
 Under enforcement, containerd logs denials at warning level (`destination policy: callscreen: blocked ...`) and returns an error containing `destination policy:` with the HTTP method, sanitized URL, and `callscreen` reason:
 
@@ -83,6 +87,9 @@ Go library callers do not enforce the destination policy by default:
 - `core/remotes/docker.NewResolver(ResolverOptions{})`
 - `docker.ConfigureDefaultRegistries()`
 - `config.ConfigureHosts(ctx, HostOptions{})`
+- `local.NewTransferService(...)`
+- `registry.NewOCIRegistry(...)`
+- `client.New(...)` client-side remote methods (`Pull`, `Push`, `Fetch`). `client.Transfer` runs on the daemon and uses the daemon's destination policy.
 
 Third-party Go callers that want the destination policy can integrate [`github.com/containerd/callscreen`](https://github.com/containerd/callscreen) directly on their `*http.Transport` and `*http.Client` instances.
 

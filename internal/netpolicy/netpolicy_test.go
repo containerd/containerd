@@ -53,6 +53,19 @@ func TestEnforceBool(t *testing.T) {
 	assert.False(t, EnforceBool(new(false)))
 }
 
+func TestModeStringAndParseMode(t *testing.T) {
+	assert.Equal(t, "enforce", ModeEnforce.String())
+	assert.Equal(t, "report-only", ModeReportOnly.String())
+	assert.Equal(t, "disabled", ModeDisabled.String())
+	assert.Equal(t, "disabled", Mode(99).String())
+
+	assert.Equal(t, ModeEnforce, ParseMode("enforce"))
+	assert.Equal(t, ModeReportOnly, ParseMode("report-only"))
+	assert.Equal(t, ModeDisabled, ParseMode("disabled"))
+	assert.Equal(t, ModeDisabled, ParseMode(""))
+	assert.Equal(t, ModeDisabled, ParseMode("unknown"))
+}
+
 func TestFormatTargetURL(t *testing.T) {
 	tests := []struct {
 		scheme string
