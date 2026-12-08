@@ -806,54 +806,190 @@ func TestFetcherDescURLsDoesNotForwardResolverHeaders(t *testing.T) {
 	}
 }
 
-func TestIsRegistryOrigin(t *testing.T) {
+func TestMatchingRegistryHost(t *testing.T) {
 	tests := []struct {
-		name          string
-		descriptorURL string
-		registryHost  RegistryHost
-		want          bool
+		name           string
+		refHost        string
+		descriptorURL  string
+		registryHost   RegistryHost
+		excludeMirrors bool
+		want           bool
 	}{
 		{
-			name:          "https implicit and explicit default port",
-			descriptorURL: "https://example.com/layer",
-			registryHost:  RegistryHost{Scheme: "https", Host: "example.com:443"},
-			want:          true,
+			name:           "https implicit and explicit default port",
+			refHost:        "example.com:443",
+			descriptorURL:  "https://example.com/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "example.com:443"},
+			excludeMirrors: true,
+			want:           true,
 		},
 		{
-			name:          "https explicit and implicit default port",
-			descriptorURL: "https://example.com:443/layer",
-			registryHost:  RegistryHost{Scheme: "https", Host: "example.com"},
-			want:          true,
+			name:           "https explicit and implicit default port",
+			refHost:        "example.com",
+			descriptorURL:  "https://example.com:443/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "example.com"},
+			excludeMirrors: true,
+			want:           true,
 		},
 		{
-			name:          "http implicit and explicit default port",
-			descriptorURL: "http://example.com/layer",
-			registryHost:  RegistryHost{Scheme: "http", Host: "example.com:80"},
-			want:          true,
+			name:           "http implicit and explicit default port",
+			refHost:        "example.com:80",
+			descriptorURL:  "http://example.com/layer",
+			registryHost:   RegistryHost{Scheme: "http", Host: "example.com:80"},
+			excludeMirrors: true,
+			want:           true,
 		},
 		{
-			name:          "matching non-default port",
-			descriptorURL: "https://example.com:8443/layer",
-			registryHost:  RegistryHost{Scheme: "https", Host: "example.com:8443"},
-			want:          true,
+			name:           "matching non-default port",
+			refHost:        "example.com:8443",
+			descriptorURL:  "https://example.com:8443/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "example.com:8443"},
+			excludeMirrors: true,
+			want:           true,
 		},
 		{
-			name:          "different non-default port",
-			descriptorURL: "https://example.com:8443/layer",
-			registryHost:  RegistryHost{Scheme: "https", Host: "example.com"},
-			want:          false,
+			name:           "different non-default port",
+			refHost:        "example.com",
+			descriptorURL:  "https://example.com:8443/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "example.com"},
+			excludeMirrors: true,
+			want:           false,
 		},
 		{
-			name:          "different scheme",
-			descriptorURL: "http://example.com/layer",
-			registryHost:  RegistryHost{Scheme: "https", Host: "example.com"},
-			want:          false,
+			name:           "different scheme",
+			refHost:        "example.com",
+			descriptorURL:  "http://example.com/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "example.com"},
+			excludeMirrors: true,
+			want:           false,
 		},
 		{
-			name:          "different hostname",
-			descriptorURL: "https://cdn.example.com/layer",
-			registryHost:  RegistryHost{Scheme: "https", Host: "example.com"},
-			want:          false,
+			name:           "different hostname",
+			refHost:        "example.com",
+			descriptorURL:  "https://cdn.example.com/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "example.com"},
+			excludeMirrors: true,
+			want:           false,
+		},
+		{
+			name:           "ref without port matches registry host with default https port",
+			refHost:        "example.com",
+			descriptorURL:  "https://example.com/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "example.com:443"},
+			excludeMirrors: true,
+			want:           true,
+		},
+		{
+			name:           "ref with default https port matches registry host without port",
+			refHost:        "example.com:443",
+			descriptorURL:  "https://example.com:443/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "example.com"},
+			excludeMirrors: true,
+			want:           true,
+		},
+		{
+			name:           "docker.io canonical registry-1.docker.io",
+			refHost:        "docker.io",
+			descriptorURL:  "https://registry-1.docker.io/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "registry-1.docker.io"},
+			excludeMirrors: true,
+			want:           true,
+		},
+		{
+			name:           "ASCII case-insensitive hostname match",
+			refHost:        "example.com",
+			descriptorURL:  "https://EXAMPLE.COM/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "example.com"},
+			excludeMirrors: true,
+			want:           true,
+		},
+		{
+			name:           "proxy mirror excluded from same-origin matching when excludeMirrors is true",
+			refHost:        "upstream.example.com",
+			descriptorURL:  "https://mirror.internal/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "mirror.internal"},
+			excludeMirrors: true,
+			want:           false,
+		},
+		{
+			name:           "proxy mirror included in same-origin matching when excludeMirrors is false",
+			refHost:        "upstream.example.com",
+			descriptorURL:  "https://mirror.internal/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "mirror.internal"},
+			excludeMirrors: false,
+			want:           true,
+		},
+		{
+			name:           "Unicode Kelvin sign does not fold to ASCII k",
+			refHost:        "my_host_k",
+			descriptorURL:  "https://my_host_\u212a/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "my_host_k"},
+			excludeMirrors: true,
+			want:           false,
+		},
+		{
+			name:           "Unicode long-s does not fold to ASCII s",
+			refHost:        "my_host_s",
+			descriptorURL:  "https://my_host_\u017f/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "my_host_s"},
+			excludeMirrors: true,
+			want:           false,
+		},
+		{
+			name:           "trailing dot on hostname does not match",
+			refHost:        "example.com",
+			descriptorURL:  "https://example.com./layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "example.com"},
+			excludeMirrors: true,
+			want:           false,
+		},
+		{
+			name:           "userinfo on matching origin",
+			refHost:        "example.com",
+			descriptorURL:  "https://user:pass@example.com/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "example.com"},
+			excludeMirrors: true,
+			want:           true,
+		},
+		{
+			name:           "IPv6 literal matching non-default port",
+			refHost:        "[::1]:5000",
+			descriptorURL:  "https://[::1]:5000/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "[::1]:5000"},
+			excludeMirrors: true,
+			want:           true,
+		},
+		{
+			name:           "IPv6 literal implicit and explicit default port",
+			refHost:        "[2001:db8::1]",
+			descriptorURL:  "https://[2001:db8::1]:443/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "[2001:db8::1]"},
+			excludeMirrors: true,
+			want:           true,
+		},
+		{
+			name:           "IPv6 literal different port",
+			refHost:        "[::1]:5000",
+			descriptorURL:  "https://[::1]:5001/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "[::1]:5000"},
+			excludeMirrors: true,
+			want:           false,
+		},
+		{
+			name:           "https URL with http default port 80 does not match https registry",
+			refHost:        "example.com",
+			descriptorURL:  "https://example.com:80/layer",
+			registryHost:   RegistryHost{Scheme: "https", Host: "example.com"},
+			excludeMirrors: true,
+			want:           false,
+		},
+		{
+			name:           "http URL with https default port 443 does not match http registry",
+			refHost:        "example.com",
+			descriptorURL:  "http://example.com:443/layer",
+			registryHost:   RegistryHost{Scheme: "http", Host: "example.com"},
+			excludeMirrors: true,
+			want:           false,
 		},
 	}
 
@@ -861,7 +997,8 @@ func TestIsRegistryOrigin(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			u, err := url.Parse(test.descriptorURL)
 			require.NoError(t, err)
-			assert.Equal(t, test.want, isRegistryOrigin(u, []RegistryHost{test.registryHost}))
+			_, got := matchingRegistryHost(u, test.refHost, []RegistryHost{test.registryHost}, test.excludeMirrors)
+			assert.Equal(t, test.want, got)
 		})
 	}
 }
@@ -1714,7 +1851,7 @@ func TestFetchDescriptorURLs(t *testing.T) {
 		assert.Contains(t, logged, desc.Digest.String())
 		assert.Contains(t, logged, desc.MediaType)
 		assert.Contains(t, logged, ref)
-		assert.Contains(t, logged, externalServer.URL+"/layer?sig=REDACTED")
+		assert.Contains(t, logged, externalServer.URL+"/layer?sig=%5BREDACTED%5D")
 		assert.NotContains(t, logged, "secret-token")
 	})
 

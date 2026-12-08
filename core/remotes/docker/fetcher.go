@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/containerd/callscreen"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
 	"github.com/klauspost/compress/zstd"
@@ -236,17 +237,57 @@ func effectivePort(u *url.URL) string {
 	}
 }
 
-func isRegistryOrigin(u *url.URL, hosts []RegistryHost) bool {
+// equalASCIIFold reports whether a and b are equal under ASCII case folding.
+// URL schemes and DNS hostnames are ASCII case-insensitive only, whereas
+// strings.EqualFold performs full Unicode case folding (for example, U+212A
+// 'K' folds to 'k' and U+017F 'ſ' folds to 's').
+func equalASCIIFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		ca, cb := a[i], b[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
+}
+
+func isCanonicalRegistryHost(host RegistryHost, refHost string) bool {
+	hostURL := &url.URL{Scheme: host.Scheme, Host: host.Host}
+	refURL := &url.URL{Scheme: host.Scheme, Host: refHost}
+	if effectivePort(hostURL) != effectivePort(refURL) {
+		return false
+	}
+	if equalASCIIFold(hostURL.Hostname(), refURL.Hostname()) {
+		return true
+	}
+	defaultHost, err := DefaultHost(refURL.Hostname())
+	return err == nil && defaultHost != refURL.Hostname() && equalASCIIFold(hostURL.Hostname(), defaultHost)
+}
+
+func matchingRegistryHost(u *url.URL, refHost string, hosts []RegistryHost, excludeMirrors bool) (RegistryHost, bool) {
 	for _, host := range hosts {
-		if !strings.EqualFold(u.Scheme, host.Scheme) {
+		if excludeMirrors && !isCanonicalRegistryHost(host, refHost) {
+			continue
+		}
+		if !equalASCIIFold(u.Scheme, host.Scheme) {
 			continue
 		}
 		hostURL := &url.URL{Scheme: host.Scheme, Host: host.Host}
-		if strings.EqualFold(u.Hostname(), hostURL.Hostname()) && effectivePort(u) == effectivePort(hostURL) {
-			return true
+		if equalASCIIFold(u.Hostname(), hostURL.Hostname()) &&
+			effectivePort(u) == effectivePort(hostURL) {
+			return host, true
 		}
 	}
-	return false
+	return RegistryHost{}, false
 }
 
 func (r dockerFetcher) Fetch(ctx context.Context, desc ocispec.Descriptor) (io.ReadCloser, error) {
@@ -290,17 +331,25 @@ func (r dockerFetcher) Fetch(ctx context.Context, desc ocispec.Descriptor) (io.R
 
 				// Try this first, parse it
 				host := RegistryHost{
-					Client:       http.DefaultClient,
 					Host:         u.Host,
 					Scheme:       u.Scheme,
 					Path:         u.Path,
 					Capabilities: HostCapabilityPull,
 				}
+				excludeMirrors := r.customDescriptorURLClient != nil
+				regHost, sameOrigin := matchingRegistryHost(u, r.refspec.Hostname(), pullHosts, excludeMirrors)
+				if sameOrigin {
+					host.Client = regHost.Client
+				} else if r.customDescriptorURLClient != nil {
+					host.Client = r.customDescriptorURLClient
+				} else {
+					host.Client = http.DefaultClient
+				}
 				req := r.request(host, http.MethodGet)
-				if !isRegistryOrigin(u, pullHosts) {
+				if !sameOrigin {
 					stripSensitiveHeadersForExternalURLs(req.header)
 				}
-				req.path = u.Path
+				req.path = u.EscapedPath()
 				if u.RawQuery != "" {
 					req.path = req.path + "?" + u.RawQuery
 				}
@@ -317,6 +366,10 @@ func (r dockerFetcher) Fetch(ctx context.Context, desc ocispec.Descriptor) (io.R
 				if err != nil {
 					if errdefs.IsNotFound(err) {
 						continue // try one of the other urls.
+					}
+					if errors.Is(err, callscreen.ErrDenied) {
+						log.G(ctx).WithError(err).Warn("destination policy denied descriptor URL; trying fallback")
+						continue
 					}
 
 					return nil, err
