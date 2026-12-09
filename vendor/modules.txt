@@ -974,7 +974,7 @@ k8s.io/client-go/util/workqueue
 # k8s.io/component-base v0.38.0-rc.0
 ## explicit; go 1.27.0
 k8s.io/component-base/logs/logreduction
-# k8s.io/cri-api v0.38.0-rc.0
+# k8s.io/cri-api v0.39.0-alpha.0
 ## explicit; go 1.26.0
 k8s.io/cri-api/pkg/apis
 k8s.io/cri-api/pkg/apis/runtime/v1
@@ -1023,6 +1023,13 @@ sigs.k8s.io/json/internal/golang/encoding/json
 ## explicit; go 1.18
 sigs.k8s.io/randfill
 sigs.k8s.io/randfill/bytesource
+# sigs.k8s.io/security-profiles-merger v0.8.0
+## explicit; go 1.24
+sigs.k8s.io/security-profiles-merger/internal/merge
+sigs.k8s.io/security-profiles-merger/internal/report
+sigs.k8s.io/security-profiles-merger/internal/strictjson
+sigs.k8s.io/security-profiles-merger/seccomp
+sigs.k8s.io/security-profiles-merger/spm
 # sigs.k8s.io/structured-merge-diff/v7 v7.0.1
 ## explicit; go 1.27
 sigs.k8s.io/structured-merge-diff/v7/internal/json

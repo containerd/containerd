@@ -86,11 +86,12 @@ require (
 	google.golang.org/protobuf v1.36.12
 	k8s.io/apimachinery v0.38.0-rc.0
 	k8s.io/client-go v0.38.0-rc.0
-	k8s.io/cri-api v0.38.0-rc.0
+	k8s.io/cri-api v0.39.0-alpha.0
 	k8s.io/cri-client v0.38.0-rc.0
 	k8s.io/cri-streaming v0.38.0-rc.0
 	k8s.io/klog/v2 v2.140.0
 	k8s.io/streaming v0.38.0-rc.0
+	sigs.k8s.io/security-profiles-merger v0.8.0
 	tags.cncf.io/container-device-interface v1.1.2
 )
 
