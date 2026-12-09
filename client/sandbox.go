@@ -209,7 +209,7 @@ func WithSandboxSpec(s *oci.Spec, opts ...oci.SpecOpts) NewSandboxOpts {
 			return err
 		}
 
-		spec, err := typeurl.MarshalAny(s)
+		spec, err := oci.MarshalSpec(s)
 		if err != nil {
 			return fmt.Errorf("failed to marshal spec: %w", err)
 		}

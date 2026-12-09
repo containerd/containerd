@@ -127,6 +127,39 @@ func TestSecurityProfilePullLifecycle(t *testing.T) {
 	require.Empty(t, list.Profiles)
 }
 
+func TestSecurityProfileFamiliarReference(t *testing.T) {
+	ref, _ := profileRegistry(t, []byte(`{"defaultAction":"SCMP_ACT_ALLOW"}`), nil)
+	host, _, _ := strings.Cut(ref, "/")
+	_, manifest, _ := strings.Cut(ref, "@")
+	g := profileService(t)
+	g.config.Registry.ConfigPath = t.TempDir()
+	dir := filepath.Join(g.config.Registry.ConfigPath, "docker.io")
+	require.NoError(t, os.Mkdir(dir, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "hosts.toml"), []byte(`server = "http://`+host+`"`), 0600))
+	familiar := "team/profile@" + manifest
+	_, err := g.PullSecurityProfile(context.Background(), &runtime.PullSecurityProfileRequest{
+		Image: &runtime.ImageSpec{Image: familiar}, Auth: &runtime.AuthConfig{Username: "test", Password: "secret"}, ProfileKind: runtime.SecurityProfileKind_Seccomp,
+	})
+	require.NoError(t, err)
+	_, err = g.securityProfiles.Get(familiar)
+	require.NoError(t, err)
+}
+
+func TestSecurityProfileCacheIOError(t *testing.T) {
+	g := profileService(t)
+	root := filepath.Join(t.TempDir(), "store")
+	var err error
+	g.securityProfiles, err = profilestore.NewStore(root)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(root))
+	require.NoError(t, os.WriteFile(root, nil, 0600))
+	_, err = g.PullSecurityProfile(context.Background(), &runtime.PullSecurityProfileRequest{
+		Image: &runtime.ImageSpec{Image: "team/profile@" + digest.FromString("manifest").String()}, ProfileKind: runtime.SecurityProfileKind_Seccomp,
+	})
+	var pathErr *os.PathError
+	require.ErrorAs(t, err, &pathErr)
+}
+
 func TestSecurityProfileConcurrentPullIsDeduplicated(t *testing.T) {
 	ref, _ := profileRegistry(t, []byte(`{"defaultAction":"SCMP_ACT_ALLOW"}`), nil)
 	g := profileService(t)
@@ -194,7 +227,14 @@ func TestSecurityProfilePullRejects(t *testing.T) {
 	for _, kind := range []runtime.SecurityProfileKind{runtime.SecurityProfileKind_SecurityProfileKindUnspecified, runtime.SecurityProfileKind(2)} {
 		_, err := g.PullSecurityProfile(context.Background(), &runtime.PullSecurityProfileRequest{ProfileKind: kind})
 		require.Equal(t, codes.InvalidArgument, status.Code(err))
+		require.True(t, strings.HasPrefix(status.Convert(err).Message(), crierrors.ErrSecurityProfileInvalid.Error()))
 	}
+	_, err := g.PullSecurityProfile(context.Background(), &runtime.PullSecurityProfileRequest{
+		Image:       &runtime.ImageSpec{Image: "team/profile@" + digest.FromString("manifest").String(), RuntimeHandler: "unknown"},
+		ProfileKind: runtime.SecurityProfileKind_Seccomp,
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	require.True(t, strings.HasPrefix(status.Convert(err).Message(), crierrors.ErrSecurityProfileInvalid.Error()))
 }
 
 type rejectingProfileVerifier struct{}

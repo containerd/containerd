@@ -130,19 +130,28 @@ func removeStaleTempFiles(root string) error {
 
 // ReferenceDigest requires a named, digest-pinned reference. Tags alone are mutable.
 func ReferenceDigest(ref string) (digest.Digest, error) {
-	named, err := reference.ParseNormalizedNamed(ref)
+	canonical, err := ParseReference(ref)
 	if err != nil {
 		return "", err
 	}
+	return canonical.Digest(), nil
+}
+
+// ParseReference validates and normalizes a digest-pinned profile reference.
+func ParseReference(ref string) (reference.Canonical, error) {
+	named, err := reference.ParseNormalizedNamed(ref)
+	if err != nil {
+		return nil, err
+	}
 	canonical, ok := named.(reference.Canonical)
 	if !ok {
-		return "", errors.New("security profile reference must be digest-pinned")
+		return nil, errors.New("security profile reference must be digest-pinned")
 	}
 	d := canonical.Digest()
 	if err := d.Validate(); err != nil {
-		return "", err
+		return nil, err
 	}
-	return d, nil
+	return canonical, nil
 }
 
 // Decode validates the untrusted document on both pull and use, including cached pulls.

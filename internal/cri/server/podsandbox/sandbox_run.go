@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/containerd/log"
 	"github.com/containerd/nri"
 	v1 "github.com/containerd/nri/types/v1"
@@ -314,7 +315,7 @@ func (c *Controller) Start(ctx context.Context, id string) (cin sandbox.Controll
 		return cin, fmt.Errorf("failed to get spec for sandbox container %s: %w", id, err)
 	}
 
-	cin.Spec, err = typeurl.MarshalAny(spec)
+	cin.Spec, err = oci.MarshalSpec(spec)
 	if err != nil {
 		return cin, fmt.Errorf("failed to marshal spec for sandbox container %s: %w", id, err)
 	}

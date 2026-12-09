@@ -47,22 +47,22 @@ func invalidProfile(err error) error {
 // PullSecurityProfile never registers artifacts with the image service or unpacks them.
 func (c *GRPCCRIImageService) PullSecurityProfile(ctx context.Context, req *runtime.PullSecurityProfileRequest) (*runtime.PullSecurityProfileResponse, error) {
 	if req.GetProfileKind() != runtime.SecurityProfileKind_Seccomp {
-		return nil, status.Error(codes.InvalidArgument, "only seccomp OCI profiles are supported")
+		return nil, status.Errorf(codes.InvalidArgument, "%s: only seccomp OCI profiles are supported", crierrors.ErrSecurityProfileInvalid)
 	}
 	ref := req.GetImage().GetImage()
-	requested, err := profilestore.ReferenceDigest(ref)
+	requested, err := profilestore.ParseReference(ref)
 	if err != nil {
 		return nil, invalidProfile(err)
 	}
 	if _, err := c.resolveRuntimeHandler(req.GetImage().GetRuntimeHandler()); err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
+		return nil, status.Errorf(codes.InvalidArgument, "%s: %v", crierrors.ErrSecurityProfileInvalid, err)
 	}
 	if c.securityProfiles == nil {
 		return nil, status.Error(codes.Unavailable, "security profile store is unavailable")
 	}
 	cached, err := c.securityProfiles.Remember(ref)
 	if err != nil {
-		return nil, invalidProfile(err)
+		return nil, err
 	}
 	if cached {
 		return &runtime.PullSecurityProfileResponse{Cached: true}, nil
@@ -73,7 +73,7 @@ func (c *GRPCCRIImageService) PullSecurityProfile(ctx context.Context, req *runt
 	defer c.securityProfilePulls.Unlock(ref)
 	cached, err = c.securityProfiles.Remember(ref)
 	if err != nil {
-		return nil, invalidProfile(err)
+		return nil, err
 	}
 	if cached {
 		return &runtime.PullSecurityProfileResponse{Cached: true}, nil
@@ -102,11 +102,11 @@ func (c *GRPCCRIImageService) PullSecurityProfile(ctx context.Context, req *runt
 		return ParseAuth(auth, host)
 	}
 	resolver := docker.NewResolver(docker.ResolverOptions{Headers: c.config.Registry.Headers, Hosts: c.registryHosts(pullCtx, credentials, pullReporter.optionUpdateClient)})
-	name, desc, err := resolver.Resolve(pullCtx, ref)
+	name, desc, err := resolver.Resolve(pullCtx, requested.String())
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", crierrors.ErrRegistryUnavailable, err)
 	}
-	if desc.Digest != requested {
+	if desc.Digest != requested.Digest() {
 		return nil, invalidProfile(errors.New("resolved digest differs from requested digest"))
 	}
 	if desc.MediaType != imagespec.MediaTypeImageManifest {

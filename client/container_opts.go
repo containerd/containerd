@@ -322,7 +322,7 @@ func WithNewSpec(opts ...oci.SpecOpts) NewContainerOpts {
 		if err != nil {
 			return err
 		}
-		c.Spec, err = typeurl.MarshalAny(s)
+		c.Spec, err = oci.MarshalSpec(s)
 		return err
 	}
 }
@@ -335,7 +335,7 @@ func WithSpec(s *oci.Spec, opts ...oci.SpecOpts) NewContainerOpts {
 		}
 
 		var err error
-		c.Spec, err = typeurl.MarshalAnyToProto(s)
+		c.Spec, err = oci.MarshalSpec(s)
 		return err
 	}
 }
