@@ -22,9 +22,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -132,6 +132,12 @@ func WithLayerContentCaches(paths ...string) Opt {
 	}
 }
 
+type cachedDBDigest struct {
+	rootStamp fileStamp
+	dbStamp   fileStamp
+	digest    digest.Digest
+}
+
 type snapshotter struct {
 	root               string
 	ms                 MetaStore
@@ -144,6 +150,7 @@ type snapshotter struct {
 
 	cacheMu      sync.Mutex
 	cacheIndices []atomic.Pointer[dirCacheIndex]
+	cacheDigests map[string]cachedDBDigest
 }
 
 // NewSnapshotter returns a Snapshotter which uses overlayfs. The overlayfs
@@ -274,20 +281,15 @@ func (o *snapshotter) Stat(ctx context.Context, key string) (info snapshots.Info
 
 func (o *snapshotter) Update(ctx context.Context, info snapshots.Info, fieldpaths ...string) (newInfo snapshots.Info, err error) {
 	err = o.ms.WithTransaction(ctx, true, func(ctx context.Context) error {
-		// A backend snapshotter only receives inherited labels. A caller cannot
-		// send the snapshotter's own labels back. An Update that replaces the
-		// label set would drop them and leave a snapshot that cannot find its
-		// layer directory. They are merged back in here.
+		// A backend snapshotter only receives inherited labels via core/metadata,
+		// and direct callers must not be able to set, overwrite, or clear the
+		// snapshotter's own labels either. Strip any caller-supplied private
+		// labels and merge back the snapshot's existing private labels.
 		id, cur, _, err := storage.GetInfo(ctx, info.Name)
 		if err != nil {
 			return err
 		}
-		if private := privateLabels(cur.Labels); len(private) > 0 {
-			if info.Labels == nil {
-				info.Labels = make(map[string]string, len(private))
-			}
-			maps.Copy(info.Labels, private)
-		}
+		info.Labels = mergePrivateLabels(info.Labels, cur.Labels)
 
 		newInfo, err = storage.UpdateInfo(ctx, info, fieldpaths...)
 		if err != nil {
@@ -418,13 +420,15 @@ func (o *snapshotter) Commit(ctx context.Context, name, key string, opts ...snap
 		}
 
 		// storage.CommitActive replaces the snapshot's labels with the ones
-		// passed here. The snapshotter's own labels are added back. The
-		// committed layer keeps the record of where its directory is.
+		// passed here. Strip any caller-supplied private labels and restore the
+		// snapshotter's own labels so the committed layer keeps the record of
+		// where its directory is.
+		commitOpts := append(slices.Clip(opts), stripPrivateLabelsOpt)
 		if private := privateLabels(info.Labels); len(private) > 0 {
-			opts = append(opts, snapshots.WithLabels(private))
+			commitOpts = append(commitOpts, snapshots.WithLabels(private))
 		}
 
-		if _, err = storage.CommitActive(ctx, key, name, usage, opts...); err != nil {
+		if _, err = storage.CommitActive(ctx, key, name, usage, commitOpts...); err != nil {
 			return fmt.Errorf("failed to commit snapshot %s: %w", key, err)
 		}
 		return nil
@@ -585,13 +589,29 @@ type dirCacheIndex struct {
 	cacheRoot    string
 	dbPath       string
 	snapshotsDir string
+	rootStamp    fileStamp
+	dbStamp      fileStamp
+	dbDigest     digest.Digest
 	byTarget     map[string][]cachedLayer
 	byDir        map[string]snapshots.Usage
 }
 
+func (idx *dirCacheIndex) isFresh() bool {
+	rootStamp, err := statFileStamp(idx.cacheRoot)
+	if err != nil || rootStamp != idx.rootStamp {
+		return false
+	}
+	dbStamp, err := statFileStamp(idx.dbPath)
+	if err != nil || dbStamp != idx.dbStamp {
+		return false
+	}
+	return true
+}
+
 type cacheHit struct {
-	dir   string
-	usage snapshots.Usage
+	dir         string
+	usage       snapshots.Usage
+	cacheDigest digest.Digest
 }
 
 // stripMetadataKeyPrefix returns key with an optional core/metadata
@@ -688,26 +708,106 @@ func cacheID(i int, dir string) string {
 }
 
 // getOrBuildCacheIndex returns the in-memory index for a cache directory,
-// building and caching it on first successful read. Configured caches are
-// immutable once provisioned; directories that do not exist yet or fail to open
-// are not cached so a cache mounted after startup is picked up on a later pull.
+// building and caching it on first successful read (or rebuilding it if
+// metadata.db changed on disk). Directories that do not exist yet or fail to
+// open are not cached so a cache mounted after startup is picked up on a later
+// pull.
 func (o *snapshotter) getOrBuildCacheIndex(ctx context.Context, i int, cacheRoot string) (*dirCacheIndex, error) {
 	o.cacheMu.Lock()
 	defer o.cacheMu.Unlock()
-	if idx := o.cacheIndices[i].Load(); idx != nil {
+	if idx := o.cacheIndices[i].Load(); idx != nil && idx.cacheRoot == cacheRoot && idx.isFresh() {
 		return idx, nil
 	}
 
 	idx, err := buildCacheIndex(ctx, cacheRoot)
 	if err != nil {
+		o.cacheIndices[i].Store(nil)
+		delete(o.cacheDigests, cacheRoot)
 		return nil, err
 	}
+	delete(o.cacheDigests, cacheRoot)
 	o.cacheIndices[i].Store(idx)
 	return idx, nil
 }
 
-func buildCacheIndex(ctx context.Context, cacheRoot string) (*dirCacheIndex, error) {
+func (o *snapshotter) invalidateCacheIndex(cacheRoot string) {
+	o.cacheMu.Lock()
+	defer o.cacheMu.Unlock()
+	delete(o.cacheDigests, cacheRoot)
+	for i := range o.cacheIndices {
+		if idx := o.cacheIndices[i].Load(); idx != nil && idx.cacheRoot == cacheRoot {
+			o.cacheIndices[i].Store(nil)
+		}
+	}
+}
+
+// currentCacheDigest returns the SHA-256 digest of cacheRoot/metadata.db,
+// reusing the digest already recorded in a fresh dirCacheIndex or verified
+// digest cache while cacheRoot and metadata.db file stamps are unchanged.
+func (o *snapshotter) currentCacheDigest(cacheRoot string) (digest.Digest, error) {
+	rootStamp, err := statFileStamp(cacheRoot)
+	if err != nil {
+		o.invalidateCacheIndex(cacheRoot)
+		return "", err
+	}
 	dbPath := filepath.Join(cacheRoot, "metadata.db")
+	dbStamp, err := statFileStamp(dbPath)
+	if err != nil {
+		o.invalidateCacheIndex(cacheRoot)
+		return "", err
+	}
+
+	for i := range o.cacheIndices {
+		if idx := o.cacheIndices[i].Load(); idx != nil && idx.cacheRoot == cacheRoot {
+			if idx.rootStamp == rootStamp && idx.dbStamp == dbStamp {
+				return idx.dbDigest, nil
+			}
+			break
+		}
+	}
+
+	o.cacheMu.Lock()
+	if entry, ok := o.cacheDigests[cacheRoot]; ok && entry.rootStamp == rootStamp && entry.dbStamp == dbStamp {
+		o.cacheMu.Unlock()
+		return entry.digest, nil
+	}
+	o.cacheMu.Unlock()
+
+	actual, hashedStamp, err := hashFileWithStamp(dbPath)
+	if err != nil {
+		o.invalidateCacheIndex(cacheRoot)
+		return "", err
+	}
+
+	o.cacheMu.Lock()
+	if o.cacheDigests == nil {
+		o.cacheDigests = make(map[string]cachedDBDigest)
+	}
+	o.cacheDigests[cacheRoot] = cachedDBDigest{
+		rootStamp: rootStamp,
+		dbStamp:   hashedStamp,
+		digest:    actual,
+	}
+	for i := range o.cacheIndices {
+		if idx := o.cacheIndices[i].Load(); idx != nil && idx.cacheRoot == cacheRoot &&
+			(idx.rootStamp != rootStamp || idx.dbStamp != hashedStamp || idx.dbDigest != actual) {
+			o.cacheIndices[i].Store(nil)
+		}
+	}
+	o.cacheMu.Unlock()
+	return actual, nil
+}
+
+func buildCacheIndex(ctx context.Context, cacheRoot string) (*dirCacheIndex, error) {
+	rootStamp, err := statFileStamp(cacheRoot)
+	if err != nil {
+		return nil, err
+	}
+	dbPath := filepath.Join(cacheRoot, "metadata.db")
+	dbDigest, dbStamp, err := hashFileWithStamp(dbPath)
+	if err != nil {
+		return nil, err
+	}
 	ms, err := storage.NewMetaStore(dbPath, func(bopts *bolt.Options) error {
 		bopts.ReadOnly = true
 		bopts.Timeout = time.Second
@@ -722,6 +822,9 @@ func buildCacheIndex(ctx context.Context, cacheRoot string) (*dirCacheIndex, err
 		cacheRoot:    cacheRoot,
 		dbPath:       dbPath,
 		snapshotsDir: filepath.Join(cacheRoot, "snapshots"),
+		rootStamp:    rootStamp,
+		dbStamp:      dbStamp,
+		dbDigest:     dbDigest,
 		byTarget:     make(map[string][]cachedLayer),
 		byDir:        make(map[string]snapshots.Usage),
 	}
@@ -878,7 +981,10 @@ func (o *snapshotter) lookupCache(ctx context.Context, key string, opts ...snaps
 func (o *snapshotter) lookupCacheInDir(ctx context.Context, i int, dir, target string, diffID digest.Digest) (cacheHit, bool) {
 	id := cacheID(i, dir)
 	if idx := o.cacheIndices[i].Load(); idx != nil {
-		return idx.lookup(ctx, id, target, diffID)
+		if idx.isFresh() {
+			return idx.lookup(ctx, id, target, diffID)
+		}
+		o.invalidateCacheIndex(idx.cacheRoot)
 	}
 
 	cacheRoot, err := resolveCacheRoot(dir)
@@ -926,7 +1032,7 @@ func (idx *dirCacheIndex) lookup(ctx context.Context, cacheLabel, target string,
 		if !ok {
 			continue
 		}
-		return cacheHit{dir: candidate, usage: entry.usage}, true
+		return cacheHit{dir: candidate, usage: entry.usage, cacheDigest: idx.dbDigest}, true
 	}
 	return cacheHit{}, false
 }
@@ -981,6 +1087,7 @@ func (o *snapshotter) createSnapshot(ctx context.Context, kind snapshots.Kind, k
 		cached   bool
 	)
 
+	opts = append(slices.Clip(opts), stripPrivateLabelsOpt)
 	if kind == snapshots.KindActive {
 		if hit, ok := o.lookupCache(ctx, key, opts...); ok {
 			cached = true
@@ -989,7 +1096,11 @@ func (o *snapshotter) createSnapshot(ctx context.Context, kind snapshots.Kind, k
 				"dir": hit.dir,
 			}).Debug("layer content cache hit, serving the cached overlayfs layer")
 			opts = append(opts, snapshots.WithLabels(
-				layerSource{Kind: layerSourceCache, Ref: hit.dir}.labels()))
+				layerSource{
+					Kind:        layerSourceCache,
+					Ref:         hit.dir,
+					CacheDigest: hit.cacheDigest,
+				}.labels()))
 		}
 	}
 
@@ -1160,11 +1271,13 @@ func (o *snapshotter) mounts(s storage.Snapshot, info snapshots.Info, parents []
 		}
 	}
 
+	verifiedCaches := make(map[string]digest.Digest)
+
 	if len(s.ParentIDs) == 0 {
 		// A recorded layer source that does not resolve is an error here too
 		// (see resolveLayerDir): falling through would hand out a writable
 		// mount for a layer the snapshotter has already reported complete.
-		topDir, src, err := o.resolveLayerDir(s.ID, info)
+		topDir, src, err := o.resolveLayerDirWithCacheCheck(s.ID, info, verifiedCaches)
 		if err != nil {
 			return nil, err
 		}
@@ -1193,7 +1306,7 @@ func (o *snapshotter) mounts(s storage.Snapshot, info snapshots.Info, parents []
 
 	parentPaths := make([]string, len(s.ParentIDs))
 	for i := range s.ParentIDs {
-		parentDir, _, err := o.resolveLayerDir(s.ParentIDs[i], parents[i])
+		parentDir, _, err := o.resolveLayerDirWithCacheCheck(s.ParentIDs[i], parents[i], verifiedCaches)
 		if err != nil {
 			return nil, err
 		}
@@ -1201,7 +1314,7 @@ func (o *snapshotter) mounts(s storage.Snapshot, info snapshots.Info, parents []
 	}
 
 	if s.Kind == snapshots.KindActive {
-		topDir, src, err := o.resolveLayerDir(s.ID, info)
+		topDir, src, err := o.resolveLayerDirWithCacheCheck(s.ID, info, verifiedCaches)
 		if err != nil {
 			return nil, err
 		}

@@ -130,17 +130,18 @@ production should) be mounted read-only (`ro`).
 >   public or shared images — never private tenant images, encrypted layers, or
 >   a multi-tenant containerd root containing private namespaces.
 > - Treat each cache directory as immutable and mount it read-only (`ro`) in
->   production: layers added after its `metadata.db` is indexed are not picked
->   up until `containerd` restarts (a cache directory absent at startup may
->   still be mounted later and will be indexed on the next image pull). Mutating
->   `<id>/fs` contents or replacing a cache in-place at the same path with
->   reused snapshot `<id>`s is unsupported while any primary snapshot references
->   it — even across `containerd` restarts — because staged cache hits skip
->   `Apply` digest verification and committed snapshots persist
->   `<cache>/snapshots/<id>/fs` paths in `metadata.db`. Use a new versioned
->   cache path when rotating caches, or remove affected primary images and
->   snapshots before replacing a cache at the same path and restarting
->   `containerd`.
+>   production: `containerd` indexes a cache's `metadata.db` once in memory on
+>   first lookup (and reloads if `metadata.db` changes on disk; a cache
+>   directory absent at startup may still be mounted later and will be indexed
+>   on the next image pull). Each staged snapshot records the SHA-256 digest of
+>   the cache's `metadata.db`, so replacing or rebuilding a cache in-place at
+>   the same path causes existing snapshots from the previous cache build to
+>   fail with `FailedPrecondition` rather than silently mounting a reused
+>   snapshot `<id>`'s directory. Mutating `<id>/fs` contents directly without
+>   updating `metadata.db` is still unsupported because staged cache hits skip
+>   `Apply` digest verification. Use a new versioned cache path when rotating
+>   caches, or remove affected primary images and snapshots before replacing a
+>   cache at the same path.
 > - A cache hit references the cached `<id>/fs` directory in-place rather than
 >   copying it, so the cache must remain mounted for as long as any snapshot in
 >   the primary store references it. If a cache is unmounted or an `<id>/fs`
@@ -166,9 +167,16 @@ production should) be mounted read-only (`ro`).
 >   storage format and is not covered by containerd's public stability
 >   guarantees. Populate caches with the same `containerd` version as the
 >   consuming daemon (or a version using the same snapshotter metastore schema).
->   If the consuming daemon cannot read a cache's `metadata.db`, it logs a
->   warning and treats that cache as a miss so pulls continue by downloading and
->   extracting layers normally.
+>   If a cache directory or `metadata.db` is missing, `containerd` treats it as
+>   a miss so pulls continue normally (and will index it once provisioned). If
+>   `bbolt` fails to open `metadata.db` (for example due to permissions, an
+>   invalid header, or an unsupported BoltDB version), `containerd` logs a
+>   warning and treats that cache as a miss. As with containerd's primary
+>   `metadata.db`, mid-file BoltDB corruption on an openable `metadata.db` (such
+>   as truncated or zeroed interior pages) is not protected against by `bbolt` —
+>   serve caches from immutable, verified storage (for example a read-only VM
+>   disk image or dm-verity volume) and cleanly stop the seed `containerd`
+>   before snapshotting the cache disk.
 > - Populate the cache in the same privilege mode (`root` vs rootless /
 >   `userxattr`) as the consuming containerd instance. OverlayFS encodes opaque
 >   directories using `trusted.overlay.opaque` in privileged mode and

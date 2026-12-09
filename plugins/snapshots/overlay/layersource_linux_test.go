@@ -24,11 +24,14 @@ import (
 	"testing"
 
 	"github.com/containerd/errdefs"
+	"github.com/opencontainers/go-digest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/containerd/containerd/v2/core/snapshots"
 )
+
+const testCacheDigest = digest.Digest("sha256:1111111111111111111111111111111111111111111111111111111111111111")
 
 func TestLayerSourceRoundTrip(t *testing.T) {
 	// No labels means the layer directory is the snapshot's own.
@@ -38,7 +41,7 @@ func TestLayerSourceRoundTrip(t *testing.T) {
 	assert.True(t, src.owned(), "a local directory is the snapshot's to write and remove")
 	assert.Nil(t, src.labels(), "a local directory does not record a source")
 
-	want := layerSource{Kind: layerSourceCache, Ref: "/cache/snapshots/1/fs"}
+	want := layerSource{Kind: layerSourceCache, Ref: "/cache/snapshots/1/fs", CacheDigest: testCacheDigest}
 	src, err = layerSourceFromInfo(snapshots.Info{Name: "cached", Labels: want.labels()})
 	require.NoError(t, err)
 	assert.Equal(t, want, src)
@@ -52,8 +55,11 @@ func TestLayerSourceMalformed(t *testing.T) {
 		labels map[string]string
 	}{
 		{"ref without a source", map[string]string{layerSourceRefLabel: "/cache/snapshots/1/fs"}},
-		{"source without a ref", map[string]string{layerSourceKindLabel: "cache"}},
-		{"relative cache ref", map[string]string{layerSourceKindLabel: "cache", layerSourceRefLabel: "relative/1/fs"}},
+		{"cache digest without a source", map[string]string{layerSourceCacheDigestLabel: testCacheDigest.String()}},
+		{"source without a ref", map[string]string{layerSourceKindLabel: "cache", layerSourceCacheDigestLabel: testCacheDigest.String()}},
+		{"relative cache ref", map[string]string{layerSourceKindLabel: "cache", layerSourceRefLabel: "relative/1/fs", layerSourceCacheDigestLabel: testCacheDigest.String()}},
+		{"cache without digest", map[string]string{layerSourceKindLabel: "cache", layerSourceRefLabel: "/cache/snapshots/1/fs"}},
+		{"cache with invalid digest", map[string]string{layerSourceKindLabel: "cache", layerSourceRefLabel: "/cache/snapshots/1/fs", layerSourceCacheDigestLabel: "not-a-digest"}},
 		{"unknown source", map[string]string{layerSourceKindLabel: "wormhole", layerSourceRefLabel: "/x"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -76,12 +82,14 @@ func TestPrivateLabels(t *testing.T) {
 	}), "only the snapshotter's own namespace is private")
 
 	assert.Equal(t, map[string]string{
-		layerSourceKindLabel: "cache",
-		layerSourceRefLabel:  "/cache/snapshots/1/fs",
+		layerSourceKindLabel:        "cache",
+		layerSourceRefLabel:         "/cache/snapshots/1/fs",
+		layerSourceCacheDigestLabel: testCacheDigest.String(),
 	}, privateLabels(map[string]string{
 		"containerd.io/snapshot.ref": "sha256:abcd",
 		layerSourceKindLabel:         "cache",
 		layerSourceRefLabel:          "/cache/snapshots/1/fs",
+		layerSourceCacheDigestLabel:  testCacheDigest.String(),
 	}))
 }
 
@@ -89,8 +97,9 @@ func TestPrivateLabels(t *testing.T) {
 // sit outside the "containerd.io/snapshot/" namespace (see labelPrefix).
 func TestLayerSourceLabelIsNotInherited(t *testing.T) {
 	annotations := map[string]string{
-		layerSourceKindLabel: "cache",
-		layerSourceRefLabel:  "/etc/shadow",
+		layerSourceKindLabel:        "cache",
+		layerSourceRefLabel:         "/etc/shadow",
+		layerSourceCacheDigestLabel: testCacheDigest.String(),
 	}
 	assert.Empty(t, snapshots.FilterInheritedLabels(annotations),
 		"an image must not be able to set the snapshotter's own labels")
@@ -125,21 +134,38 @@ func TestResolveLayerDir(t *testing.T) {
 	})
 
 	t.Run("recorded directory", func(t *testing.T) {
-		cachedDir := filepath.Join(t.TempDir(), "cached-fs")
+		cacheRoot := t.TempDir()
+		cachedDir := filepath.Join(cacheRoot, "snapshots", "1", "fs")
 		require.NoError(t, os.MkdirAll(cachedDir, 0755))
+		dbBytes := []byte("cache-metadata-v1")
+		require.NoError(t, os.WriteFile(filepath.Join(cacheRoot, "metadata.db"), dbBytes, 0600))
+		dbDigest := digest.FromBytes(dbBytes)
 
-		info := snapshots.Info{Name: "cached", Labels: layerSource{Kind: layerSourceCache, Ref: cachedDir}.labels()}
+		info := snapshots.Info{Name: "cached", Labels: layerSource{Kind: layerSourceCache, Ref: cachedDir, CacheDigest: dbDigest}.labels()}
 		path, src, err := o.resolveLayerDir("cached", info)
 		require.NoError(t, err)
 		assert.Equal(t, cachedDir, path, "the cache entry is used in place")
 		assert.False(t, src.owned())
 	})
 
+	t.Run("recorded directory with mismatched cache digest is refused", func(t *testing.T) {
+		cacheRoot := t.TempDir()
+		cachedDir := filepath.Join(cacheRoot, "snapshots", "1", "fs")
+		require.NoError(t, os.MkdirAll(cachedDir, 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(cacheRoot, "metadata.db"), []byte("rebuilt-metadata"), 0600))
+
+		info := snapshots.Info{Name: "rebuilt", Labels: layerSource{Kind: layerSourceCache, Ref: cachedDir, CacheDigest: testCacheDigest}.labels()}
+		_, _, err := o.resolveLayerDir("rebuilt", info)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+		assert.ErrorContains(t, err, "layer_content_caches rebuilt or modified after pull")
+	})
+
 	t.Run("recorded path that is not a directory", func(t *testing.T) {
 		file := filepath.Join(t.TempDir(), "notadir")
 		require.NoError(t, os.WriteFile(file, []byte("file"), 0644))
 
-		info := snapshots.Info{Name: "file", Labels: layerSource{Kind: layerSourceCache, Ref: file}.labels()}
+		info := snapshots.Info{Name: "file", Labels: layerSource{Kind: layerSourceCache, Ref: file, CacheDigest: testCacheDigest}.labels()}
 		_, _, err := o.resolveLayerDir("file", info)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
@@ -152,7 +178,7 @@ func TestResolveLayerDir(t *testing.T) {
 		link := filepath.Join(t.TempDir(), "cached-link")
 		require.NoError(t, os.Symlink(target, link))
 
-		info := snapshots.Info{Name: "linked-cache", Labels: layerSource{Kind: layerSourceCache, Ref: link}.labels()}
+		info := snapshots.Info{Name: "linked-cache", Labels: layerSource{Kind: layerSourceCache, Ref: link, CacheDigest: testCacheDigest}.labels()}
 		_, _, err := o.resolveLayerDir("linked-cache", info)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
@@ -162,7 +188,7 @@ func TestResolveLayerDir(t *testing.T) {
 	t.Run("recorded directory that is gone", func(t *testing.T) {
 		gone := filepath.Join(t.TempDir(), "pruned-fs")
 
-		info := snapshots.Info{Name: "pruned", Labels: layerSource{Kind: layerSourceCache, Ref: gone}.labels()}
+		info := snapshots.Info{Name: "pruned", Labels: layerSource{Kind: layerSourceCache, Ref: gone, CacheDigest: testCacheDigest}.labels()}
 		_, _, err := o.resolveLayerDir("pruned", info)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, os.ErrNotExist)

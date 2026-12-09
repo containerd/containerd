@@ -939,16 +939,23 @@ func requireCachedLayerSource(t *testing.T, ctx context.Context, o *snapshotter,
 	t.Helper()
 	id, info := snapshotIDInfo(t, ctx, o, key)
 
+	cacheRoot, ok := cacheRootFromLayerDir(cachedDir)
+	require.True(t, ok, "cachedDir %q must match <cacheRoot>/snapshots/<id>/fs", cachedDir)
+	wantCacheDigest, err := hashFile(filepath.Join(cacheRoot, "metadata.db"))
+	require.NoError(t, err)
+
 	assert.Equal(t, map[string]string{
-		layerSourceKindLabel: string(layerSourceCache),
-		layerSourceRefLabel:  cachedDir,
-	}, privateLabels(info.Labels), "private labels must record only layer.source and layer.ref")
+		layerSourceKindLabel:        string(layerSourceCache),
+		layerSourceRefLabel:         cachedDir,
+		layerSourceCacheDigestLabel: wantCacheDigest.String(),
+	}, privateLabels(info.Labels), "private labels must record only layer.source, layer.ref, and layer.cache.digest")
 
 	src, err := layerSourceFromInfo(info)
 	require.NoError(t, err, "the cache hit must be recorded as a layer source")
 	assert.Equal(t, layerSourceCache, src.Kind)
 	assert.True(t, filepath.IsAbs(src.Ref), "the recorded ref should be absolute")
 	assert.Equal(t, cachedDir, src.Ref)
+	assert.Equal(t, wantCacheDigest, src.CacheDigest)
 
 	_, err = os.Lstat(filepath.Join(o.root, "snapshots", id))
 	assert.ErrorIs(t, err, os.ErrNotExist, "a cached layer must not create a local snapshot directory")
@@ -1343,6 +1350,139 @@ func TestCacheLayerSourceSurvivesUpdate(t *testing.T) {
 	}, "labels."+layerSourceRefLabel)
 	require.NoError(t, err)
 	requireCachedLayerSource(t, ctx, o, target, cachedDir)
+}
+
+// TestCallerSuppliedPrivateLabelsDropped verifies that direct callers of the
+// overlay snapshotter (bypassing core/metadata's FilterInheritedLabels) cannot
+// inject, overwrite, or append labels under labelPrefix via Prepare, View,
+// Commit, or Update.
+func TestCallerSuppliedPrivateLabelsDropped(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+
+	// Build an unconfigured cache directory on disk so the forged labels carry a
+	// valid <root>/snapshots/<id>/fs layout and matching metadata.db digest.
+	unconfiguredCache := t.TempDir()
+	forgedDiffID := digest.Digest(fmt.Sprintf("sha256:%064x", 0x99))
+	forgedChainID := identity.ChainID([]digest.Digest{forgedDiffID}).String()
+	forgedDir := writeCacheLayer(t, unconfiguredCache, "", forgedChainID, forgedDiffID, "secret.txt", []byte("secret"))
+	forgedDigest, err := hashFile(filepath.Join(unconfiguredCache, "metadata.db"))
+	require.NoError(t, err)
+
+	extraPrivateKey := labelPrefix + "extra"
+	forgedLabels := func(extraKey, extraVal string) map[string]string {
+		return map[string]string{
+			layerSourceKindLabel:        string(layerSourceCache),
+			layerSourceRefLabel:         forgedDir,
+			layerSourceCacheDigestLabel: forgedDigest.String(),
+			extraPrivateKey:             "forged",
+			extraKey:                    extraVal,
+		}
+	}
+
+	t.Run("local snapshot ignores forged private labels", func(t *testing.T) {
+		o := newCacheSnapshotter(t) // no layer_content_caches
+
+		prepLabels := forgedLabels("example.com/prepare", "yes")
+		mounts, err := o.Prepare(ctx, "active-1", "", snapshots.WithLabels(prepLabels))
+		require.NoError(t, err)
+		require.Len(t, mounts, 1)
+		assert.False(t, mounts[0].ReadOnly(), "forged private labels must not turn a local Prepare into a read-only cache mount")
+		assert.NotEqual(t, forgedDir, mounts[0].Source)
+		assert.Equal(t, forgedDir, prepLabels[layerSourceRefLabel], "caller's label map must not be mutated")
+
+		info, err := o.Stat(ctx, "active-1")
+		require.NoError(t, err)
+		assert.Equal(t, "yes", info.Labels["example.com/prepare"])
+		assert.Empty(t, privateLabels(info.Labels))
+
+		commitLabels := forgedLabels("example.com/commit", "yes")
+		require.NoError(t, o.Commit(ctx, "committed-1", "active-1", snapshots.WithLabels(commitLabels)))
+		info, err = o.Stat(ctx, "committed-1")
+		require.NoError(t, err)
+		assert.Equal(t, "yes", info.Labels["example.com/commit"])
+		assert.Empty(t, privateLabels(info.Labels))
+
+		viewLabels := forgedLabels("example.com/view", "yes")
+		viewMounts, err := o.View(ctx, "view-1", "committed-1", snapshots.WithLabels(viewLabels))
+		require.NoError(t, err)
+		require.Len(t, viewMounts, 1)
+		assert.NotEqual(t, forgedDir, viewMounts[0].Source)
+		info, err = o.Stat(ctx, "view-1")
+		require.NoError(t, err)
+		assert.Equal(t, "yes", info.Labels["example.com/view"])
+		assert.Empty(t, privateLabels(info.Labels))
+
+		// Wholesale Update with forged private labels.
+		updateLabels := forgedLabels("example.com/updated", "yes")
+		updated, err := o.Update(ctx, snapshots.Info{
+			Name:   "committed-1",
+			Labels: updateLabels,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "yes", updated.Labels["example.com/updated"])
+		assert.Empty(t, privateLabels(updated.Labels))
+		assert.Equal(t, forgedDir, updateLabels[layerSourceRefLabel], "caller's label map must not be mutated")
+
+		// Targeted fieldpath Update trying to inject private labels must neither
+		// set them nor clobber existing caller labels.
+		updated, err = o.Update(ctx, snapshots.Info{
+			Name:   "committed-1",
+			Labels: forgedLabels("example.com/ignored", "no"),
+		}, "labels."+layerSourceKindLabel, "labels."+layerSourceRefLabel, "labels."+layerSourceCacheDigestLabel, "labels."+extraPrivateKey)
+		require.NoError(t, err)
+		assert.Equal(t, "yes", updated.Labels["example.com/updated"])
+		assert.Empty(t, privateLabels(updated.Labels))
+	})
+
+	t.Run("cached snapshot keeps genuine private labels and drops forged ones", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		diffID := digest.Digest(cacheTestDiffID)
+		target := cacheTestChainID
+		cachedDir := writeCacheLayer(t, cacheDir, "", target, diffID, "hello.txt", []byte("cached"))
+
+		o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+
+		prepKey := "extract-1 " + target
+		mounts, err := o.Prepare(ctx, prepKey, "",
+			extractionOpt(target, diffID),
+			snapshots.WithLabels(forgedLabels("example.com/prepare", "yes")),
+		)
+		require.NoError(t, err)
+		require.Len(t, mounts, 1)
+		assert.Equal(t, cachedDir, mounts[0].Source)
+		requireCachedLayerSource(t, ctx, o, prepKey, cachedDir)
+		info, err := o.Stat(ctx, prepKey)
+		require.NoError(t, err)
+		assert.Equal(t, "yes", info.Labels["example.com/prepare"])
+		assert.NotContains(t, info.Labels, extraPrivateKey)
+
+		require.NoError(t, o.Commit(ctx, target, prepKey, snapshots.WithLabels(forgedLabels("example.com/commit", "yes"))))
+		requireCachedLayerSource(t, ctx, o, target, cachedDir)
+		info, err = o.Stat(ctx, target)
+		require.NoError(t, err)
+		assert.Equal(t, "yes", info.Labels["example.com/commit"])
+		assert.NotContains(t, info.Labels, extraPrivateKey)
+
+		// Wholesale Update attempting to redirect layer.ref and inject an extra private key.
+		updated, err := o.Update(ctx, snapshots.Info{
+			Name:   target,
+			Labels: forgedLabels("example.com/updated", "yes"),
+		})
+		require.NoError(t, err)
+		requireCachedLayerSource(t, ctx, o, target, cachedDir)
+		assert.Equal(t, "yes", updated.Labels["example.com/updated"])
+		assert.NotContains(t, updated.Labels, extraPrivateKey)
+
+		// Fieldpath Update attempting to redirect layer.ref and inject an extra private key.
+		updated, err = o.Update(ctx, snapshots.Info{
+			Name:   target,
+			Labels: forgedLabels("example.com/ignored", "no"),
+		}, "labels."+layerSourceRefLabel, "labels."+extraPrivateKey)
+		require.NoError(t, err)
+		requireCachedLayerSource(t, ctx, o, target, cachedDir)
+		assert.Equal(t, "yes", updated.Labels["example.com/updated"])
+		assert.NotContains(t, updated.Labels, extraPrivateKey)
+	})
 }
 
 // TestCacheStaleLayer covers a cache entry pruned after a snapshot was staged
@@ -1981,18 +2121,202 @@ func TestCacheProvisionedAfterStartupAndLegacyName(t *testing.T) {
 	requireCachedLayerSource(t, ctx, o, key0, dir0)
 	require.NoError(t, o.Commit(ctx, chainID0, key0))
 
-	// Remove metadata.db while leaving snapshots/<id>/fs intact: subsequent
-	// hits and misses must be served from the cached in-memory index without
-	// re-opening metadata.db.
-	require.NoError(t, os.Remove(filepath.Join(lateCache, "metadata.db")))
+	idxAfterFirst := o.cacheIndices[0].Load()
+	require.NotNil(t, idxAfterFirst)
 
+	// Subsequent misses and hits reuse the exact same in-memory index without
+	// rebuilding it while metadata.db is unchanged.
 	missMounts, err := o.Prepare(ctx, "extract-miss-after-index "+chainID1, chainID0, extractionOpt(chainID1, diffID1))
 	require.NoError(t, err)
 	assert.False(t, missMounts[0].ReadOnly())
 	require.NoError(t, o.Remove(ctx, "extract-miss-after-index "+chainID1))
+	assert.Same(t, idxAfterFirst, o.cacheIndices[0].Load(), "in-memory index must be reused when metadata.db is unchanged")
 
 	key2 := stageCacheHit(t, ctx, o, chainID2, diffID2)
 	requireCachedLayerSource(t, ctx, o, key2, dir2)
+	require.NoError(t, o.Remove(ctx, key2))
+	assert.Same(t, idxAfterFirst, o.cacheIndices[0].Load(), "in-memory index must be reused across hits")
+
+	// Removing metadata.db invalidates the stale in-memory index so new lookups
+	// miss cleanly and existing cached snapshots cannot be verified.
+	require.NoError(t, os.Remove(filepath.Join(lateCache, "metadata.db")))
+	missAfterRemove, err := o.Prepare(ctx, "extract-after-db-removed "+chainID2, "", extractionOpt(chainID2, diffID2))
+	require.NoError(t, err)
+	assert.False(t, missAfterRemove[0].ReadOnly())
+	assert.Nil(t, o.cacheIndices[0].Load(), "removing metadata.db must invalidate the stale index")
+
+	_, err = o.Prepare(ctx, "container-after-db-removed", chainID0)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+// TestCacheOpenAndMissingDBFallback verifies that missing metadata.db files and
+// bbolt.Open failures (non-Bolt content, files shorter than two pages, invalid
+// meta pages, or unreadable permissions) fall back cleanly to writable local
+// extraction rather than failing pulls.
+func TestCacheOpenAndMissingDBFallback(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+	missDigest := digest.Digest(fmt.Sprintf("sha256:%064x", 0xdead))
+
+	for _, tc := range []struct {
+		name           string
+		skipRoot       bool
+		wantUnreadable bool
+		setup          func(t *testing.T, cacheDir string)
+	}{
+		{
+			name:           "missing_metadata_db",
+			wantUnreadable: false,
+			setup: func(t *testing.T, cacheDir string) {
+				require.NoError(t, os.MkdirAll(filepath.Join(cacheDir, "snapshots"), 0755))
+			},
+		},
+		{
+			name:           "non_bolt_metadata_db",
+			wantUnreadable: true,
+			setup: func(t *testing.T, cacheDir string) {
+				require.NoError(t, os.MkdirAll(filepath.Join(cacheDir, "snapshots"), 0755))
+				require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "metadata.db"), []byte("not-a-valid-bolt-db"), 0600))
+			},
+		},
+		{
+			name:           "short_metadata_db",
+			wantUnreadable: true,
+			setup: func(t *testing.T, cacheDir string) {
+				require.NoError(t, os.MkdirAll(filepath.Join(cacheDir, "snapshots"), 0755))
+				require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "metadata.db"), make([]byte, 512), 0600))
+			},
+		},
+		{
+			name:           "corrupt_meta_pages",
+			wantUnreadable: true,
+			setup: func(t *testing.T, cacheDir string) {
+				require.NoError(t, os.MkdirAll(filepath.Join(cacheDir, "snapshots"), 0755))
+				require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "metadata.db"), make([]byte, 16*1024), 0600))
+			},
+		},
+		{
+			name:           "unreadable_permissions",
+			skipRoot:       true,
+			wantUnreadable: true,
+			setup: func(t *testing.T, cacheDir string) {
+				require.NoError(t, os.MkdirAll(filepath.Join(cacheDir, "snapshots"), 0755))
+				dbPath := filepath.Join(cacheDir, "metadata.db")
+				require.NoError(t, os.WriteFile(dbPath, []byte("unreadable"), 0600))
+				require.NoError(t, os.Chmod(dbPath, 0000))
+				t.Cleanup(func() {
+					_ = os.Chmod(dbPath, 0600)
+				})
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.skipRoot && os.Geteuid() == 0 {
+				t.Skip("root bypasses 0000 file mode checks")
+			}
+
+			cacheDir := filepath.Join(t.TempDir(), "open-fallback-"+tc.name)
+			tc.setup(t, cacheDir)
+
+			cacheLabel := "0:open-fallback-" + tc.name
+			errsBefore := prometheusCounterVal(t, "containerd_overlayfs_layer_cache_errors_total", map[string]string{
+				"reason": "unreadable",
+				"cache":  cacheLabel,
+			})
+
+			o := newCacheSnapshotter(t, WithLayerContentCaches(cacheDir))
+			mounts, err := o.Prepare(ctx, "extract-1 "+missDigest.String(), "", extractionOpt(missDigest.String(), missDigest))
+			require.NoError(t, err, "missing or unopenable cache metadata.db must fall back to writable extraction")
+			require.Len(t, mounts, 1)
+			assert.False(t, mounts[0].ReadOnly())
+			assert.Nil(t, o.cacheIndices[0].Load(), "failed cache must not be retained in cacheIndices")
+
+			wantErrs := errsBefore
+			if tc.wantUnreadable {
+				wantErrs++
+			}
+			assert.Equal(t, wantErrs, prometheusCounterVal(t, "containerd_overlayfs_layer_cache_errors_total", map[string]string{
+				"reason": "unreadable",
+				"cache":  cacheLabel,
+			}))
+		})
+	}
+}
+
+// TestCacheRebuiltAtSamePath verifies that rebuilding a cache at the same path
+// (reusing numeric snapshot IDs for different layers) fails explicitly on
+// mount resolution instead of silently mounting the wrong layer's files, both
+// within the same snapshotter instance and across a snapshotter restart.
+func TestCacheRebuiltAtSamePath(t *testing.T) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	require.NoError(t, os.MkdirAll(cacheDir, 0700))
+
+	diffX := digest.Digest(fmt.Sprintf("sha256:%064x", 0x11))
+	chainX := identity.ChainID([]digest.Digest{diffX}).String()
+	diffY := digest.Digest(fmt.Sprintf("sha256:%064x", 0x21))
+	chainY := identity.ChainID([]digest.Digest{diffY}).String()
+
+	// Build 1: X gets snapshot ID 1, Y gets snapshot ID 2.
+	writeCacheLayer(t, cacheDir, "", chainX, diffX, "x.txt", []byte("x"))
+	writeCacheLayer(t, cacheDir, "", chainY, diffY, "y.txt", []byte("y"))
+
+	primaryRoot := t.TempDir()
+	sn, err := NewSnapshotter(primaryRoot, WithLayerContentCaches(cacheDir))
+	require.NoError(t, err)
+	o := sn.(*snapshotter)
+
+	require.NoError(t, o.Commit(ctx, chainX, stageCacheHit(t, ctx, o, chainX, diffX)))
+
+	// Verify steady-state Prepare and Commit reused dirCacheIndex's digest
+	// without falling back to rehashing metadata.db into cacheDigests.
+	o.cacheMu.Lock()
+	assert.Empty(t, o.cacheDigests, "fresh dirCacheIndex must satisfy digest verification without rehashing metadata.db")
+	o.cacheMu.Unlock()
+
+	// Rebuild at the exact same path in the opposite order: Y is now ID 1, X is ID 2.
+	require.NoError(t, os.RemoveAll(cacheDir))
+	require.NoError(t, os.MkdirAll(cacheDir, 0700))
+	writeCacheLayer(t, cacheDir, "", chainY, diffY, "y.txt", []byte("y"))
+	rebuiltXDir := writeCacheLayer(t, cacheDir, "", chainX, diffX, "x.txt", []byte("x"))
+
+	// Mounting the previously committed chainX snapshot must fail instead of
+	// silently mounting Y's directory at snapshots/1/fs.
+	_, err = o.Prepare(ctx, "container", chainX)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+	assert.ErrorContains(t, err, "layer_content_caches rebuilt or modified after pull")
+
+	// Restart the primary snapshotter and verify the rebuilt cache is still
+	// rejected for the stale committed snapshot.
+	require.NoError(t, o.Close())
+	sn2, err := NewSnapshotter(primaryRoot, WithLayerContentCaches(cacheDir))
+	require.NoError(t, err)
+	defer sn2.Close()
+	o2 := sn2.(*snapshotter)
+
+	_, err = o2.Prepare(ctx, "container-after-restart", chainX)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+	assert.ErrorContains(t, err, "layer_content_caches rebuilt or modified after pull")
+
+	// Removing the stale committed snapshot and re-pulling picks up X from its
+	// new location in the rebuilt cache and mounts x.txt.
+	require.NoError(t, o2.Remove(ctx, chainX))
+	keyX := stageCacheHit(t, ctx, o2, chainX, diffX)
+	requireCachedLayerSource(t, ctx, o2, keyX, rebuiltXDir)
+	require.NoError(t, o2.Commit(ctx, chainX, keyX))
+
+	mounts, err := o2.Prepare(ctx, "container-recovered", chainX)
+	require.NoError(t, err)
+	require.Len(t, mounts, 1)
+	_, lowers, err := getOverlayPath(mounts[0].Options)
+	require.NoError(t, err)
+	require.Equal(t, []string{rebuiltXDir}, lowers)
+	entries, err := os.ReadDir(lowers[0])
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "x.txt", entries[0].Name())
 }
 
 // TestCacheCreateSnapshotRollbackOnMountFailure verifies that when o.mounts
@@ -2160,8 +2484,9 @@ func TestCacheDowngradeFailsMissingLocalFS(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			delete(info.Labels, layerSourceKindLabel)
-			delete(info.Labels, layerSourceRefLabel)
+			for k := range privateLabels(info.Labels) {
+				delete(info.Labels, k)
+			}
 			_, err = storage.UpdateInfo(ctx, info, "labels")
 			return err
 		}))
