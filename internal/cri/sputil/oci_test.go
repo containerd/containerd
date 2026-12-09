@@ -17,6 +17,7 @@
 package sputil
 
 import (
+	"path/filepath"
 	"testing"
 
 	digest "github.com/opencontainers/go-digest"
@@ -28,6 +29,7 @@ import (
 
 func TestValidateOCIFields(t *testing.T) {
 	ref := "registry.example/profile@" + digest.FromString("manifest").String()
+	profileDir := t.TempDir()
 	for _, tc := range []struct {
 		name                       string
 		profile                    *runtime.SecurityProfile
@@ -36,15 +38,15 @@ func TestValidateOCIFields(t *testing.T) {
 		{"unset", nil, true, false, true},
 		{"OCI", &runtime.SecurityProfile{ProfileType: runtime.SecurityProfile_OCI, OciRef: ref}, true, false, true},
 		{"default base", &runtime.SecurityProfile{ProfileType: runtime.SecurityProfile_OCI, OciRef: ref, BaseProfile: &runtime.SecurityProfileBase{}}, true, false, true},
-		{"local base", &runtime.SecurityProfile{ProfileType: runtime.SecurityProfile_OCI, OciRef: ref, BaseProfile: &runtime.SecurityProfileBase{Type: runtime.SecurityProfileBase_Localhost, LocalhostRef: "/profiles/base.json"}}, true, false, true},
+		{"local base", &runtime.SecurityProfile{ProfileType: runtime.SecurityProfile_OCI, OciRef: ref, BaseProfile: &runtime.SecurityProfileBase{Type: runtime.SecurityProfileBase_Localhost, LocalhostRef: filepath.Join(profileDir, "base.json")}}, true, false, true},
 		{"OCI field on default", &runtime.SecurityProfile{OciRef: ref}, true, false, false},
 		{"base on default", &runtime.SecurityProfile{BaseProfile: &runtime.SecurityProfileBase{}}, true, false, false},
 		{"missing ref", &runtime.SecurityProfile{ProfileType: runtime.SecurityProfile_OCI}, true, false, false},
 		{"tag", &runtime.SecurityProfile{ProfileType: runtime.SecurityProfile_OCI, OciRef: "registry.example/profile:latest"}, true, false, false},
 		{"localhost field", &runtime.SecurityProfile{ProfileType: runtime.SecurityProfile_OCI, OciRef: ref, LocalhostRef: "/profile"}, true, false, false},
 		{"relative base", &runtime.SecurityProfile{ProfileType: runtime.SecurityProfile_OCI, OciRef: ref, BaseProfile: &runtime.SecurityProfileBase{Type: runtime.SecurityProfileBase_Localhost, LocalhostRef: "relative"}}, true, false, false},
-		{"parent traversal base", &runtime.SecurityProfile{ProfileType: runtime.SecurityProfile_OCI, OciRef: ref, BaseProfile: &runtime.SecurityProfileBase{Type: runtime.SecurityProfileBase_Localhost, LocalhostRef: "/profiles/../etc/seccomp.json"}}, true, false, false},
-		{"parent traversal base suffix", &runtime.SecurityProfile{ProfileType: runtime.SecurityProfile_OCI, OciRef: ref, BaseProfile: &runtime.SecurityProfileBase{Type: runtime.SecurityProfileBase_Localhost, LocalhostRef: "/profiles/.."}}, true, false, false},
+		{"parent traversal base", &runtime.SecurityProfile{ProfileType: runtime.SecurityProfile_OCI, OciRef: ref, BaseProfile: &runtime.SecurityProfileBase{Type: runtime.SecurityProfileBase_Localhost, LocalhostRef: profileDir + filepath.FromSlash("/../etc/seccomp.json")}}, true, false, false},
+		{"parent traversal base suffix", &runtime.SecurityProfile{ProfileType: runtime.SecurityProfile_OCI, OciRef: ref, BaseProfile: &runtime.SecurityProfileBase{Type: runtime.SecurityProfileBase_Localhost, LocalhostRef: profileDir + filepath.FromSlash("/..")}}, true, false, false},
 		{"default base path", &runtime.SecurityProfile{ProfileType: runtime.SecurityProfile_OCI, OciRef: ref, BaseProfile: &runtime.SecurityProfileBase{LocalhostRef: "/profile"}}, true, false, false},
 		{"unknown base", &runtime.SecurityProfile{ProfileType: runtime.SecurityProfile_OCI, OciRef: ref, BaseProfile: &runtime.SecurityProfileBase{Type: 99}}, true, false, false},
 		{"apparmor", &runtime.SecurityProfile{ProfileType: runtime.SecurityProfile_OCI, OciRef: ref}, false, false, false},
