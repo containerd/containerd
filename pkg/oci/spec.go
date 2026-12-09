@@ -37,6 +37,8 @@ import (
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/platforms"
+	"github.com/containerd/typeurl/v2"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 const (
@@ -55,6 +57,34 @@ var (
 type Spec = specs.Spec
 
 const ConfigFilename = "config.json"
+
+// MarshalSpec encodes a runtime spec for persistence, preserving an explicit
+// empty seccomp flag list, which disables runtime-selected default flags.
+func MarshalSpec(s *Spec) (*anypb.Any, error) {
+	if s == nil || s.Linux == nil || s.Linux.Seccomp == nil || s.Linux.Seccomp.Flags == nil || len(s.Linux.Seccomp.Flags) != 0 {
+		return typeurl.MarshalAnyToProto(s)
+	}
+	url, err := typeurl.TypeURL(s)
+	if err != nil {
+		return nil, err
+	}
+	type seccompJSON struct {
+		*specs.LinuxSeccomp
+		Flags []specs.LinuxSeccompFlag `json:"flags"`
+	}
+	type linuxJSON struct {
+		*specs.Linux
+		Seccomp seccompJSON `json:"seccomp"`
+	}
+	data, err := json.Marshal(struct {
+		*Spec
+		Linux linuxJSON `json:"linux"`
+	}{s, linuxJSON{s.Linux, seccompJSON{s.Linux.Seccomp, s.Linux.Seccomp.Flags}}})
+	if err != nil {
+		return nil, err
+	}
+	return &anypb.Any{TypeUrl: url, Value: data}, nil
+}
 
 // ReadSpec deserializes JSON into an OCI runtime Spec from a given path.
 func ReadSpec(path string) (*Spec, error) {
