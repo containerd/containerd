@@ -18,6 +18,7 @@ package command
 
 import (
 	"context"
+	"errors"
 	"iter"
 	"os"
 	"path/filepath"
@@ -109,16 +110,30 @@ var configCommand = &cli.Command{
 
 func dumpConfig(ctx context.Context, cmd *cli.Command) error {
 	config := defaultConfig()
+	if err := loadConfig(ctx, cmd, config); err != nil {
+		return err
+	}
+	return outputConfig(ctx, config)
+}
 
-	g := registry.Graph(func(*plugin.Registration) bool { return false })
+func loadConfig(ctx context.Context, cmd *cli.Command, config *srvconfig.Config) error {
+	path := cmd.String("config")
+	if cmd.IsSet("config") && path == "" {
+		return errors.New("config path must not be empty")
+	}
+	// Only the implicit top-level config file is optional. Without it, only the
+	// default imports are loaded.
+	if !cmd.IsSet("config") {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			path = ""
+		}
+	}
+
+	g := registry.Graph(nil)
 	plugins := func() iter.Seq[plugin.Registration] {
 		return slices.Values(g)
 	}
-	if err := srvconfig.LoadConfigWithPlugins(ctx, cmd.String("config"), plugins, config); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-
-	return outputConfig(ctx, config)
+	return srvconfig.LoadConfigWithPlugins(ctx, path, plugins, config)
 }
 
 func platformAgnosticDefaultConfig() *srvconfig.Config {
