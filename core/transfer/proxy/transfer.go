@@ -90,6 +90,9 @@ func (p *proxyTransferrer) Transfer(ctx context.Context, src any, dst any, opts 
 	for _, opt := range opts {
 		opt(o)
 	}
+	if len(o.UnpackApplyOpts) > 0 {
+		return fmt.Errorf("unpack apply options cannot be sent to a remote transfer service: %w", errdefs.ErrNotImplemented)
+	}
 	apiOpts := &transferapi.TransferOptions{}
 	if o.Progress != nil {
 		sid := tstreaming.GenerateID("progress")
