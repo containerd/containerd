@@ -22,6 +22,7 @@ import (
 
 	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
@@ -252,4 +253,26 @@ func TestUpdateOCILinuxResource(t *testing.T) {
 			assert.Equal(t, test.expected, got)
 		})
 	}
+}
+
+func TestUpdateOCILinuxResourcePreservesEmptySeccompFlags(t *testing.T) {
+	spec := &runtimespec.Spec{
+		Linux: &runtimespec.Linux{
+			Seccomp: &runtimespec.LinuxSeccomp{
+				DefaultAction: runtimespec.ActErrno,
+				Flags:         []runtimespec.LinuxSeccompFlag{},
+			},
+		},
+	}
+
+	got, err := updateOCIResource(
+		context.Background(),
+		spec,
+		&runtime.UpdateContainerResourcesRequest{Linux: &runtime.LinuxContainerResources{}},
+		criconfig.Config{},
+	)
+	require.NoError(t, err)
+	require.NotNil(t, got.Linux.Seccomp.Flags)
+	require.Empty(t, got.Linux.Seccomp.Flags)
+	require.NotNil(t, spec.Linux.Seccomp.Flags)
 }
