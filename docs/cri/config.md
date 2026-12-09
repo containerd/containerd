@@ -204,7 +204,7 @@ There are some differences in how image pull configurations are specified betwee
 | Snapshotter | ✅ Supported | ✅ Supported |
 | DisableSnapshotAnnotations | ✅ Supported | ⚠️ Must be configured in snapshotter plugin:<br>`[proxy_plugins.stargz.exports]`<br>`enable_remote_snapshot_annotations = "true"` |
 | ImagePullProgressTimeout | ✅ Supported | ✅ Supported |
-| DiscardUnpackedLayers | ✅ Supported | ❌ Not Supported |
+| DiscardUnpackedLayers | ✅ Supported | ✅ Supported |
 | PinnedImages | ✅ Supported | ✅ Supported |
 | Registry Settings | ✅ All supported | ⚠️ Only ConfigPath and Headers supported<br>(Mirrors, Configs, Auths not supported, also deprecated) |
 | ImageDecryption | ❌ Disabled | ❌ Disabled |
@@ -218,7 +218,6 @@ To ensure compatibility, ***containerd 2.1 automatically detects configuration c
 If you have any of the following configurations in your CRI image config, containerd will automatically set `use_local_image_pull = true` and log a warning:
 
 - `DisableSnapshotAnnotations = false`
-- `DiscardUnpackedLayers = true`
 - `Registry.Mirrors` is configured
 - `Registry.Configs` is configured
 - `Registry.Auths` is configured
