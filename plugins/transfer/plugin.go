@@ -159,6 +159,9 @@ func configureUnpackPlatforms(ic *plugin.InitContext, ms *metadata.DB, config *t
 			ConfigType:              uc.ConfigType,
 			LayerTypes:              uc.LayerTypes,
 		}
+		if config.SyncFs {
+			up.ApplyOpts = []diff.ApplyOpt{diff.WithSyncFs(true)}
+		}
 		lc.UnpackPlatforms = append(lc.UnpackPlatforms, up)
 	}
 	return nil
@@ -255,6 +258,10 @@ type transferConfig struct {
 
 	// MaxConcurrentUnpacks controls the number of concurrent layer unpack operations.
 	MaxConcurrentUnpacks int `toml:"max_concurrent_unpacks"`
+
+	// SyncFs requests that the layer applier sync the extracted files
+	// to the underlying filesystem before each unpacked snapshot is committed.
+	SyncFs bool `toml:"sync_fs"`
 }
 
 type unpackConfiguration struct {
