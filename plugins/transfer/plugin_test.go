@@ -19,6 +19,7 @@ package transfer
 import (
 	"errors"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/containerd/containerd/v2/core/diff"
@@ -122,6 +123,38 @@ func TestConfigureUnpackPlatforms(t *testing.T) {
 				if _, ok := lc.UnpackPlatforms[0].Applier.(testApplier); !ok {
 					t.Fatalf("expected test applier, got %T", lc.UnpackPlatforms[0].Applier)
 				}
+			}
+		})
+	}
+}
+
+func TestConfigureUnpackPlatformsSyncFs(t *testing.T) {
+	for _, syncFs := range []bool{false, true} {
+		t.Run(strconv.FormatBool(syncFs), func(t *testing.T) {
+			platform := platforms.DefaultSpec()
+			candidates := []*plugin.Registration{newTestDiffPlugin("usable", testApplier{}, nil, platform)}
+			ms, ic := newTestInitContext(t, map[string]snapshots.Snapshotter{"native": &testSnapshotter{}}, candidates)
+			config := transferConfig{
+				SyncFs: syncFs,
+				UnpackConfiguration: []unpackConfiguration{
+					{Platform: platforms.Format(platform), Snapshotter: "native"},
+				},
+			}
+			var lc local.TransferConfig
+			if err := configureUnpackPlatforms(ic, ms, &config, &lc); err != nil {
+				t.Fatal(err)
+			}
+			if len(lc.UnpackPlatforms) != 1 {
+				t.Fatalf("expected one unpack platform, got %d", len(lc.UnpackPlatforms))
+			}
+			var applied diff.ApplyConfig
+			for _, opt := range lc.UnpackPlatforms[0].ApplyOpts {
+				if err := opt(t.Context(), ocispec.Descriptor{}, &applied); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if applied.SyncFs != syncFs {
+				t.Errorf("expected SyncFs %t, got %t", syncFs, applied.SyncFs)
 			}
 		})
 	}
