@@ -1115,3 +1115,53 @@ func TestPushWriterConcurrentSetPipeClose(t *testing.T) {
 		wg.Wait()
 	}
 }
+
+// setPipe, the first Write and Close all start together with nothing queued
+// yet. Whatever the order, the pipe must end up closed: by Close (clean EOF)
+// or at the handoff with io.ErrClosedPipe. A hang means a leaked request body.
+func TestPushWriterConcurrentSetPipeWriteClose(t *testing.T) {
+	for range 500 {
+		tracker := NewInMemoryTracker()
+		tracker.SetStatus("ref", Status{Status: content.Status{Ref: "ref"}})
+		pw := newPushWriter(nil, "ref", digest.FromString("x"), tracker, false)
+
+		pr, pwr := io.Pipe()
+		defer pr.Close()
+
+		readErr := make(chan error, 1)
+		go func() {
+			_, err := io.Copy(io.Discard, pr)
+			readErr <- err
+		}()
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			<-start
+			pw.setPipe(pwr)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _ = pw.Write([]byte("x"))
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = pw.Close()
+		}()
+		close(start)
+		wg.Wait()
+
+		select {
+		case err := <-readErr:
+			if err != nil {
+				require.ErrorIs(t, err, io.ErrClosedPipe)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("pipe was left open after concurrent setPipe, Write and Close")
+		}
+	}
+}
