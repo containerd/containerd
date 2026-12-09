@@ -23,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -30,10 +31,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/containerd/containerd/v2/core/remotes"
 	profilestore "github.com/containerd/containerd/v2/internal/cri/store/securityprofile"
+	criutil "github.com/containerd/containerd/v2/internal/cri/util"
 	"github.com/containerd/containerd/v2/pkg/imageverifier"
 	"github.com/containerd/errdefs"
 	digest "github.com/opencontainers/go-digest"
@@ -349,6 +352,27 @@ func TestSecurityProfilePullProgressTimeoutAndLimiterRelease(t *testing.T) {
 	defer limiterCancel()
 	require.NoError(t, g.downloadLimiter.Acquire(limiterCtx, 1))
 	g.downloadLimiter.Release(1)
+}
+
+func TestSecurityProfileRegistryErrorRedaction(t *testing.T) {
+	cause := &url.Error{Op: "Get", URL: "https://registry.example/blob?sig=test-value", Err: io.ErrUnexpectedEOF}
+	for _, stage := range []string{"fetch", "read"} {
+		t.Run(stage, func(t *testing.T) {
+			fetcher := remotes.FetcherFunc(func(context.Context, imagespec.Descriptor) (io.ReadCloser, error) {
+				if stage == "fetch" {
+					return nil, cause
+				}
+				return io.NopCloser(iotest.ErrReader(cause)), nil
+			})
+			desc := imagespec.Descriptor{Digest: digest.FromString("blob"), Size: 4}
+			_, err := fetchProfileBlob(context.Background(), fetcher, desc, profilestore.MaxSize)
+			require.ErrorIs(t, err, crierrors.ErrRegistryUnavailable)
+			require.ErrorIs(t, err, cause)
+			sanitized := criutil.SanitizeError(err)
+			require.NotContains(t, sanitized.Error(), "test-value")
+			require.ErrorContains(t, sanitized, crierrors.ErrRegistryUnavailable.Error())
+		})
+	}
 }
 
 func TestSecurityProfileBlobIntegrity(t *testing.T) {

@@ -104,7 +104,7 @@ func (c *GRPCCRIImageService) PullSecurityProfile(ctx context.Context, req *runt
 	resolver := docker.NewResolver(docker.ResolverOptions{Headers: c.config.Registry.Headers, Hosts: c.registryHosts(pullCtx, credentials, pullReporter.optionUpdateClient)})
 	name, desc, err := resolver.Resolve(pullCtx, requested.String())
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", crierrors.ErrRegistryUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", crierrors.ErrRegistryUnavailable, err)
 	}
 	if desc.Digest != requested.Digest() {
 		return nil, invalidProfile(errors.New("resolved digest differs from requested digest"))
@@ -123,7 +123,7 @@ func (c *GRPCCRIImageService) PullSecurityProfile(ctx context.Context, req *runt
 	}
 	fetcher, err := resolver.Fetcher(pullCtx, name)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", crierrors.ErrRegistryUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", crierrors.ErrRegistryUnavailable, err)
 	}
 	manifestData, err := fetchProfileBlob(pullCtx, fetcher, desc, profilestore.MaxSize)
 	if err != nil {
@@ -176,12 +176,12 @@ func fetchProfileBlob(ctx context.Context, fetcher remotes.Fetcher, desc imagesp
 		if errdefs.IsNotFound(err) {
 			return nil, invalidProfile(err)
 		}
-		return nil, fmt.Errorf("%w: %v", crierrors.ErrRegistryUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", crierrors.ErrRegistryUnavailable, err)
 	}
 	defer r.Close()
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", crierrors.ErrRegistryUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", crierrors.ErrRegistryUnavailable, err)
 	}
 	if int64(len(data)) != desc.Size || int64(len(data)) > limit {
 		return nil, invalidProfile(errors.New("artifact blob size mismatch or limit exceeded"))
