@@ -30,12 +30,12 @@ import (
 )
 
 const (
-	// stopSignalResendInterval is how often the init process is polled while
-	// the stop signal may have been discarded by the kernel.
-	stopSignalResendInterval = 100 * time.Millisecond
-	// stopSignalResendWindow bounds the resend loop to the startup phase of
-	// the init process.
-	stopSignalResendWindow = 5 * time.Second
+	// stopSignalPollInterval is how often the init process is polled while
+	// the stop signal is held back.
+	stopSignalPollInterval = 100 * time.Millisecond
+	// stopSignalWaitWindow bounds how long the stop signal is held back
+	// waiting for the init process to install a disposition for it.
+	stopSignalWaitWindow = 5 * time.Second
 )
 
 // procSignalMasks holds the signal masks reported in /proc/<pid>/status.
@@ -44,6 +44,7 @@ type procSignalMasks struct {
 	blocked uint64 // SigBlk
 	ignored uint64 // SigIgn
 	caught  uint64 // SigCgt
+	nsInit  bool   // the process is the init of its PID namespace (last NSpid is 1)
 }
 
 // parseProcSignalMasks extracts the signal masks from the content of
@@ -63,6 +64,11 @@ func parseProcSignalMasks(status []byte) (procSignalMasks, error) {
 	for sc.Scan() {
 		key, val, ok := strings.Cut(sc.Text(), ":")
 		if !ok {
+			continue
+		}
+		if key == "NSpid" {
+			f := strings.Fields(val)
+			m.nsInit = len(f) > 0 && f[len(f)-1] == "1"
 			continue
 		}
 		switch key {
@@ -109,31 +115,6 @@ func (m procSignalMasks) hasDisposition(bit uint64) bool {
 	return (m.caught|m.blocked|m.ignored)&bit != 0
 }
 
-// decideResend tells, for a stop signal that was sent while the init process
-// had no disposition for it, whether the signal must be sent again and
-// whether the resend loop can stop.
-func decideResend(m procSignalMasks, bit uint64) (send, done bool) {
-	switch {
-	case m.ignored&bit != 0:
-		// The signal can never land, resending is pointless.
-		return false, true
-	case m.blocked&bit != 0:
-		if m.pending&bit != 0 {
-			// Queued, delivered when the process unblocks it.
-			return false, true
-		}
-		// The original was discarded before the signal got blocked. Queue
-		// a replacement.
-		return true, true
-	case m.caught&bit != 0:
-		// The handler was installed after the original was discarded.
-		return true, true
-	default:
-		// No handler yet, keep watching.
-		return true, false
-	}
-}
-
 // readProcSignalMasks reads the signal masks of the process with the given pid.
 func readProcSignalMasks(pid uint32) (procSignalMasks, error) {
 	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
@@ -143,93 +124,84 @@ func readProcSignalMasks(pid uint32) (procSignalMasks, error) {
 	return parseProcSignalMasks(status)
 }
 
-// stopSignalResender sends a stop signal again while the init process has
-// not installed a disposition for it yet.
-type stopSignalResender struct {
+// stopSignalSender sends a stop signal to a task.
+type stopSignalSender struct {
 	readMasks func() (procSignalMasks, error)
 	kill      func(ctx context.Context) error
+	release   func()
 	interval  time.Duration
-	window    time.Duration
+	wait      time.Duration
 }
 
-// run resends the signal until the kernel is known to keep it or the window
-// elapses. kill is bound by the window, so a slow shim cannot hold run past
-// it.
+// send delivers the signal exactly once.
 //
-// It returns true if the signal is kept by the kernel, or if the window
-// elapsed without the process ever installing a disposition: resending to
-// a process that does not want the signal is pointless. It returns false if
-// ctx ended, the process is gone or a resend failed, in which case the
-// caller should allow a later request to send the signal again.
-func (r *stopSignalResender) run(ctx context.Context, bit uint64) bool {
-	windowCtx, cancel := context.WithTimeout(ctx, r.window)
+// The kernel discards a signal with default action that is sent to the init
+// process of a PID namespace before it has installed a disposition for it.
+// A disposition seen after the send cannot tell a delivered signal from a
+// discarded one, so the disposition is observed before sending: the signal
+// is held back until the process has a disposition for it, or until wait
+// elapses, whichever comes first. A process that is not a namespace init gets
+// the signal immediately.
+//
+// If the process state cannot be read, the signal is sent and release is
+// called, so that a later request can send it again. If ctx ends while the
+// signal is held back, nothing is sent and ctx.Err() is returned.
+func (s *stopSignalSender) send(ctx context.Context, bit uint64) error {
+	masks, err := s.readMasks()
+	if err != nil {
+		return s.sendUnverified(ctx)
+	}
+	if !masks.nsInit || masks.hasDisposition(bit) {
+		return s.kill(ctx)
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, s.wait)
 	defer cancel()
-
-	ticker := time.NewTicker(r.interval)
+	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
-
 	for {
 		select {
-		case <-ctx.Done():
-			return false
-		case <-windowCtx.Done():
-			return ctx.Err() == nil
+		case <-waitCtx.Done():
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			// No disposition appeared in time, send as before.
+			return s.kill(ctx)
 		case <-ticker.C:
 		}
-
-		masks, err := r.readMasks()
+		masks, err := s.readMasks()
 		if err != nil {
-			return false
+			return s.sendUnverified(ctx)
 		}
-		send, done := decideResend(masks, bit)
-		if send {
-			if err := r.kill(windowCtx); err != nil {
-				return false
-			}
-		}
-		if done {
-			return true
+		if masks.hasDisposition(bit) {
+			return s.kill(ctx)
 		}
 	}
 }
 
-// startStopSignalResend resends sig to the init process with the given pid in
-// the background if the process has no disposition (handler, block or ignore)
-// for it. It must be called after the initial signal was sent: no
-// disposition at that point means the kernel discarded the signal, while a
-// disposition means the signal landed and resending would deliver it twice.
-//
-// release is called when the signal may not have landed: the request context
-// ended or a resend failed. It is not called when the returned stop function
-// ends the loop, as the container stopped or the grace period is over.
-//
-// The returned function stops the resend loop and waits for it to finish.
-func startStopSignalResend(ctx context.Context, pid uint32, sig syscall.Signal, kill func(context.Context) error, release func()) (stop func()) {
-	bit, ok := signalBit(sig)
-	if !ok {
-		return func() {}
+// sendUnverified sends the signal when delivery cannot be verified and lets a
+// later request send it again.
+func (s *stopSignalSender) sendUnverified(ctx context.Context) error {
+	if err := s.kill(ctx); err != nil {
+		return err
 	}
-	masks, err := readProcSignalMasks(pid)
-	if err != nil || masks.hasDisposition(bit) {
-		return func() {}
-	}
+	s.release()
+	return nil
+}
 
-	r := &stopSignalResender{
+// sendStopSignal sends sig to the process with the given pid using kill, see
+// stopSignalSender.send. release is called when the signal may not have landed.
+func sendStopSignal(ctx context.Context, pid uint32, sig syscall.Signal, kill func(context.Context) error, release func(), wait time.Duration) error {
+	bit, ok := signalBit(sig)
+	if !ok || sig == syscall.SIGKILL {
+		return kill(ctx)
+	}
+	s := &stopSignalSender{
 		readMasks: func() (procSignalMasks, error) { return readProcSignalMasks(pid) },
 		kill:      kill,
-		interval:  stopSignalResendInterval,
-		window:    stopSignalResendWindow,
+		release:   release,
+		interval:  stopSignalPollInterval,
+		wait:      wait,
 	}
-	rctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if !r.run(rctx, bit) && (rctx.Err() == nil || ctx.Err() != nil) {
-			release()
-		}
-	}()
-	return func() {
-		cancel()
-		<-done
-	}
+	return s.send(ctx, bit)
 }

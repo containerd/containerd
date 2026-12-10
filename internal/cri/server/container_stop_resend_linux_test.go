@@ -51,7 +51,7 @@ func startHelperProcess(t *testing.T) uint32 {
 	return uint32(pid)
 }
 
-func TestStartStopSignalResend(t *testing.T) {
+func TestSendStopSignal(t *testing.T) {
 	okKill := func(kills *atomic.Int32) func(context.Context) error {
 		return func(context.Context) error {
 			kills.Add(1)
@@ -59,58 +59,42 @@ func TestStartStopSignalResend(t *testing.T) {
 		}
 	}
 
-	t.Run("keeps resending and stop does not release", func(t *testing.T) {
+	t.Run("process that is not a namespace init is signaled at once", func(t *testing.T) {
 		var kills, released atomic.Int32
-		stop := startStopSignalResend(context.Background(), startHelperProcess(t), syscall.SIGTERM,
-			okKill(&kills), func() { released.Add(1) })
-		require.Eventually(t, func() bool { return kills.Load() >= 2 }, 5*time.Second, 20*time.Millisecond)
-		stop()
-		assert.Zero(t, released.Load())
-	})
-
-	t.Run("request context cancelled releases", func(t *testing.T) {
-		var kills, released atomic.Int32
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		stop := startStopSignalResend(ctx, startHelperProcess(t), syscall.SIGTERM,
-			okKill(&kills), func() { released.Add(1) })
-		require.Eventually(t, func() bool { return kills.Load() >= 1 }, 5*time.Second, 20*time.Millisecond)
-		cancel()
-		stop()
-		assert.Equal(t, int32(1), released.Load())
-	})
-
-	t.Run("failed resend releases", func(t *testing.T) {
-		var kills, released atomic.Int32
-		stop := startStopSignalResend(context.Background(), startHelperProcess(t), syscall.SIGTERM,
-			func(context.Context) error {
-				kills.Add(1)
-				return errors.New("ttrpc: closed")
-			}, func() { released.Add(1) })
-		require.Eventually(t, func() bool { return released.Load() >= 1 }, 5*time.Second, 20*time.Millisecond)
-		stop()
-		assert.Equal(t, int32(1), released.Load())
+		start := time.Now()
+		err := sendStopSignal(context.Background(), startHelperProcess(t), syscall.SIGTERM,
+			okKill(&kills), func() { released.Add(1) }, 10*time.Second)
+		require.NoError(t, err)
 		assert.Equal(t, int32(1), kills.Load())
+		assert.Zero(t, released.Load())
+		assert.Less(t, time.Since(start), 5*time.Second)
 	})
 
-	t.Run("process that already catches the signal is left alone", func(t *testing.T) {
+	t.Run("process that already catches the signal is signaled at once", func(t *testing.T) {
 		// The Go runtime installs a handler for SIGTERM.
 		var kills, released atomic.Int32
-		stop := startStopSignalResend(context.Background(), uint32(os.Getpid()), syscall.SIGTERM,
-			okKill(&kills), func() { released.Add(1) })
-		time.Sleep(300 * time.Millisecond)
-		stop()
-		assert.Zero(t, kills.Load())
+		err := sendStopSignal(context.Background(), uint32(os.Getpid()), syscall.SIGTERM,
+			okKill(&kills), func() { released.Add(1) }, 10*time.Second)
+		require.NoError(t, err)
+		assert.Equal(t, int32(1), kills.Load())
 		assert.Zero(t, released.Load())
 	})
 
-	t.Run("unreadable process is left alone", func(t *testing.T) {
+	t.Run("unreadable process is signaled and the flag released", func(t *testing.T) {
 		var kills, released atomic.Int32
-		stop := startStopSignalResend(context.Background(), 0x7fffffff, syscall.SIGTERM,
-			okKill(&kills), func() { released.Add(1) })
-		time.Sleep(300 * time.Millisecond)
-		stop()
-		assert.Zero(t, kills.Load())
+		err := sendStopSignal(context.Background(), 0x7fffffff, syscall.SIGTERM,
+			okKill(&kills), func() { released.Add(1) }, 10*time.Second)
+		require.NoError(t, err)
+		assert.Equal(t, int32(1), kills.Load())
+		assert.Equal(t, int32(1), released.Load())
+	})
+
+	t.Run("failed kill is returned and the flag kept for the caller", func(t *testing.T) {
+		var released atomic.Int32
+		err := sendStopSignal(context.Background(), startHelperProcess(t), syscall.SIGTERM,
+			func(context.Context) error { return errors.New("ttrpc: closed") },
+			func() { released.Add(1) }, 10*time.Second)
+		assert.Error(t, err)
 		assert.Zero(t, released.Load())
 	})
 }

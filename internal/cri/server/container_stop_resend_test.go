@@ -74,170 +74,191 @@ func TestSignalBit(t *testing.T) {
 	assert.False(t, ok)
 }
 
-func TestDecideResend(t *testing.T) {
+func TestParseProcSignalMasksNSpid(t *testing.T) {
+	const masks = "SigBlk:\t0\nSigIgn:\t0\nSigCgt:\t0\n"
 	for _, test := range []struct {
-		desc        string
-		masks       procSignalMasks
-		expectSend  bool
-		expectDone  bool
-		expectDispo bool
+		desc   string
+		status string
+		expect bool
 	}{
-		{
-			desc:       "no handler yet keeps resending",
-			masks:      procSignalMasks{},
-			expectSend: true,
-		},
-		{
-			desc:       "unrelated signals do not count",
-			masks:      procSignalMasks{caught: 1 << 1, blocked: 1 << 2, ignored: 1 << 3},
-			expectSend: true,
-		},
-		{
-			desc:        "handler installed after the signal was discarded",
-			masks:       procSignalMasks{caught: sigTermBit},
-			expectSend:  true,
-			expectDone:  true,
-			expectDispo: true,
-		},
-		{
-			desc:        "ignored signal is never resent",
-			masks:       procSignalMasks{ignored: sigTermBit},
-			expectDone:  true,
-			expectDispo: true,
-		},
-		{
-			desc:        "blocked and pending signal lands on unblock",
-			masks:       procSignalMasks{blocked: sigTermBit, pending: sigTermBit},
-			expectDone:  true,
-			expectDispo: true,
-		},
-		{
-			desc:        "blocked but not pending needs a replacement",
-			masks:       procSignalMasks{blocked: sigTermBit},
-			expectSend:  true,
-			expectDone:  true,
-			expectDispo: true,
-		},
-		{
-			desc:        "blocked with a handler and pending",
-			masks:       procSignalMasks{blocked: sigTermBit, caught: sigTermBit, pending: sigTermBit},
-			expectDone:  true,
-			expectDispo: true,
-		},
+		{desc: "no NSpid line", status: masks},
+		{desc: "process in the initial namespace", status: "NSpid:\t4242\n" + masks},
+		{desc: "init of a nested namespace", status: "NSpid:\t4242\t1\n" + masks, expect: true},
+		{desc: "init of a doubly nested namespace", status: "NSpid:\t4242\t77\t1\n" + masks, expect: true},
+		{desc: "not the init of a nested namespace", status: "NSpid:\t4242\t7\n" + masks},
 	} {
 		t.Run(test.desc, func(t *testing.T) {
-			send, done := decideResend(test.masks, sigTermBit)
-			assert.Equal(t, test.expectSend, send, "send")
-			assert.Equal(t, test.expectDone, done, "done")
-			assert.Equal(t, test.expectDispo, test.masks.hasDisposition(sigTermBit), "hasDisposition")
+			m, err := parseProcSignalMasks([]byte(test.status))
+			require.NoError(t, err)
+			assert.Equal(t, test.expect, m.nsInit)
 		})
 	}
 }
 
-func newTestResender(seq []procSignalMasks, readErr, killErr error, window time.Duration) (*stopSignalResender, *atomic.Int32) {
-	var (
-		reads atomic.Int32
-		kills atomic.Int32
-	)
-	return &stopSignalResender{
-		readMasks: func() (procSignalMasks, error) {
-			if readErr != nil {
-				return procSignalMasks{}, readErr
-			}
-			i := int(reads.Add(1)) - 1
-			if i >= len(seq) {
-				i = len(seq) - 1
-			}
-			return seq[i], nil
-		},
-		kill: func(context.Context) error {
-			kills.Add(1)
-			return killErr
-		},
-		interval: 5 * time.Millisecond,
-		window:   window,
-	}, &kills
-}
+var errTestKill = errors.New("ttrpc: closed")
 
-func TestStopSignalResender(t *testing.T) {
+func TestStopSignalSender(t *testing.T) {
+	nsInit := func(m procSignalMasks) procSignalMasks {
+		m.nsInit = true
+		return m
+	}
 	for _, test := range []struct {
-		desc        string
-		seq         []procSignalMasks
-		readErr     error
-		killErr     error
-		window      time.Duration
-		cancelAfter time.Duration
-		expectKept  bool
-		expectKills func(n int32) bool
+		desc           string
+		seq            []procSignalMasks
+		readErrAt      int // 1-based index of the read that fails, 0 for none
+		killErr        error
+		wait           time.Duration
+		cancelAfter    time.Duration
+		expectErr      error
+		expectKills    int32
+		expectReleased int32
+		minReadsAtKill int32
 	}{
 		{
-			desc:        "handler installed on the second poll",
-			seq:         []procSignalMasks{{}, {caught: sigTermBit}},
-			window:      time.Minute,
-			expectKept:  true,
-			expectKills: func(n int32) bool { return n == 2 },
+			desc:           "not a namespace init is signaled at once",
+			seq:            []procSignalMasks{{}},
+			wait:           time.Minute,
+			expectKills:    1,
+			minReadsAtKill: 1,
 		},
 		{
-			desc:        "ignored signal is not resent",
-			seq:         []procSignalMasks{{ignored: sigTermBit}},
-			window:      time.Minute,
-			expectKept:  true,
-			expectKills: func(n int32) bool { return n == 0 },
+			desc:           "init that already catches the signal",
+			seq:            []procSignalMasks{nsInit(procSignalMasks{caught: sigTermBit})},
+			wait:           time.Minute,
+			expectKills:    1,
+			minReadsAtKill: 1,
 		},
 		{
-			desc:        "blocked and pending signal is not resent",
-			seq:         []procSignalMasks{{blocked: sigTermBit, pending: sigTermBit}},
-			window:      time.Minute,
-			expectKept:  true,
-			expectKills: func(n int32) bool { return n == 0 },
+			desc:           "init that ignores the signal",
+			seq:            []procSignalMasks{nsInit(procSignalMasks{ignored: sigTermBit})},
+			wait:           time.Minute,
+			expectKills:    1,
+			minReadsAtKill: 1,
 		},
 		{
-			desc:        "blocked but not pending signal is replaced once",
-			seq:         []procSignalMasks{{}, {blocked: sigTermBit}},
-			window:      time.Minute,
-			expectKept:  true,
-			expectKills: func(n int32) bool { return n == 2 },
+			desc:           "init that blocks the signal",
+			seq:            []procSignalMasks{nsInit(procSignalMasks{blocked: sigTermBit})},
+			wait:           time.Minute,
+			expectKills:    1,
+			minReadsAtKill: 1,
 		},
 		{
-			desc:        "window elapsed without a handler",
-			seq:         []procSignalMasks{{}},
-			window:      40 * time.Millisecond,
-			expectKept:  true,
-			expectKills: func(n int32) bool { return n >= 1 },
+			desc: "handler installed while the signal is held back",
+			seq: []procSignalMasks{
+				nsInit(procSignalMasks{}),
+				nsInit(procSignalMasks{}),
+				nsInit(procSignalMasks{caught: sigTermBit}),
+			},
+			wait:           time.Minute,
+			expectKills:    1,
+			minReadsAtKill: 3,
 		},
 		{
-			desc:        "caller context cancelled",
-			seq:         []procSignalMasks{{}},
-			window:      time.Hour,
+			desc: "signal blocked while the signal is held back",
+			seq: []procSignalMasks{
+				nsInit(procSignalMasks{}),
+				nsInit(procSignalMasks{blocked: sigTermBit}),
+			},
+			wait:           time.Minute,
+			expectKills:    1,
+			minReadsAtKill: 2,
+		},
+		{
+			desc:           "wait elapsed without a handler",
+			seq:            []procSignalMasks{nsInit(procSignalMasks{})},
+			wait:           40 * time.Millisecond,
+			expectKills:    1,
+			minReadsAtKill: 1,
+		},
+		{
+			desc:        "context cancelled while the signal is held back",
+			seq:         []procSignalMasks{nsInit(procSignalMasks{})},
+			wait:        time.Hour,
 			cancelAfter: 40 * time.Millisecond,
-			expectKept:  false,
-			expectKills: func(n int32) bool { return n >= 1 },
+			expectErr:   context.Canceled,
 		},
 		{
-			desc:        "process is gone",
-			readErr:     errors.New("no such process"),
-			window:      time.Minute,
-			expectKept:  false,
-			expectKills: func(n int32) bool { return n == 0 },
+			desc:           "initial read fails",
+			seq:            []procSignalMasks{nsInit(procSignalMasks{})},
+			readErrAt:      1,
+			wait:           time.Minute,
+			expectKills:    1,
+			expectReleased: 1,
+			minReadsAtKill: 1,
 		},
 		{
-			desc:        "resend fails",
-			seq:         []procSignalMasks{{}},
-			killErr:     errors.New("ttrpc: closed"),
-			window:      time.Minute,
-			expectKept:  false,
-			expectKills: func(n int32) bool { return n == 1 },
+			desc:           "read fails while the signal is held back",
+			seq:            []procSignalMasks{nsInit(procSignalMasks{})},
+			readErrAt:      3,
+			wait:           time.Minute,
+			expectKills:    1,
+			expectReleased: 1,
+			minReadsAtKill: 3,
+		},
+		{
+			desc:           "kill fails",
+			seq:            []procSignalMasks{{}},
+			killErr:        errTestKill,
+			wait:           time.Minute,
+			expectErr:      errTestKill,
+			expectKills:    1,
+			minReadsAtKill: 1,
+		},
+		{
+			desc:           "kill fails after a read failure",
+			seq:            []procSignalMasks{{}},
+			readErrAt:      1,
+			killErr:        errTestKill,
+			wait:           time.Minute,
+			expectErr:      errTestKill,
+			expectKills:    1,
+			minReadsAtKill: 1,
 		},
 	} {
 		t.Run(test.desc, func(t *testing.T) {
-			r, kills := newTestResender(test.seq, test.readErr, test.killErr, test.window)
+			var reads, kills, released, readsAtKill atomic.Int32
+			s := &stopSignalSender{
+				readMasks: func() (procSignalMasks, error) {
+					n := int(reads.Add(1))
+					if n == test.readErrAt {
+						return procSignalMasks{}, errors.New("no such process")
+					}
+					return test.seq[min(n, len(test.seq))-1], nil
+				},
+				kill: func(context.Context) error {
+					kills.Add(1)
+					readsAtKill.Store(reads.Load())
+					return test.killErr
+				},
+				release:  func() { released.Add(1) },
+				interval: 5 * time.Millisecond,
+				wait:     test.wait,
+			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			if test.cancelAfter > 0 {
 				time.AfterFunc(test.cancelAfter, cancel)
 			}
-			assert.Equal(t, test.expectKept, r.run(ctx, sigTermBit))
-			assert.True(t, test.expectKills(kills.Load()), "kills=%d", kills.Load())
+			err := s.send(ctx, sigTermBit)
+			if test.expectErr != nil {
+				assert.ErrorIs(t, err, test.expectErr)
+			} else {
+				assert.NoError(t, err)
+			}
+			assert.Equal(t, test.expectKills, kills.Load(), "kills")
+			assert.Equal(t, test.expectReleased, released.Load(), "released")
+			assert.GreaterOrEqual(t, readsAtKill.Load(), test.minReadsAtKill, "reads before the send")
 		})
 	}
+}
+
+func TestSendStopSignalKill(t *testing.T) {
+	// SIGKILL is sent at once, without looking at the process.
+	var kills, released atomic.Int32
+	err := sendStopSignal(context.Background(), 0x7fffffff, syscall.SIGKILL,
+		func(context.Context) error { kills.Add(1); return nil },
+		func() { released.Add(1) }, time.Minute)
+	assert.NoError(t, err)
+	assert.Equal(t, int32(1), kills.Load())
+	assert.Zero(t, released.Load())
 }

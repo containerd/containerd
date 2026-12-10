@@ -210,35 +210,32 @@ func (c *criService) stopContainer(ctx context.Context, container containerstore
 			sswt = atomic.CompareAndSwapUint32(container.IsStopSignaledWithTimeout, 0, 1)
 		}
 
+		sigTermCtx, sigTermCtxCancel := context.WithTimeout(ctx, timeout)
+		defer sigTermCtxCancel()
+
 		releaseStopSignal := func() {
 			if container.IsStopSignaledWithTimeout != nil {
 				atomic.StoreUint32(container.IsStopSignaledWithTimeout, 0)
 			}
 		}
-		stopResend := func() {}
-		defer func() { stopResend() }()
 
 		if sswt {
 			log.G(ctx).Infof("Stop container %q with signal %v", id, sig)
-			if err = task.Kill(ctx, sig); err != nil && !errdefs.IsNotFound(err) {
+			// The kernel discards a signal with default action sent to the init
+			// process of a PID namespace that has not installed a handler yet.
+			// Hold the signal back until it has one, within the stop timeout.
+			if err = sendStopSignal(ctx, task.Pid(), sig, func(ctx context.Context) error {
+				return task.Kill(ctx, sig)
+			}, releaseStopSignal, min(timeout, stopSignalWaitWindow)); err != nil && !errdefs.IsNotFound(err) {
 				// The signal was not sent, let a later request send it.
 				releaseStopSignal()
 				return fmt.Errorf("failed to stop container %q: %w", id, err)
 			}
-			// The kernel discards a signal with default action sent to the init
-			// process of a PID namespace. If the process has not installed a
-			// handler yet, keep sending the signal until it has one.
-			stopResend = startStopSignalResend(ctx, task.Pid(), sig, func(ctx context.Context) error {
-				return task.Kill(ctx, sig)
-			}, releaseStopSignal)
 		} else {
 			log.G(ctx).Infof("Skipping the sending of signal %v to container %q because a prior stop with timeout>0 request already sent the signal", sig, id)
 		}
 
-		sigTermCtx, sigTermCtxCancel := context.WithTimeout(ctx, timeout)
-		defer sigTermCtxCancel()
 		err = c.waitContainerStop(sigTermCtx, container)
-		stopResend()
 		if err == nil {
 			// Container stopped on first signal no need for SIGKILL
 			return nil
