@@ -261,11 +261,8 @@ func ensureShared(path string, lookupMount func(string) (mount.Info, error)) err
 	}
 
 	// Make sure source mount point is shared.
-	optsSplit := strings.SplitSeq(mountInfo.Optional, " ")
-	for opt := range optsSplit {
-		if strings.HasPrefix(opt, "shared:") {
-			return nil
-		}
+	if _, shared := mountInfo.PeerGroup(); shared {
+		return nil
 	}
 
 	return fmt.Errorf("path %q is mounted on %q but it is not a shared mount", path, mountInfo.Mountpoint)
@@ -277,14 +274,12 @@ func ensureSharedOrSlave(path string, lookupMount func(string) (mount.Info, erro
 	if err != nil {
 		return err
 	}
-	// Make sure source mount point is shared.
-	optsSplit := strings.SplitSeq(mountInfo.Optional, " ")
-	for opt := range optsSplit {
-		if strings.HasPrefix(opt, "shared:") {
-			return nil
-		} else if strings.HasPrefix(opt, "master:") {
-			return nil
-		}
+	// Make sure source mount point is shared or slave.
+	if _, shared := mountInfo.PeerGroup(); shared {
+		return nil
+	}
+	if _, slave := mountInfo.Master(); slave {
+		return nil
 	}
 	return fmt.Errorf("path %q is mounted on %q but it is not a shared or slave mount", path, mountInfo.Mountpoint)
 }
