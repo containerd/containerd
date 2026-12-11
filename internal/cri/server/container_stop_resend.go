@@ -1,3 +1,5 @@
+//go:build linux
+
 /*
    Copyright The containerd Authors.
 
@@ -193,7 +195,7 @@ func (s *stopSignalSender) sendUnverified(ctx context.Context) error {
 // stopSignalSender.send. release is called when the signal may not have landed.
 func sendStopSignal(ctx context.Context, pid uint32, sig syscall.Signal, kill func(context.Context) error, release func(), wait time.Duration) error {
 	bit, ok := signalBit(sig)
-	if !ok || sig == syscall.SIGKILL {
+	if !ok || sig == syscall.SIGKILL || sig == syscall.SIGSTOP || sig == syscall.SIGCONT {
 		return kill(ctx)
 	}
 	s := &stopSignalSender{

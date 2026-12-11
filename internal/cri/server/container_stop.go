@@ -202,20 +202,25 @@ func (c *criService) stopContainer(ctx context.Context, container containerstore
 			sig = sig2
 		}
 
+		sigTermCtx, sigTermCtxCancel := context.WithTimeout(ctx, timeout)
+		defer sigTermCtxCancel()
+
 		var sswt bool
 		if container.IsStopSignaledWithTimeout == nil {
 			log.G(ctx).Infof("unable to ensure stop signal %v was not sent twice to container %v", sig, id)
 			sswt = true
 		} else {
-			sswt = atomic.CompareAndSwapUint32(container.IsStopSignaledWithTimeout, 0, 1)
+			sswt = atomic.CompareAndSwapUint32(container.IsStopSignaledWithTimeout, stopSignalUnsent, stopSignalReserved)
+			if !sswt {
+				// Another request may still hold the signal back. If it gives
+				// up without sending, take over.
+				sswt = claimStopSignal(sigTermCtx, container.IsStopSignaledWithTimeout, container.Stopped(), stopSignalClaimInterval)
+			}
 		}
-
-		sigTermCtx, sigTermCtxCancel := context.WithTimeout(ctx, timeout)
-		defer sigTermCtxCancel()
 
 		releaseStopSignal := func() {
 			if container.IsStopSignaledWithTimeout != nil {
-				atomic.StoreUint32(container.IsStopSignaledWithTimeout, 0)
+				atomic.StoreUint32(container.IsStopSignaledWithTimeout, stopSignalUnsent)
 			}
 		}
 
@@ -230,6 +235,10 @@ func (c *criService) stopContainer(ctx context.Context, container containerstore
 				// The signal was not sent, let a later request send it.
 				releaseStopSignal()
 				return fmt.Errorf("failed to stop container %q: %w", id, err)
+			}
+			if container.IsStopSignaledWithTimeout != nil {
+				// Stays unsent if the signal was released as unverified.
+				atomic.CompareAndSwapUint32(container.IsStopSignaledWithTimeout, stopSignalReserved, stopSignalSent)
 			}
 		} else {
 			log.G(ctx).Infof("Skipping the sending of signal %v to container %q because a prior stop with timeout>0 request already sent the signal", sig, id)

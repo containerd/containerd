@@ -1,3 +1,5 @@
+//go:build linux
+
 /*
    Copyright The containerd Authors.
 
@@ -252,13 +254,20 @@ func TestStopSignalSender(t *testing.T) {
 	}
 }
 
-func TestSendStopSignalKill(t *testing.T) {
-	// SIGKILL is sent at once, without looking at the process.
-	var kills, released atomic.Int32
-	err := sendStopSignal(context.Background(), 0x7fffffff, syscall.SIGKILL,
-		func(context.Context) error { kills.Add(1); return nil },
-		func() { released.Add(1) }, time.Minute)
-	assert.NoError(t, err)
-	assert.Equal(t, int32(1), kills.Load())
-	assert.Zero(t, released.Load())
+func TestSendStopSignalImmediate(t *testing.T) {
+	// These signals are sent at once, without looking at the process.
+	for _, sig := range []syscall.Signal{syscall.SIGKILL, syscall.SIGSTOP, syscall.SIGCONT} {
+		t.Run(sig.String(), func(t *testing.T) {
+			var kills, released atomic.Int32
+			err := sendStopSignal(context.Background(), 0x7fffffff, sig,
+				func(context.Context) error {
+					kills.Add(1)
+					return nil
+				},
+				func() { released.Add(1) }, time.Minute)
+			assert.NoError(t, err)
+			assert.Equal(t, int32(1), kills.Load())
+			assert.Zero(t, released.Load())
+		})
+	}
 }
