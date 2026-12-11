@@ -114,7 +114,7 @@ var pushCommand = &cli.Command{
 			if local == "" {
 				local = ref
 			}
-			opts := []registry.Opt{registry.WithCredentials(ch), registry.WithHostDir(cmd.String("hosts-dir"))}
+			opts := []registry.Opt{registry.WithCredentials(ch), registry.WithHostDirs(cmd.StringSlice("hosts-dir"))}
 			if cmd.Bool("plain-http") {
 				opts = append(opts, registry.WithDefaultScheme("http"))
 			}
