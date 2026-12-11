@@ -660,3 +660,38 @@ func TestReadBlob_WithDescriptorData(t *testing.T) {
 		})
 	}
 }
+
+type abortTrackingIngester struct {
+	Ingester
+	IngestManager
+	aborted []string
+	writer  Writer
+}
+
+func (a *abortTrackingIngester) Writer(ctx context.Context, opts ...WriterOpt) (Writer, error) {
+	return a.writer, nil
+}
+
+func (a *abortTrackingIngester) Abort(ctx context.Context, ref string) error {
+	a.aborted = append(a.aborted, ref)
+	return nil
+}
+
+func TestWriteBlobAbortsIngestOnFailedPrecondition(t *testing.T) {
+	data := []byte("hello")
+	desc := ocispec.Descriptor{
+		Digest: digest.FromBytes([]byte("other")),
+		Size:   int64(len(data)),
+	}
+	fw := &fakeWriter{
+		Buffer: &bytes.Buffer{},
+		commitFunc: func() error {
+			return errdefs.ErrFailedPrecondition
+		},
+	}
+	ingester := &abortTrackingIngester{writer: fw}
+
+	err := WriteBlob(context.Background(), ingester, "test-ref", bytes.NewReader(data), desc)
+	assert.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+	assert.Equal(t, []string{"test-ref"}, ingester.aborted)
+}
