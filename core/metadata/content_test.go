@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -407,6 +408,73 @@ func TestIngestLeased(t *testing.T) {
 		t.Fatal("test-1 should not be leased after write")
 	} else if !errdefs.IsNotFound(err) {
 		t.Fatal("lease checked failed:", err)
+	}
+}
+
+func TestAbortIfSameRefKeepsNewerIngest(t *testing.T) {
+	ctx, db := testDB(t)
+	cs := db.ContentStore()
+	const ref = "gen-safe-ref"
+
+	w1, err := cs.Writer(ctx, content.WithRef(ref))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nw1 := w1.(*namespacedWriter)
+	if strings.Contains(nw1.bref, "/1/") {
+		nw1.Close()
+		t.Fatalf("expected legacy sequence 1 to be reserved, got %q", nw1.bref)
+	}
+	if err := nw1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate the first ingest being aborted and replaced by a newer ingest
+	// using the same ref before a delayed cleanup runs.
+	if err := cs.Abort(ctx, ref); err != nil {
+		t.Fatal(err)
+	}
+
+	w2, err := cs.Writer(ctx, content.WithRef(ref))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nw2 := w2.(*namespacedWriter)
+	if nw1.bref == nw2.bref {
+		nw2.Close()
+		t.Fatalf("expected distinct backend refs across recreated ingest, both got %q", nw1.bref)
+	}
+	payload := []byte("fresh-valid-data")
+	if _, err := nw2.Write(payload); err != nil {
+		nw2.Close()
+		t.Fatal(err)
+	}
+
+	if err := update(ctx, db, func(tx *bolt.Tx) error {
+		abortBackend, err := nw1.deleteIngestIfSameRef(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if abortBackend {
+			return errors.New("stale cleanup should not abort backend ingest")
+		}
+		return nil
+	}); err != nil {
+		nw2.Close()
+		t.Fatal(err)
+	}
+
+	if _, err := cs.Status(ctx, ref); err != nil {
+		nw2.Close()
+		t.Fatalf("expected replacement ingest status to remain immediately after stale cleanup, got %v", err)
+	}
+
+	// The newer ingest must still exist and commit cleanly.
+	if err := nw2.Commit(ctx, int64(len(payload)), digest.FromBytes(payload)); err != nil {
+		t.Fatalf("newer ingest should commit cleanly after stale cleanup, got %v", err)
+	}
+	if _, err := cs.Info(ctx, digest.FromBytes(payload)); err != nil {
+		t.Fatalf("expected newer blob to be present, got %v", err)
 	}
 }
 
