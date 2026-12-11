@@ -71,10 +71,10 @@ var (
 			Name:  "refresh",
 			Usage: "Refresh token for authorization server",
 		},
-		&cli.StringFlag{
+		&cli.StringSliceFlag{
 			Name: "hosts-dir",
 			// compatible with "/etc/docker/certs.d"
-			Usage: "Custom hosts configuration directory",
+			Usage: "Custom hosts configuration directories, searched in order",
 		},
 		&cli.StringFlag{
 			Name:  "tlscacert",
