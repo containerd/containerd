@@ -45,6 +45,12 @@ const (
 	// the uncompressed digest (diffID) of the layer being unpacked.
 	LabelSnapshotDiffID = "containerd.io/snapshot/diff-id"
 
+	// LabelSnapshotErofsRole is set by the unpacker on the extraction
+	// Prepare to the layer's org.erofs.role annotation, which marks how the
+	// layer is composed into the root filesystem (see the EROFS image layer
+	// format specification, §2.4). It is not set for a layer without a role.
+	LabelSnapshotErofsRole = "containerd.io/snapshot/erofs.role"
+
 	// LabelSnapshotUIDMapping is the label used for UID mappings
 	LabelSnapshotUIDMapping = "containerd.io/snapshot/uidmapping"
 	// LabelSnapshotGIDMapping is the label used for GID mappings

@@ -18,20 +18,26 @@ package client
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
+	"time"
 
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/diff"
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/images/usage"
+	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/internal/kmutex"
 	"github.com/containerd/containerd/v2/pkg/labels"
 	"github.com/containerd/containerd/v2/pkg/rootfs"
 	"github.com/containerd/errdefs"
+	"github.com/containerd/log"
 	"github.com/containerd/platforms"
 	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/identity"
@@ -338,9 +344,6 @@ func (i *image) Unpack(ctx context.Context, snapshotterName string, opts ...Unpa
 	var (
 		a  = i.client.DiffService()
 		cs = i.client.ContentStore()
-
-		chain    []digest.Digest
-		unpacked bool
 	)
 	snapshotterName, err = i.client.resolveSnapshotterName(ctx, snapshotterName)
 	if err != nil {
@@ -356,27 +359,20 @@ func (i *image) Unpack(ctx context.Context, snapshotterName string, opts ...Unpa
 		return err
 	}
 
-	for _, layer := range layers {
-		unpacked, err = rootfs.ApplyLayerWithOpts(ctx, layer, chain, sn, a, config.SnapshotOpts, config.ApplyOpts)
-		if err != nil {
-			return fmt.Errorf("apply layer error for %q: %w", i.Name(), err)
+	chain, err := applyLayers(ctx, layers, sn, a, config.SnapshotOpts, config.ApplyOpts, func(layer rootfs.Layer) error {
+		// Set the uncompressed label after the uncompressed
+		// digest has been verified through apply.
+		cinfo := content.Info{
+			Digest: layer.Blob.Digest,
+			Labels: map[string]string{
+				labels.LabelUncompressed: layer.Diff.Digest.String(),
+			},
 		}
-
-		if unpacked {
-			// Set the uncompressed label after the uncompressed
-			// digest has been verified through apply.
-			cinfo := content.Info{
-				Digest: layer.Blob.Digest,
-				Labels: map[string]string{
-					labels.LabelUncompressed: layer.Diff.Digest.String(),
-				},
-			}
-			if _, err := cs.Update(ctx, cinfo, "labels."+labels.LabelUncompressed); err != nil {
-				return err
-			}
-		}
-
-		chain = append(chain, layer.Diff.Digest)
+		_, err := cs.Update(ctx, cinfo, "labels."+labels.LabelUncompressed)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("apply layer error for %q: %w", i.Name(), err)
 	}
 
 	desc, err := i.i.Config(ctx, cs, i.platform)
@@ -413,12 +409,7 @@ func (i *image) getLayers(ctx context.Context, manifest ocispec.Manifest) ([]roo
 	}
 
 	// parse out the image layers from oci artifact layers
-	imageLayers := []ocispec.Descriptor{}
-	for _, ociLayer := range manifest.Layers {
-		if images.IsLayerType(ociLayer.MediaType) {
-			imageLayers = append(imageLayers, ociLayer)
-		}
-	}
+	imageLayers := images.RootFSLayers(manifest.Layers)
 	if len(diffIDs) != len(imageLayers) {
 		return nil, errors.New("mismatched image rootfs and manifest layers")
 	}
@@ -462,4 +453,109 @@ func (i *image) ContentStore() content.Store {
 
 func (i *image) Platform() platforms.MatchComparer {
 	return i.platform
+}
+
+// applyLayers applies layers in order and returns the chain of all of their
+// diff IDs. unpacked is called for each layer that was applied, as opposed to
+// already present.
+//
+// A skippable layer (see images.IsSkippableLayerType) is part of the chain
+// but gets no snapshot, so the next layer's snapshot is parented on the last
+// layer that has one.
+func applyLayers(ctx context.Context, layers []rootfs.Layer, sn snapshots.Snapshotter, a diff.Applier, opts []snapshots.Opt, applyOpts []diff.ApplyOpt, unpacked func(rootfs.Layer) error) ([]digest.Digest, error) {
+	var (
+		chain []digest.Digest
+		// parent is the chain of the last layer with a snapshot.
+		parent []digest.Digest
+	)
+	for _, layer := range layers {
+		if images.IsSkippableLayerType(layer.Blob.MediaType) {
+			chain = append(chain, layer.Diff.Digest)
+			continue
+		}
+
+		var (
+			applied bool
+			err     error
+		)
+		if len(parent) == len(chain) {
+			applied, err = rootfs.ApplyLayerWithOpts(ctx, layer, chain, sn, a, opts, applyOpts)
+		} else {
+			chainID := identity.ChainID(append(slices.Clip(chain), layer.Diff.Digest))
+			applied, err = applyLayerOnParent(ctx, layer, identity.ChainID(parent), chainID, sn, a, opts, applyOpts)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if applied {
+			if err := unpacked(layer); err != nil {
+				return nil, err
+			}
+		}
+
+		chain = append(chain, layer.Diff.Digest)
+		parent = chain
+	}
+	return chain, nil
+}
+
+// applyLayerOnParent applies layer into a snapshot named chainID on top of the
+// snapshot named parent, for a layer whose parent snapshot is not the ChainID
+// of the layers below it: the layer right after a skipped layer (see
+// images.IsSkippableLayerType). It returns false if the snapshot already
+// exists.
+func applyLayerOnParent(ctx context.Context, layer rootfs.Layer, parent, chainID digest.Digest, sn snapshots.Snapshotter, a diff.Applier, opts []snapshots.Opt, applyOpts []diff.ApplyOpt) (_ bool, retErr error) {
+	if _, err := sn.Stat(ctx, chainID.String()); err == nil {
+		return false, nil
+	} else if !errdefs.IsNotFound(err) {
+		return false, fmt.Errorf("failed to stat snapshot %s: %w", chainID, err)
+	}
+
+	var (
+		key    string
+		mounts []mount.Mount
+		err    error
+	)
+	for {
+		key = fmt.Sprintf(snapshots.UnpackKeyFormat, uniquePart(), chainID)
+		mounts, err = sn.Prepare(ctx, key, parent.String(), opts...)
+		if errdefs.IsAlreadyExists(err) {
+			// Try a different key
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("failed to prepare extraction snapshot %q: %w", key, err)
+		}
+		break
+	}
+	defer func() {
+		if retErr != nil {
+			if err := sn.Remove(ctx, key); err != nil {
+				log.G(ctx).WithError(err).WithField("key", key).Warn("extraction snapshot removal failed")
+			}
+		}
+	}()
+
+	d, err := a.Apply(ctx, layer.Blob, mounts, applyOpts...)
+	if err != nil {
+		return false, fmt.Errorf("failed to extract layer %s: %w", layer.Diff.Digest, err)
+	}
+	if d.Digest != layer.Diff.Digest {
+		return false, fmt.Errorf("wrong diff id calculated on extraction %q", d.Digest)
+	}
+	if err := sn.Commit(ctx, chainID.String(), key, opts...); err != nil {
+		if errdefs.IsAlreadyExists(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to commit snapshot %s: %w", key, err)
+	}
+	return true, nil
+}
+
+func uniquePart() string {
+	t := time.Now()
+	var b [3]byte
+	// Ignore read failures, just decreases uniqueness
+	rand.Read(b[:])
+	return fmt.Sprintf("%d-%s", t.Nanosecond(), base64.URLEncoding.EncodeToString(b[:]))
 }
