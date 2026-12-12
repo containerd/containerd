@@ -143,7 +143,7 @@ func (c *controllerLocal) Create(ctx context.Context, info sandbox.Sandbox, opts
 		}
 	}
 
-	unlock, err := c.shims.LockID(ctx, sandboxID)
+	unlock, err := c.shims.LockCreate(ctx, sandboxID)
 	if err != nil {
 		return err
 	}
