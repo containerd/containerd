@@ -142,6 +142,31 @@ func TestConfigureUnpackPlatforms(t *testing.T) {
 	}
 }
 
+func TestConfigureUnpackPlatformsSyncFs(t *testing.T) {
+	for _, syncFs := range []bool{false, true} {
+		t.Run(strconv.FormatBool(syncFs), func(t *testing.T) {
+			platform := platforms.DefaultSpec()
+			candidates := []*plugin.Registration{newTestDiffPlugin("usable", testApplier{}, nil, platform)}
+			ms, ic := newTestInitContext(t, map[string]snapshots.Snapshotter{"native": &testSnapshotter{}}, candidates)
+			config := transferConfig{
+				SyncFs: syncFs,
+				UnpackConfiguration: []unpackConfiguration{
+					{Platform: platforms.Format(platform), Snapshotter: "native"},
+				},
+			}
+			var lc local.TransferConfig
+			require.NoError(t, configureUnpackPlatforms(ic, ms, &config, &lc))
+			require.Len(t, lc.UnpackPlatforms, 1)
+
+			var applied diff.ApplyConfig
+			for _, opt := range lc.UnpackPlatforms[0].ApplyOpts {
+				require.NoError(t, opt(t.Context(), ocispec.Descriptor{}, &applied))
+			}
+			assert.Equal(t, syncFs, applied.SyncFs)
+		})
+	}
+}
+
 func TestTransferDescriptorURLMetric(t *testing.T) {
 	ctx := namespaces.WithNamespace(t.Context(), "default")
 

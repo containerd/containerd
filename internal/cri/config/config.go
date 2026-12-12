@@ -338,7 +338,8 @@ type ImageConfig struct {
 
 	// ImagePullWithSyncFs is an experimental setting. It's to force sync
 	// filesystem during unpacking to ensure that data integrity.
-	// TODO: Migrate to transfer service
+	// It only applies to local image pull. Transfer service pulls use the
+	// sync_fs setting of the transfer service plugin.
 	ImagePullWithSyncFs bool `toml:"image_pull_with_sync_fs" json:"imagePullWithSyncFs"`
 
 	// StatsCollectPeriod is the period (in seconds) of snapshots stats collection.
@@ -599,11 +600,6 @@ func CheckLocalImagePullConfigs(ctx context.Context, c *ImageConfig) {
 			Name:      "IgnoreDescriptorURLs",
 			IsPresent: func() bool { return c.IgnoreDescriptorURLs },
 			Reason:    "must be configured in transfer service plugin: plugins.\"io.containerd.transfer.v1.local\"",
-		},
-		{
-			Name:      "ImagePullWithSyncFs",
-			IsPresent: func() bool { return c.ImagePullWithSyncFs },
-			Reason:    "not supported with transfer service",
 		},
 	}
 
