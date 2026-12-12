@@ -231,6 +231,7 @@ func TestContainerStore(t *testing.T) {
 		assert.Equal(Container{}, c)
 		assert.Equal(errdefs.ErrNotFound, err)
 	}
+	assert.Nil(cs)
 
 	if selinux.GetEnabled() {
 		t.Logf("should have released all labels (requires -tag selinux)")
