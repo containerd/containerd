@@ -45,6 +45,15 @@ const (
 	// the uncompressed digest (diffID) of the layer being unpacked.
 	LabelSnapshotDiffID = "containerd.io/snapshot/diff-id"
 
+	// LabelSnapshotAllowStaged is set by an unpacker on the extraction Prepare
+	// to opt in to staged (read-only) snapshots populated directly by the
+	// snapshotter (for example from a layer content cache). When set to "true",
+	// the caller handles read-only mounts returned by Prepare by skipping Apply
+	// and committing the snapshot directly. Snapshotters must not return
+	// read-only staged extraction mounts unless this label is set to "true", so
+	// older clients that always call Apply keep receiving writable mounts.
+	LabelSnapshotAllowStaged = "containerd.io/snapshot/allow-staged"
+
 	// LabelSnapshotUIDMapping is the label used for UID mappings
 	LabelSnapshotUIDMapping = "containerd.io/snapshot/uidmapping"
 	// LabelSnapshotGIDMapping is the label used for GID mappings

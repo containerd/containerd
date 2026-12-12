@@ -24,6 +24,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/containerd/log"
@@ -250,72 +251,165 @@ func getUnprivilegedMountFlags(path string) (int, error) {
 }
 
 func doPrepareIDMappedOverlay(tmpDir string, lowerDirs []string, usernsFd int) (_ []string, _ func(), retErr error) {
-	commonDir, err := getCommonDirectory(lowerDirs)
+	roots, err := mountRootsFor(lowerDirs, tmpDir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to determine common parent: %w", err)
+		return nil, nil, fmt.Errorf("failed to determine lowerdir roots: %w", err)
 	}
 
-	tempRemountsLocation, err := os.MkdirTemp(tmpDir, "ovl-idmapped")
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create temporary overlay lowerdir mount location: %w", err)
+	type idMappedRoot struct {
+		tempDir string
+		mounted bool
 	}
-	cleanDir := func() {
-		if err := os.Remove(tempRemountsLocation); err != nil {
-			log.L.WithError(err).Infof("failed to remove idmapped directory")
-		}
-	}
-	defer func() {
-		if retErr != nil {
-			cleanDir()
-		}
-	}()
-
-	// IDMapMount the directory containing all the layers
-	if err := IDMapMountWithAttrs(commonDir, tempRemountsLocation, usernsFd, unix.MOUNT_ATTR_RDONLY, 0); err != nil {
-		return nil, nil, err
-	}
-
-	cleanMount := func() {
-		// Use the Unmount helper that does retries because there can be easily an open fd
-		// to the idmapped directory and when containerd forks to create a userns fd (maybe
-		// for another container), it will make the mount busy for a few ms.
-		err := UnmountRecursive(tempRemountsLocation, 0)
-		if err != nil {
-			log.L.WithError(err).Warnf("failed to unmount idmapped directory %s: %v", tempRemountsLocation, err)
-		}
-	}
-	defer func() {
-		if retErr != nil {
-			cleanMount()
-		}
-	}()
-
-	// Build new lower dir paths through the idmapped directory
-	tmpLowerDirs := buildIDMappedPaths(lowerDirs, commonDir, tempRemountsLocation)
+	var remounts []idMappedRoot
 
 	cleanup := func() {
-		cleanMount()
-		cleanDir()
+		for _, remount := range slices.Backward(remounts) {
+			if remount.mounted {
+				// Use the Unmount helper that does retries because there can be easily an open fd
+				// to the idmapped directory and when containerd forks to create a userns fd (maybe
+				// for another container), it will make the mount busy for a few ms.
+				if err := UnmountRecursive(remount.tempDir, 0); err != nil {
+					log.L.WithError(err).Warnf("failed to unmount idmapped directory %s: %v", remount.tempDir, err)
+				}
+			}
+			if err := os.Remove(remount.tempDir); err != nil {
+				log.L.WithError(err).Infof("failed to remove idmapped directory")
+			}
+		}
 	}
+	defer func() {
+		if retErr != nil {
+			cleanup()
+		}
+	}()
+
+	mounted := make(map[string]string) // root -> temporary idmapped mount dir
+	tmpLowerDirs := make([]string, len(lowerDirs))
+	for i, root := range roots {
+		tempRemountsLocation, ok := mounted[root]
+		if !ok {
+			tempRemountsLocation, err = os.MkdirTemp(tmpDir, "ovl-idmapped")
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to create temporary overlay lowerdir mount location: %w", err)
+			}
+			remounts = append(remounts, idMappedRoot{tempDir: tempRemountsLocation})
+
+			// IDMapMount the directory containing this root's layers
+			if err := IDMapMountWithAttrs(root, tempRemountsLocation, usernsFd, unix.MOUNT_ATTR_RDONLY, 0); err != nil {
+				return nil, nil, err
+			}
+			remounts[len(remounts)-1].mounted = true
+			mounted[root] = tempRemountsLocation
+		}
+
+		tmpLowerDirs[i] = buildIDMappedPaths([]string{path.Clean(lowerDirs[i])}, root, tempRemountsLocation)[0]
+	}
+
 	return tmpLowerDirs, cleanup, nil
 }
 
-// getCommonDirectory finds the common directory among the lowerDirs passed in.
-// "/" and "." are considered invalid common directories and are treated as error
-func getCommonDirectory(lowerDirs []string) (string, error) {
-	commonPrefix := longestCommonPrefix(lowerDirs)
-	if commonPrefix == "" {
-		return "", errors.New("no common prefix found")
+// mountRootsFor returns, for each lowerDir, the directory to idmap-mount so
+// layers from the same store share one temporary bind mount instead of
+// mounting every layer individually.
+//
+// Each layer picks the closest ancestor shared by at least 2 layers—itself,
+// its parent (1 level up), or its grandparent (2 levels up)—never climbing to
+// "/" or an ancestor of tmpDir. Standalone layers mount themselves directly.
+//
+// Example with mixed local and cached layers:
+//
+//	lowerDirs[0] = /var/lib/containerd/.../snapshots/12/fs -> roots[0] = /var/lib/containerd/.../snapshots
+//	lowerDirs[1] = /mnt/cache/snapshots/5/fs               -> roots[1] = /mnt/cache/snapshots
+//	lowerDirs[2] = /var/lib/containerd/.../snapshots/11/fs -> roots[2] = /var/lib/containerd/.../snapshots
+//	lowerDirs[3] = /mnt/cache/snapshots/1/fs               -> roots[3] = /mnt/cache/snapshots
+//
+// That yields 2 unique roots, so doPrepareIDMappedOverlay creates 2 temporary
+// idmapped bind mounts (one per store) and rewrites each layer in order.
+func mountRootsFor(lowerDirs []string, tmpDir string) ([]string, error) {
+	if len(lowerDirs) == 0 {
+		return nil, errors.New("no lower directories provided")
 	}
 
-	// Ensure the common prefix ends at a directory boundary
-	commonPrefix = path.Dir(commonPrefix)
-
-	if commonPrefix == "." || commonPrefix == "/" {
-		return "", fmt.Errorf("invalid common directory: %s", commonPrefix)
+	cleaned := make([]string, len(lowerDirs))
+	counts := make(map[string]int, len(lowerDirs)*3)
+	for i, d := range lowerDirs {
+		c, err := cleanLowerDir(d)
+		if err != nil {
+			return nil, err
+		}
+		cleaned[i] = c
+		counts[c]++
+		if p := validParent(c, tmpDir); p != "" {
+			counts[p]++
+			if gp := validParent(p, tmpDir); gp != "" {
+				counts[gp]++
+			}
+		}
 	}
 
-	return commonPrefix, nil
+	roots := make([]string, len(cleaned))
+	used := make(map[string]int)
+	for i, c := range cleaned {
+		root := c
+		if counts[c] == 1 {
+			if p := validParent(c, tmpDir); p != "" && counts[p] > 1 {
+				root = p
+			} else if gp := validParent(p, tmpDir); gp != "" && counts[gp] > 1 {
+				root = gp
+			}
+		}
+		roots[i] = root
+		used[root]++
+	}
+
+	// If every other layer under a shared root picked a closer ancestor, mount
+	// the lone remaining layer directly instead of its parent.
+	for i, r := range roots {
+		if used[r] == 1 {
+			roots[i] = cleaned[i]
+		}
+	}
+	return roots, nil
+}
+
+func cleanLowerDir(d string) (string, error) {
+	if d == "" {
+		return "", errors.New("empty lower directory")
+	}
+	cleaned := path.Clean(d)
+	if !path.IsAbs(cleaned) || cleaned == "/" {
+		return "", fmt.Errorf("invalid lower directory: %s", d)
+	}
+	return cleaned, nil
+}
+
+// validParent returns path.Dir(dir) unless dir is empty or its parent is "/"
+// or an ancestor of tmpDir.
+func validParent(dir, tmpDir string) string {
+	if dir == "" {
+		return ""
+	}
+	p := path.Dir(dir)
+	if p == "/" || isSameOrAncestor(p, tmpDir) {
+		return ""
+	}
+	return p
+}
+
+// isSameOrAncestor reports whether dir is equal to target or a parent directory
+// of target. Both paths must be clean absolute POSIX paths when non-empty.
+func isSameOrAncestor(dir, target string) bool {
+	if target == "" {
+		return false
+	}
+	target = path.Clean(target)
+	if !path.IsAbs(target) {
+		return false
+	}
+	if dir == "/" {
+		return true
+	}
+	return target == dir || strings.HasPrefix(target, dir+"/")
 }
 
 // buildIDMappedPaths constructs new lower directory paths through an idmapped mount of the commonDir.
