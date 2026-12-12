@@ -44,6 +44,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/content/testsuite"
@@ -91,6 +92,17 @@ func startTestServer(root string, ls local.LabelStore, opts ...grpc.ServerOption
 	if err != nil {
 		return nil, nil, err
 	}
+	s, stop, err := serveStore(backend, opts...)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.root = root
+	return s, stop, nil
+}
+
+// serveStore serves backend through the content service over gRPC on a unix
+// socket. It returns a function which stops the server.
+func serveStore(backend content.Store, opts ...grpc.ServerOption) (*testServer, func(), error) {
 	l, address, removeDir, err := listenLocal()
 	if err != nil {
 		return nil, nil, err
@@ -98,7 +110,6 @@ func startTestServer(root string, ls local.LabelStore, opts ...grpc.ServerOption
 
 	s := &testServer{
 		backend: backend,
-		root:    root,
 		address: address,
 		streams: map[string]int{},
 	}
@@ -1152,6 +1163,17 @@ type ttrpcContentService struct {
 	chunk int
 }
 
+func (s *ttrpcContentService) Cleanup(ctx context.Context, _ *contentapi.CleanupRequest) (*emptypb.Empty, error) {
+	c, ok := s.cs.(content.Cleaner)
+	if !ok {
+		return nil, errgrpc.ToGRPC(errdefs.ErrNotImplemented)
+	}
+	if err := c.Cleanup(ctx); err != nil {
+		return nil, errgrpc.ToGRPC(err)
+	}
+	return &emptypb.Empty{}, nil
+}
+
 func (s *ttrpcContentService) Info(ctx context.Context, req *contentapi.InfoRequest) (*contentapi.InfoResponse, error) {
 	info, err := s.cs.Info(ctx, digest.Digest(req.Digest))
 	if err != nil {
@@ -1234,6 +1256,168 @@ func TestRemoteReaderSlowConsumerTTRPC(t *testing.T) {
 	if !bytes.Equal(append(first, rest...), b) {
 		t.Fatal("unexpected content")
 	}
+}
+
+// cleanerStore is a content store implementing content.Cleaner.
+type cleanerStore struct {
+	content.Store
+	calls atomic.Int32
+	err   error
+}
+
+func (s *cleanerStore) Cleanup(context.Context) error {
+	s.calls.Add(1)
+	return s.err
+}
+
+// newCleanerStore returns a local content store whose Cleanup returns
+// cleanupErr.
+func newCleanerStore(t testing.TB, cleanupErr error) *cleanerStore {
+	t.Helper()
+	cs, err := local.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &cleanerStore{Store: cs, err: cleanupErr}
+}
+
+// grpcProxy returns a proxy content store connected over gRPC to a server
+// serving backend.
+func grpcProxy(t testing.TB, backend content.Store) content.Store {
+	t.Helper()
+	s, stop, err := serveStore(backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	return s.proxy(t)
+}
+
+// contentClientProxy returns a proxy content store created from a content
+// client connected over gRPC to a server serving backend.
+func contentClientProxy(t testing.TB, backend content.Store) content.Store {
+	t.Helper()
+	s, stop, err := serveStore(backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	conn, err := grpc.NewClient(dialer.DialAddress(s.address),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(dialer.ContextDialer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return NewContentStore(contentapi.NewContentClient(conn))
+}
+
+// ttrpcProxy returns a proxy content store connected over ttrpc to a server
+// serving backend.
+func ttrpcProxy(t testing.TB, backend content.Store) content.Store {
+	t.Helper()
+	l, address, removeDir, err := listenLocal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(removeDir)
+	srv, err := ttrpc.NewServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	contentapi.RegisterTTRPCContentService(srv, &ttrpcContentService{cs: backend})
+	go srv.Serve(context.Background(), l)
+	t.Cleanup(func() { srv.Close() })
+
+	// The dialer treats a context without a deadline as a zero timeout.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := dialer.ContextDialer(ctx, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := ttrpc.NewClient(conn)
+	t.Cleanup(func() { client.Close() })
+	return NewContentStore(client)
+}
+
+var cleanupTransports = []struct {
+	name  string
+	proxy func(testing.TB, content.Store) content.Store
+}{
+	{name: "GRPC", proxy: grpcProxy},
+	{name: "ContentClient", proxy: contentClientProxy},
+	{name: "TTRPC", proxy: ttrpcProxy},
+}
+
+func TestCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		check func(error) bool
+	}{
+		{name: "Success", check: func(err error) bool { return err == nil }},
+		{name: "Error", err: errdefs.ErrUnavailable, check: errdefs.IsUnavailable},
+	} {
+		for _, transport := range cleanupTransports {
+			t.Run(tc.name+transport.name, func(t *testing.T) {
+				backend := newCleanerStore(t, tc.err)
+				cs := transport.proxy(t, backend)
+
+				err := cs.(content.Cleaner).Cleanup(context.Background())
+				if !tc.check(err) {
+					t.Fatalf("Cleanup() = %v, unexpected error", err)
+				}
+				if n := backend.calls.Load(); n != 1 {
+					t.Fatalf("backend Cleanup called %d times, want 1", n)
+				}
+			})
+		}
+	}
+}
+
+// TestCleanupNotImplemented checks that Cleanup returns ErrNotImplemented when
+// the remote store releases deleted content in Delete.
+func TestCleanupNotImplemented(t *testing.T) {
+	for _, transport := range cleanupTransports {
+		t.Run(transport.name, func(t *testing.T) {
+			backend, err := local.NewStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			cs := transport.proxy(t, backend)
+			if err := cs.(content.Cleaner).Cleanup(context.Background()); !errdefs.IsNotImplemented(err) {
+				t.Fatalf("Cleanup() = %v, want ErrNotImplemented", err)
+			}
+		})
+	}
+
+	// A server built before Cleanup was added to the Content service does not
+	// have the method.
+	t.Run("ServerWithoutMethod", func(t *testing.T) {
+		backend := newCleanerStore(t, nil)
+		l, address, removeDir, err := listenLocal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(removeDir)
+		desc := contentapi.Content_ServiceDesc
+		desc.Methods = slices.DeleteFunc(slices.Clone(desc.Methods), func(m grpc.MethodDesc) bool {
+			return m.MethodName == "Cleanup"
+		})
+		srv := grpc.NewServer()
+		srv.RegisterService(&desc, contentserver.New(backend))
+		go srv.Serve(l)
+		t.Cleanup(srv.Stop)
+
+		cs := (&testServer{address: address}).proxy(t)
+		if err := cs.(content.Cleaner).Cleanup(context.Background()); !errdefs.IsNotImplemented(err) {
+			t.Fatalf("Cleanup() = %v, want ErrNotImplemented", err)
+		}
+		if n := backend.calls.Load(); n != 0 {
+			t.Fatalf("backend Cleanup called %d times, want 0", n)
+		}
+	})
 }
 
 // BenchmarkRead compares reading content through the proxy sequentially, as

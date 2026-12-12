@@ -44,6 +44,9 @@ type ContentClient interface {
 	// set.
 	List(ctx context.Context, in *ListContentRequest, opts ...grpc.CallOption) (Content_ListClient, error)
 	// Delete will delete the referenced object.
+	//
+	// The store may return before the object's resources are released, and
+	// release them in Cleanup.
 	Delete(ctx context.Context, in *DeleteContentRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// Read allows one to read an object based on the offset into the content.
 	//
@@ -78,6 +81,31 @@ type ContentClient interface {
 	// Abort cancels the ongoing write named in the request. Any resources
 	// associated with the write will be collected.
 	Abort(ctx context.Context, in *AbortRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	// Cleanup releases the resources of content deleted before the call,
+	// returning once they have been released. Resources of content deleted
+	// during the call may be left for a later call.
+	//
+	// A store which releases resources in Delete returns Unimplemented. A
+	// store implementing Cleanup may return from Delete before the resources
+	// are released, keeping the call fast while the caller holds locks.
+	// Delete still removes the content: a store may, for example, rename the
+	// blob to a path which only Cleanup uses and remove the renamed file
+	// there. Deleted content is never restored, and resources a failed
+	// Cleanup did not release are left for a later call.
+	//
+	// Garbage collection calls Cleanup only when it has removed unreferenced
+	// content. A store should itself release resources left from before it
+	// restarted, for example when it starts.
+	//
+	// Until the resources are released, the store must behave as though they
+	// were:
+	//   - Deleted content is not returned by Info, Read or List.
+	//   - Content with a deleted digest may be written and committed again, as
+	//     new content. Write must not report it as already existing, and
+	//     Cleanup must not release the new content.
+	//   - Deleted content does not become available again, including after the
+	//     store restarts or Cleanup fails.
+	Cleanup(ctx context.Context, in *CleanupRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 }
 
 type contentClient struct {
@@ -237,6 +265,15 @@ func (c *contentClient) Abort(ctx context.Context, in *AbortRequest, opts ...grp
 	return out, nil
 }
 
+func (c *contentClient) Cleanup(ctx context.Context, in *CleanupRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, "/containerd.services.content.v1.Content/Cleanup", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ContentServer is the server API for Content service.
 // All implementations must embed UnimplementedContentServer
 // for forward compatibility
@@ -260,6 +297,9 @@ type ContentServer interface {
 	// set.
 	List(*ListContentRequest, Content_ListServer) error
 	// Delete will delete the referenced object.
+	//
+	// The store may return before the object's resources are released, and
+	// release them in Cleanup.
 	Delete(context.Context, *DeleteContentRequest) (*emptypb.Empty, error)
 	// Read allows one to read an object based on the offset into the content.
 	//
@@ -294,6 +334,31 @@ type ContentServer interface {
 	// Abort cancels the ongoing write named in the request. Any resources
 	// associated with the write will be collected.
 	Abort(context.Context, *AbortRequest) (*emptypb.Empty, error)
+	// Cleanup releases the resources of content deleted before the call,
+	// returning once they have been released. Resources of content deleted
+	// during the call may be left for a later call.
+	//
+	// A store which releases resources in Delete returns Unimplemented. A
+	// store implementing Cleanup may return from Delete before the resources
+	// are released, keeping the call fast while the caller holds locks.
+	// Delete still removes the content: a store may, for example, rename the
+	// blob to a path which only Cleanup uses and remove the renamed file
+	// there. Deleted content is never restored, and resources a failed
+	// Cleanup did not release are left for a later call.
+	//
+	// Garbage collection calls Cleanup only when it has removed unreferenced
+	// content. A store should itself release resources left from before it
+	// restarted, for example when it starts.
+	//
+	// Until the resources are released, the store must behave as though they
+	// were:
+	//   - Deleted content is not returned by Info, Read or List.
+	//   - Content with a deleted digest may be written and committed again, as
+	//     new content. Write must not report it as already existing, and
+	//     Cleanup must not release the new content.
+	//   - Deleted content does not become available again, including after the
+	//     store restarts or Cleanup fails.
+	Cleanup(context.Context, *CleanupRequest) (*emptypb.Empty, error)
 	mustEmbedUnimplementedContentServer()
 }
 
@@ -327,6 +392,9 @@ func (UnimplementedContentServer) Write(Content_WriteServer) error {
 }
 func (UnimplementedContentServer) Abort(context.Context, *AbortRequest) (*emptypb.Empty, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Abort not implemented")
+}
+func (UnimplementedContentServer) Cleanup(context.Context, *CleanupRequest) (*emptypb.Empty, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method Cleanup not implemented")
 }
 func (UnimplementedContentServer) mustEmbedUnimplementedContentServer() {}
 
@@ -517,6 +585,24 @@ func _Content_Abort_Handler(srv interface{}, ctx context.Context, dec func(inter
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Content_Cleanup_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CleanupRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ContentServer).Cleanup(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/containerd.services.content.v1.Content/Cleanup",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ContentServer).Cleanup(ctx, req.(*CleanupRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Content_ServiceDesc is the grpc.ServiceDesc for Content service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -547,6 +633,10 @@ var Content_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Abort",
 			Handler:    _Content_Abort_Handler,
+		},
+		{
+			MethodName: "Cleanup",
+			Handler:    _Content_Cleanup_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

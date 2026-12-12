@@ -63,8 +63,9 @@ type Opt func(*proxyContentStore)
 // Readers then open blobs from the directory directly rather than receiving
 // them over the API, without asking the remote store first: the metadata
 // store in front of the proxy decides what content is available. The remote
-// store must remove a blob from the directory when it deletes it. Content
-// which cannot be opened locally is read over the API.
+// store must remove a blob from the directory when it deletes it, in Delete
+// even when it releases the blob's resources later in Cleanup. Content which
+// cannot be opened locally is read over the API.
 func WithLocalBlobs(blobs string) Opt {
 	return func(pcs *proxyContentStore) {
 		pcs.localBlobs = blobs
@@ -258,6 +259,15 @@ func (pcs *proxyContentStore) Abort(ctx context.Context, ref string) error {
 	return nil
 }
 
+// Cleanup asks the remote store to release the resources of deleted content.
+// It returns ErrNotImplemented when the remote store releases them in Delete.
+func (pcs *proxyContentStore) Cleanup(ctx context.Context) error {
+	if _, err := pcs.client.Cleanup(ctx, &contentapi.CleanupRequest{}); err != nil {
+		return errgrpc.ToNative(err)
+	}
+	return nil
+}
+
 func (pcs *proxyContentStore) negotiate(ctx context.Context, ref string, size int64, expected digest.Digest) (contentapi.TTRPCContent_WriteClient, int64, error) {
 	wrclient, err := pcs.client.Write(ctx)
 	if err != nil {
@@ -343,6 +353,10 @@ func (c convertClient) Write(ctx context.Context) (contentapi.TTRPCContent_Write
 
 func (c convertClient) Abort(ctx context.Context, req *contentapi.AbortRequest) (*emptypb.Empty, error) {
 	return c.ContentClient.Abort(ctx, req)
+}
+
+func (c convertClient) Cleanup(ctx context.Context, req *contentapi.CleanupRequest) (*emptypb.Empty, error) {
+	return c.ContentClient.Cleanup(ctx, req)
 }
 
 func infoToGRPC(info *content.Info) *contentapi.Info {
