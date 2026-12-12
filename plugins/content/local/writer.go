@@ -204,7 +204,10 @@ func (w *writer) DeferFinalize() {
 // clean up the associated resources.
 func (w *writer) Close() (err error) {
 	if w.fp != nil {
-		w.fp.Sync()
+		if err := w.fp.Sync(); err != nil {
+			w.fp.Close()
+			return fmt.Errorf("sync failed: %w", err)
+		}
 		err = w.fp.Close()
 		writeTimestampFile(filepath.Join(w.path, "updatedat"), w.updatedAt)
 		w.fp = nil
