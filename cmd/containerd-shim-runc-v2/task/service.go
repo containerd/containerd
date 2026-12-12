@@ -251,6 +251,20 @@ func (s *service) Create(ctx context.Context, r *taskAPI.CreateTaskRequest) (_ *
 	// After runc.Create(init), the container’s cgroup contains a paused init process.
 	// Therefore, we should start monitoring OOM events immediately after creation, in
 	// case the process goes OOM very quickly. Otherwise, we may encounter flaky cases
+	s.addToCgroupOOM(ctx, container)
+
+	// The following line cannot return an error as the only state in which that
+	// could happen would also cause the container.Pid() call above to
+	// nil-deference panic.
+	proc, _ := container.Process("")
+	handleStarted(container, proc)
+
+	return &taskAPI.CreateTaskResponse{
+		Pid: uint32(container.Pid()),
+	}, nil
+}
+
+func (s *service) addToCgroupOOM(ctx context.Context, container *runc.Container) {
 	switch cg := container.Cgroup().(type) {
 	case cgroup1.Cgroup:
 		if err := s.cg1oom.Add(container.ID, cg); err != nil {
@@ -274,16 +288,6 @@ func (s *service) Create(ctx context.Context, r *taskAPI.CreateTaskRequest) (_ *
 			log.G(ctx).WithError(err).WithField("container_id", container.ID).Error("failed to watch oom events")
 		}
 	}
-
-	// The following line cannot return an error as the only state in which that
-	// could happen would also cause the container.Pid() call above to
-	// nil-deference panic.
-	proc, _ := container.Process("")
-	handleStarted(container, proc)
-
-	return &taskAPI.CreateTaskResponse{
-		Pid: uint32(container.Pid()),
-	}, nil
 }
 
 func (s *service) RegisterTTRPC(server *ttrpc.Server) error {
@@ -313,6 +317,7 @@ func (s *service) Start(ctx context.Context, r *taskAPI.StartRequest) (*taskAPI.
 	s.lifecycleMu.Unlock()
 	defer cleanup()
 
+	cgroupBeforeStart := container.Cgroup()
 	p, err := container.Start(ctx, r)
 	if err != nil {
 		// If we failed to even start the process, s.runningExecs
@@ -328,6 +333,10 @@ func (s *service) Start(ctx context.Context, r *taskAPI.StartRequest) (*taskAPI.
 		}
 		handleStarted(container, p)
 		return nil, errgrpc.ToGRPC(err)
+	}
+
+	if cgroupBeforeStart == nil && container.Cgroup() != nil {
+		s.addToCgroupOOM(ctx, container)
 	}
 
 	switch r.ExecID {
