@@ -57,6 +57,11 @@ message RegistryResolver {
   // Stream ID to use for HTTP logs (when logs are streamed to client).
   // When empty, logs are written to containerd logs.
   string logs_stream = 6;
+
+  // host_dirs lists host configuration directories, searched in order.
+  // When set, it takes precedence over host_dir. Clients also set host_dir
+  // to host_dirs[0] for daemons that predate this field.
+  repeated string host_dirs = 7;
 }
 
 // AuthRequest is sent as a callback on a stream

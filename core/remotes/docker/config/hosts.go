@@ -303,6 +303,26 @@ func HostDirFromRoot(root string) func(string) (string, error) {
 	}
 }
 
+// HostDirFromRoots returns a function which finds a host directory
+// in the given roots, searched in order. Empty roots are skipped.
+func HostDirFromRoots(roots []string) func(string) (string, error) {
+	var rootfn []func(string) (string, error)
+	for _, root := range roots {
+		if root != "" {
+			rootfn = append(rootfn, HostDirFromRoot(root))
+		}
+	}
+	return func(host string) (dir string, err error) {
+		for _, fn := range rootfn {
+			dir, err = fn(host)
+			if (err != nil && !errdefs.IsNotFound(err)) || (dir != "") {
+				break
+			}
+		}
+		return
+	}
+}
+
 // hostDirectory converts ":port" to "_port_" in directory names
 func hostDirectory(host string) string {
 	idx := strings.LastIndex(host, ":")
