@@ -44,8 +44,9 @@ type Container struct {
 	IO *cio.ContainerIO
 	// StopCh is used to propagate the stop information of the container.
 	*store.StopCh
-	// IsStopSignaledWithTimeout the default is 0, and it is set to 1 after sending
-	// the signal once to avoid repeated sending of the signal.
+	// IsStopSignaledWithTimeout avoids repeated sending of the stop signal.
+	// It is 0 while the signal is not sent, 2 while a request has reserved
+	// the right to send it, and 1 once it was sent.
 	IsStopSignaledWithTimeout *uint32
 	// Stats contains (mutable) stats for the container
 	Stats *stats.ContainerStats
