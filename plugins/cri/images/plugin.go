@@ -143,6 +143,16 @@ func init() {
 						options.ImageFSPaths[rp.Snapshotter] = snapshotRoot(rp.Snapshotter)
 						log.L.Infof("Get image filesystem path %q for snapshotter %q", options.ImageFSPaths[rp.Snapshotter], rp.Snapshotter)
 					}
+					// Collect snapshot stats for the runtime's snapshotter too,
+					// so that ImageFsInfo reports its filesystem with real
+					// usage instead of a path only.
+					if _, ok := options.Snapshotters[rp.Snapshotter]; !ok {
+						if s, ok := allSnapshotters[rp.Snapshotter]; ok {
+							options.Snapshotters[rp.Snapshotter] = s
+						} else {
+							log.L.Warnf("Snapshotter %q of runtime %q not found, its image filesystem usage will not be collected", rp.Snapshotter, runtimeName)
+						}
+					}
 				}
 
 				// Left unset when runtime_platforms doesn't configure a platform.

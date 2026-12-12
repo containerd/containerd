@@ -222,6 +222,68 @@ func TestSnapshotterWithRef(t *testing.T) {
 	}
 }
 
+type cacheUsageSnapshotter struct {
+	snapshots.Snapshotter
+	usage  snapshots.Usage
+	pruned int64
+}
+
+func (s *cacheUsageSnapshotter) CacheUsage(ctx context.Context) (snapshots.Usage, error) {
+	return s.usage, nil
+}
+
+func (s *cacheUsageSnapshotter) Prune(ctx context.Context, bytes int64) (int64, error) {
+	s.pruned = bytes
+	return bytes / 2, nil
+}
+
+func TestSnapshotterCacheUsagePassThrough(t *testing.T) {
+	raw := &cacheUsageSnapshotter{
+		Snapshotter: NewTmpSnapshotter(),
+		usage:       snapshots.Usage{Size: 4096, Inodes: 3},
+	}
+	ctx, db := testDB(t,
+		withSnapshotter("cached", func(string) (snapshots.Snapshotter, error) {
+			return raw, nil
+		}),
+		withSnapshotter("plain", func(string) (snapshots.Snapshotter, error) {
+			return NewTmpSnapshotter(), nil
+		}),
+	)
+
+	cached, ok := db.Snapshotter("cached").(snapshots.CacheUsager)
+	if !ok {
+		t.Fatal("metadata snapshotter should implement snapshots.CacheUsager")
+	}
+	usage, err := cached.CacheUsage(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage != raw.usage {
+		t.Fatalf("expected usage %+v, got %+v", raw.usage, usage)
+	}
+
+	pruner, ok := db.Snapshotter("cached").(snapshots.Pruner)
+	if !ok {
+		t.Fatal("metadata snapshotter should implement snapshots.Pruner")
+	}
+	released, err := pruner.Prune(ctx, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw.pruned != 1000 || released != 500 {
+		t.Fatalf("expected prune of 1000 to release 500, got requested %d released %d", raw.pruned, released)
+	}
+
+	plain := db.Snapshotter("plain")
+	if _, err := plain.(snapshots.CacheUsager).CacheUsage(ctx); !errdefs.IsNotImplemented(err) {
+		t.Fatalf("expected not implemented for a snapshotter without cache usage, got %v", err)
+	}
+	if _, err := plain.(snapshots.Pruner).Prune(ctx, 1); !errdefs.IsNotImplemented(err) {
+		t.Fatalf("expected not implemented for a snapshotter without prune, got %v", err)
+	}
+}
+
 func TestFilterInheritedLabels(t *testing.T) {
 	tests := []struct {
 		labels   map[string]string

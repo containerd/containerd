@@ -345,6 +345,19 @@ type ImageConfig struct {
 	// StatsCollectPeriod is the period (in seconds) of snapshots stats collection.
 	StatsCollectPeriod int `toml:"stats_collect_period" json:"statsCollectPeriod"`
 
+	// IncludeSnapshotterCacheUsage adds the data a snapshotter keeps on the
+	// image filesystem outside of snapshots (for example the chunk and blob
+	// caches of lazy-pulling snapshotters) to the usage reported by
+	// ImageFsInfo. Only snapshotters that implement snapshots.CacheUsager
+	// and run inside the containerd process report such data; proxy
+	// snapshotters do not yet. The option changes reporting only: nothing in
+	// containerd releases these caches, and kubelet reclaims image
+	// filesystem space by removing images, which does not touch them. It is
+	// disabled by default because it changes what UsedBytes covers for
+	// consumers that compare it with image sizes, and because the extra
+	// bytes cannot be reclaimed through kubelet yet.
+	IncludeSnapshotterCacheUsage bool `toml:"include_snapshotter_cache_usage" json:"includeSnapshotterCacheUsage"`
+
 	// Uses client.Pull to pull images locally, instead of containerd's Transfer Service.
 	// By default it is set to false, i.e. use transfer service to pull images.
 	// When transfer service is used to pull images, pull related configs, like max_concurrent_downloads

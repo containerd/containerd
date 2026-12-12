@@ -387,6 +387,28 @@ type Cleaner interface {
 	Cleanup(ctx context.Context) error
 }
 
+// CacheUsager is an optional interface for snapshotters that keep data on
+// the image filesystem outside of snapshot directories, such as the chunk
+// and blob caches of lazy-pulling snapshotters. Usage attributes nothing to
+// that data, so callers that account for image filesystem consumption, for
+// example the CRI ImageFsInfo call, cannot see it without this interface.
+//
+// CacheUsage returns the total size and inode count of that data. It is
+// expected to be cheap enough to call periodically.
+type CacheUsager interface {
+	CacheUsage(ctx context.Context) (Usage, error)
+}
+
+// Pruner is an optional interface for snapshotters that can release data
+// reported by CacheUsager on request.
+//
+// Prune asks the snapshotter to release at least bytes from such caches
+// without affecting any snapshot. It returns the number of bytes actually
+// released, which may be less than requested or zero.
+type Pruner interface {
+	Prune(ctx context.Context, bytes int64) (int64, error)
+}
+
 // Opt allows setting mutable snapshot properties on creation
 type Opt func(info *Info) error
 
