@@ -40,19 +40,21 @@ func LoadBundle(ctx context.Context, root, id string) (*Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &Bundle{
+	return &Bundle{
 		ID:        id,
 		Path:      filepath.Join(root, ns, id),
 		Namespace: ns,
-	}
-	if err := b.adoptTracked(ctx); err != nil {
-		return nil, err
-	}
-	return b, nil
+	}, nil
 }
 
 // NewBundle returns a new bundle on disk
-func NewBundle(ctx context.Context, root, state, id string, spec typeurl.Any) (b *Bundle, err error) {
+func NewBundle(ctx context.Context, root, state, id string, spec typeurl.Any) (*Bundle, error) {
+	return newBundle(ctx, root, state, id, spec, false)
+}
+
+// newBundle creates a bundle. If replace is set, a bundle directory that
+// already exists is removed first, so the caller must know that it is not in use.
+func newBundle(ctx context.Context, root, state, id string, spec typeurl.Any, replace bool) (b *Bundle, err error) {
 	if err := identifiers.Validate(id); err != nil {
 		return nil, fmt.Errorf("invalid task id %s: %w", id, err)
 	}
@@ -67,23 +69,19 @@ func NewBundle(ctx context.Context, root, state, id string, spec typeurl.Any) (b
 		Path:      filepath.Join(state, ns, id),
 		Namespace: ns,
 	}
-	var (
-		paths   []string
-		created = b
-	)
+	var paths []string
 	defer func() {
 		if err != nil {
 			for _, d := range paths {
 				os.RemoveAll(d)
 			}
-			created.forget()
 		}
 	}()
 	// create state directory for the bundle
 	if err := os.MkdirAll(filepath.Dir(b.Path), 0711); err != nil {
 		return nil, err
 	}
-	if err := b.mkdir(ctx); err != nil {
+	if err := mkdirReplace(ctx, b.Path, 0700, replace); err != nil {
 		// os.IsExist does not unwrap, so a failed cleanup of a leftover does not
 		// match, though ENOTEMPTY would match errors.Is(err, os.ErrExist).
 		if os.IsExist(err) {
@@ -149,29 +147,14 @@ type Bundle struct {
 	Path string
 	// Namespace of the bundle
 	Namespace string
-
-	// gen identifies the create of this bundle, tracked only on Windows.
-	gen uint64 //nolint:unused // used only on Windows
 }
 
 // Delete a bundle atomically
 func (b *Bundle) Delete() error {
-	return b.deleteTracked(b.remove)
-}
-
-// remove removes the bundle and its work dir.
-func (b *Bundle) remove() error {
 	work, werr := resolveWorkLink(b.Path)
-	rootfs := filepath.Join(b.Path, "rootfs")
-	err := cleanRootfs(rootfs)
-	if err == nil {
-		err = b.removeDirs(work, werr)
+	if err := cleanRootfs(filepath.Join(b.Path, "rootfs")); err != nil {
+		return err
 	}
-	return err
-}
-
-// removeDirs removes the bundle directory and the work dir it links to.
-func (b *Bundle) removeDirs(work string, werr error) error {
 	err := atomicDelete(b.Path)
 	if err == nil {
 		if werr == nil {

@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 
@@ -38,6 +39,7 @@ import (
 	"github.com/containerd/containerd/v2/core/metadata"
 	"github.com/containerd/containerd/v2/core/runtime"
 	"github.com/containerd/containerd/v2/core/sandbox"
+	"github.com/containerd/containerd/v2/internal/kmutex"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	shimbinary "github.com/containerd/containerd/v2/pkg/shim"
 	"github.com/containerd/containerd/v2/pkg/timeout"
@@ -160,6 +162,7 @@ func NewShimManager(config *ManagerConfig) (*ShimManager, error) {
 		containerdTTRPCAddress: config.TTRPCAddress,
 		socketDir:              config.SocketDir,
 		shims:                  runtime.NewNSMap[ShimInstance](),
+		idLocks:                kmutex.New(),
 		events:                 config.Events,
 		containers:             config.Store,
 		env:                    config.ShimEnv,
@@ -178,6 +181,7 @@ type ShimManager struct {
 	containerdTTRPCAddress string
 	env                    []string
 	shims                  *runtime.NSMap[ShimInstance]
+	idLocks                kmutex.KeyedLocker
 	events                 *exchange.Exchange
 	containers             containers.Store
 	socketDir              string
@@ -199,6 +203,36 @@ func (m *ShimManager) Env() []string {
 	cp := make([]string, len(m.env))
 	copy(cp, m.env)
 	return cp
+}
+
+// LockID blocks until no other create or delete of the shim with the given ID
+// is in progress in the namespace of ctx, and returns the function that releases
+// it.
+func (m *ShimManager) LockID(ctx context.Context, id string) (func(), error) {
+	ns, err := namespaces.NamespaceRequired(ctx)
+	if err != nil {
+		return nil, err
+	}
+	key := ns + "/" + id
+	if err := m.idLocks.Lock(ctx, key); err != nil {
+		return nil, err
+	}
+	return func() { m.idLocks.Unlock(key) }, nil
+}
+
+// NewBundle creates the bundle for a new shim with the given ID, with the ID
+// locked by LockID. A bundle of an ID that has no shim is a leftover of a failed
+// delete, which Windows may not be able to remove while the old shim is still
+// exiting, so Windows replaces it.
+func (m *ShimManager) NewBundle(ctx context.Context, root, state, id string, spec typeurl.Any) (*Bundle, error) {
+	return m.newBundle(ctx, root, state, id, spec, goruntime.GOOS == "windows")
+}
+
+func (m *ShimManager) newBundle(ctx context.Context, root, state, id string, spec typeurl.Any, replace bool) (*Bundle, error) {
+	if _, err := m.shims.Get(ctx, id); err == nil {
+		return nil, fmt.Errorf("bundle for %s: %w", id, errdefs.ErrAlreadyExists)
+	}
+	return newBundle(ctx, root, state, id, spec, replace)
 }
 
 // Start launches a new shim instance
@@ -296,13 +330,12 @@ func (m *ShimManager) Start(ctx context.Context, id string, bundle *Bundle, opts
 		shim, err := loadShim(ctx, bundle, func() {
 			log.G(ctx).WithField("id", id).Info("shim disconnected")
 
+			cleanupAfterDeadShim(context.WithoutCancel(ctx), id, m.shims, m.events, b)
 			// Remove self from the runtime task list. Even though the cleanupAfterDeadShim()
 			// would publish taskExit event, but the shim.Delete() would always failed with ttrpc
 			// disconnect and there is no chance to remove this dead task from runtime task lists.
 			// Thus it's better to delete it here.
-			if cleanupAfterDeadShim(context.WithoutCancel(ctx), id, m.shims, m.events, b) {
-				m.shims.Delete(ctx, id)
-			}
+			m.shims.Delete(ctx, id)
 		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to load sandbox task %q: %w", opts.SandboxID, err)
@@ -372,13 +405,12 @@ func (m *ShimManager) startShim(ctx context.Context, bundle *Bundle, id string, 
 	shim, err := b.Start(ctx, typeurl.MarshalProto(topts), func() {
 		log.G(ctx).WithField("id", id).Info("shim disconnected")
 
+		cleanupAfterDeadShim(context.WithoutCancel(ctx), id, m.shims, m.events, b)
 		// Remove self from the runtime task list. Even though the cleanupAfterDeadShim()
 		// would publish taskExit event, but the shim.Delete() would always failed with ttrpc
 		// disconnect and there is no chance to remove this dead task from runtime task lists.
 		// Thus it's better to delete it here.
-		if cleanupAfterDeadShim(context.WithoutCancel(ctx), id, m.shims, m.events, b) {
-			m.shims.Delete(ctx, id)
-		}
+		m.shims.Delete(ctx, id)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("start failed: %w", err)

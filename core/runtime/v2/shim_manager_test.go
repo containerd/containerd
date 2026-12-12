@@ -17,10 +17,20 @@
 package v2
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	bootapi "github.com/containerd/containerd/api/runtime/bootstrap/v1"
+	"github.com/containerd/errdefs"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/containerd/containerd/v2/core/runtime"
+	"github.com/containerd/containerd/v2/internal/kmutex"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
 )
 
 // bootstrappedShimInstance is a ShimInstance that also implements
@@ -56,4 +66,50 @@ func TestSandboxShimExtensions(t *testing.T) {
 // capability protocol would not.
 type legacyShimInstance struct {
 	ShimInstance
+}
+
+func TestShimManagerLockID(t *testing.T) {
+	m := &ShimManager{idLocks: kmutex.New()}
+	ctx := namespaces.WithNamespace(context.Background(), "a")
+
+	unlock, err := m.LockID(ctx, "id")
+	require.NoError(t, err)
+
+	other, err := m.LockID(ctx, "other")
+	require.NoError(t, err, "other IDs must not wait")
+	other()
+	other, err = m.LockID(namespaces.WithNamespace(context.Background(), "b"), "id")
+	require.NoError(t, err, "other namespaces must not wait")
+	other()
+
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	_, err = m.LockID(short, "id")
+	require.ErrorIs(t, err, context.DeadlineExceeded, "the second request must wait for the first")
+
+	unlock()
+	unlock, err = m.LockID(ctx, "id")
+	require.NoError(t, err)
+	unlock()
+}
+
+func TestShimManagerNewBundleReplacesOnlyUnregisteredBundle(t *testing.T) {
+	ctx, root, state := bundleDirs(t)
+	m := &ShimManager{shims: runtime.NewNSMap[ShimInstance]()}
+	const id = "leftover"
+
+	b, err := m.newBundle(ctx, root, state, id, nil, true)
+	require.NoError(t, err)
+	live := filepath.Join(b.Path, "live")
+	require.NoError(t, os.WriteFile(live, []byte("x"), 0600))
+	require.NoError(t, m.shims.Add(ctx, &shim{bundle: b}))
+
+	_, err = m.newBundle(ctx, root, state, id, nil, true)
+	require.ErrorIs(t, err, errdefs.ErrAlreadyExists)
+	assert.FileExists(t, live, "the bundle of a registered shim must be left alone")
+
+	m.shims.Delete(ctx, id)
+	_, err = m.newBundle(ctx, root, state, id, nil, true)
+	require.NoError(t, err)
+	assert.NoFileExists(t, live, "the bundle of an unregistered shim is a leftover")
 }

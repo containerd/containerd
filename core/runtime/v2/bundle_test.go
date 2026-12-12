@@ -20,7 +20,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/containerd/containerd/v2/pkg/namespaces"
@@ -50,7 +49,7 @@ func failDelete(t *testing.T, b *Bundle) (release func()) {
 }
 
 // TestNewBundleRejectsExistingBundle verifies that a second create for the ID of
-// a live bundle fails and leaves that bundle alone.
+// a bundle fails and leaves that bundle alone.
 func TestNewBundleRejectsExistingBundle(t *testing.T) {
 	ctx, root, state := bundleDirs(t)
 	const id = "existing"
@@ -72,14 +71,11 @@ func TestNewBundleRejectsExistingBundle(t *testing.T) {
 	assert.NoError(t, err, "ID must be reusable once the bundle is deleted")
 }
 
-// TestNewBundleKeepsLeftoverOffWindows verifies that without reclaiming, a
-// leftover bundle keeps failing with "file exists" and is left alone.
-func TestNewBundleKeepsLeftoverOffWindows(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows replaces a leftover bundle")
-	}
+// TestNewBundleReplacesLeftoverBundle verifies that a bundle left behind by a
+// failed Delete is replaced when the caller allows it.
+func TestNewBundleReplacesLeftoverBundle(t *testing.T) {
 	ctx, root, state := bundleDirs(t)
-	const id = "no-reclaim"
+	const id = "leftover"
 
 	b, err := NewBundle(ctx, root, state, id, nil)
 	require.NoError(t, err)
@@ -88,26 +84,33 @@ func TestNewBundleKeepsLeftoverOffWindows(t *testing.T) {
 	require.NoError(t, os.WriteFile(stale, []byte("x"), 0600))
 
 	_, err = NewBundle(ctx, root, state, id, nil)
-	require.ErrorIs(t, err, errdefs.ErrAlreadyExists)
+	require.ErrorIs(t, err, errdefs.ErrAlreadyExists, "a leftover is kept unless the caller allows replacing it")
 	assert.FileExists(t, stale)
+
+	repl, err := newBundle(ctx, root, state, id, nil, true)
+	require.NoError(t, err)
+	assert.NoFileExists(t, stale)
+	_, err = os.Stat(filepath.Join(repl.Path, "work"))
+	assert.NoError(t, err, "work link of the new bundle must be kept")
 }
 
-// TestLoadedBundleDeletesCreatedBundle verifies that a bundle created in this
-// process can be deleted through a handle loaded afterwards.
-func TestLoadedBundleDeletesCreatedBundle(t *testing.T) {
+// TestNewBundleKeepsBusyLeftover verifies that a leftover bundle is not removed
+// through a rootfs that is still in use, and can be replaced once it is not.
+func TestNewBundleKeepsBusyLeftover(t *testing.T) {
 	ctx, root, state := bundleDirs(t)
-	const id = "create-load-delete"
+	const id = "busy-leftover"
 
 	b, err := NewBundle(ctx, root, state, id, nil)
 	require.NoError(t, err)
-	loaded, err := LoadBundle(ctx, state, id)
-	require.NoError(t, err)
+	release := failDelete(t, b)
 
-	require.NoError(t, loaded.Delete())
-	assert.NoDirExists(t, b.Path)
-	assert.NoDirExists(t, filepath.Join(root, namespaces.Default, id))
-	_, err = NewBundle(ctx, root, state, id, nil)
-	assert.NoError(t, err, "ID must be reusable once the bundle is deleted")
+	_, err = newBundle(ctx, root, state, id, nil, true)
+	require.ErrorContains(t, err, "failed to remove bundle rootfs")
+	assert.FileExists(t, filepath.Join(b.Path, "rootfs", "busy"))
+
+	release()
+	_, err = newBundle(ctx, root, state, id, nil, true)
+	assert.NoError(t, err)
 }
 
 // TestBundleDeleteWithStaleAtomicPath verifies that a removal left behind by an

@@ -157,7 +157,13 @@ func (m *TaskManager) ID() string {
 
 // Create launches new shim instance and creates new task
 func (m *TaskManager) Create(ctx context.Context, taskID string, opts runtime.CreateOpts) (_ runtime.Task, retErr error) {
-	bundle, err := NewBundle(ctx, m.root, m.state, taskID, opts.Spec)
+	unlock, err := m.manager.LockID(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	bundle, err := m.manager.NewBundle(ctx, m.root, m.state, taskID, opts.Spec)
 	if err != nil {
 		return nil, err
 	}
@@ -301,6 +307,12 @@ func (m *TaskManager) Tasks(ctx context.Context, all bool) ([]runtime.Task, erro
 
 // Delete deletes the task and shim instance
 func (m *TaskManager) Delete(ctx context.Context, taskID string) (*runtime.Exit, error) {
+	unlock, err := m.manager.LockID(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	shim, err := m.manager.shims.Get(ctx, taskID)
 	if err != nil {
 		return nil, err
