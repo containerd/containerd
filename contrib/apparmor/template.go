@@ -173,8 +173,8 @@ func generate(p *data, o io.Writer) error {
 	return t.Execute(o, p)
 }
 
-func load(path string) error {
-	out, err := aaParser("-Kr", path)
+func load(profile io.Reader) error {
+	out, err := aaParser(profile, "-Kr")
 	if err != nil {
 		return fmt.Errorf("parser error(%q): %w", strings.TrimSpace(out), err)
 	}
@@ -187,8 +187,10 @@ func macroExists(m string) bool {
 	return err == nil
 }
 
-func aaParser(args ...string) (string, error) {
-	out, err := exec.Command("apparmor_parser", args...).CombinedOutput() //nolint:gosec // G702: arguments are passed directly to a fixed executable.
+func aaParser(stdin io.Reader, args ...string) (string, error) {
+	cmd := exec.Command("apparmor_parser", args...) //nolint:gosec // G702: arguments are passed directly to a fixed executable.
+	cmd.Stdin = stdin
+	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
 

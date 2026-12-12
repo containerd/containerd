@@ -19,8 +19,10 @@ package server
 import (
 	"context"
 	"net"
+	goruntime "runtime"
 	"testing"
 
+	"github.com/containerd/errdefs"
 	"github.com/containerd/go-cni"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -251,6 +253,65 @@ func TestRunPodSandboxCgroupnsOptions(t *testing.T) {
 				},
 			})
 			assert.ErrorContains(t, err, "cgroup namespace options must not be set for sandbox")
+		})
+	}
+}
+
+func TestRunPodSandboxNetworkIsolation(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		podNetwork  runtime.PodNetwork
+		hostNetwork bool
+	}{
+		{
+			name:       "isolated pod network",
+			podNetwork: runtime.PodNetwork_POD_NETWORK_ISOLATED,
+		},
+		{
+			name:       "default pod network",
+			podNetwork: runtime.PodNetwork_POD_NETWORK_DEFAULT,
+		},
+		{
+			name:        "isolated host network",
+			podNetwork:  runtime.PodNetwork_POD_NETWORK_ISOLATED,
+			hostNetwork: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			networkMode := runtime.NamespaceMode_POD
+			if test.hostNetwork {
+				networkMode = runtime.NamespaceMode_NODE
+			}
+			c := newTestCRIService()
+			resp, err := c.RunPodSandbox(context.Background(), &runtime.RunPodSandboxRequest{
+				Config: &runtime.PodSandboxConfig{
+					Metadata:   &runtime.PodSandboxMetadata{Name: "name", Uid: "uid", Namespace: "ns"},
+					PodNetwork: test.podNetwork,
+					Linux: &runtime.LinuxPodSandboxConfig{
+						SecurityContext: &runtime.LinuxSandboxSecurityContext{
+							NamespaceOptions: &runtime.NamespaceOption{
+								Network: networkMode,
+								// Stop at the next validation instead of allocating sandbox resources.
+								CgroupnsOptions: &runtime.CgroupNamespace{Mode: runtime.NamespaceMode_POD},
+							},
+						},
+					},
+					Windows: &runtime.WindowsPodSandboxConfig{
+						SecurityContext: &runtime.WindowsSandboxSecurityContext{
+							HostProcess: test.hostNetwork,
+						},
+					},
+				},
+			})
+			require.Nil(t, resp)
+			// Darwin treats all sandboxes as host-network sandboxes.
+			if goruntime.GOOS != "linux" && goruntime.GOOS != "darwin" &&
+				test.podNetwork == runtime.PodNetwork_POD_NETWORK_ISOLATED && !test.hostNetwork {
+				require.ErrorIs(t, err, errdefs.ErrNotImplemented)
+				assert.ErrorContains(t, err, "network-isolated pod sandboxes are not supported on "+goruntime.GOOS)
+			} else {
+				assert.ErrorContains(t, err, "cgroup namespace options must not be set for sandbox")
+			}
 		})
 	}
 }

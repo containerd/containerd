@@ -19,9 +19,6 @@ package integration
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
@@ -33,13 +30,12 @@ import (
 
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/integration/images"
+	"github.com/containerd/containerd/v2/integration/internal/daemon"
 	snpkg "github.com/containerd/containerd/v2/pkg/snapshotters"
 	"github.com/containerd/containerd/v2/plugins"
 )
 
 func TestRuntimeHandlerUnpackWithSnapshotLabels(t *testing.T) {
-	workDir := t.TempDir()
-	cfgPath := filepath.Join(workDir, "config.toml")
 	cfg := `
 version = 3
 
@@ -58,27 +54,25 @@ version = 3
   runtime_type = "io.containerd.runc.v2"
   snapshotter = "erofs"
 `
-	require.NoError(t, os.WriteFile(cfgPath, []byte(cfg), 0o600))
+	ctrd := daemon.Run(t, daemon.Config{
+		Dir:        t.TempDir(),
+		Binary:     *containerdBin,
+		ConfigTOML: []byte(cfg),
+	}, daemon.CRIReady)
 
-	ctrd := newCtrdProc(t, *containerdBin, workDir, nil)
-	require.NoError(t, ctrd.isReady())
+	rSvc := newCRIRuntimeService(t, ctrd.Address())
+	iSvc := newCRIImageService(t, ctrd.Address())
 
-	rSvc := ctrd.criRuntimeService(t)
-	iSvc := ctrd.criImageService(t)
-
-	ctrdClient, err := containerd.New(ctrd.grpcAddress(), containerd.WithDefaultNamespace(k8sNamespace))
+	ctrdClient, err := containerd.New(ctrd.Address(), containerd.WithDefaultNamespace(k8sNamespace))
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Log("Dumping containerd config and logs due to test failure")
-			dumpFileContent(t, ctrd.configPath())
-			dumpFileContent(t, ctrd.logPath())
+			t.Log("Dumping containerd config due to test failure")
+			dumpFileContent(t, ctrd.ConfigPath())
 		}
 		assert.NoError(t, ctrdClient.Close())
 		cleanupPods(t, rSvc)
-		assert.NoError(t, ctrd.kill(syscall.SIGTERM))
-		assert.NoError(t, ctrd.wait(5*time.Minute))
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

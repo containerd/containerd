@@ -20,14 +20,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -40,6 +37,7 @@ import (
 	apitask "github.com/containerd/containerd/api/runtime/task/v3"
 	shimcore "github.com/containerd/containerd/v2/core/runtime/v2"
 	"github.com/containerd/containerd/v2/integration/images"
+	"github.com/containerd/containerd/v2/integration/internal/daemon"
 	"github.com/containerd/containerd/v2/integration/remote"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	shimbinary "github.com/containerd/containerd/v2/pkg/shim"
@@ -86,37 +84,30 @@ func runUpgradeTestCase(
 		// NOTE: Using t.TempDir() here is to ensure there are no leaky
 		// mountpoint after test completed.
 		workDir := t.TempDir()
-
-		t.Log("Install config for previous release")
-		previousReleaseCtrdConfig(t, previousReleaseBinDir, workDir)
 		const taskVersion = 3
 
 		t.Log("Starting the previous release's containerd")
-		previousCtrdBinPath := filepath.Join(previousReleaseBinDir, "bin", "containerd")
-		previousProc := newCtrdProc(t, previousCtrdBinPath, workDir, nil)
-
-		ctrdLogPath := previousProc.logPath()
-		t.Cleanup(func() {
-			dumpFileContent(t, ctrdLogPath)
-		})
-
-		require.NoError(t, previousProc.isReady())
+		ctrd := daemon.Run(t, daemon.Config{
+			Dir:        workDir,
+			Binary:     filepath.Join(previousReleaseBinDir, "bin", "containerd"),
+			ConfigTOML: previousReleaseCtrdConfig(previousReleaseBinDir),
+		}, daemon.CRIReady)
 
 		needToCleanup := true
 		t.Cleanup(func() {
 			if t.Failed() && needToCleanup {
 				t.Logf("Try to cleanup leaky pods")
-				cleanupPods(t, previousProc.criRuntimeService(t))
+				cleanupPods(t, newCRIRuntimeService(t, ctrd.Address()))
 			}
 		})
 
 		t.Log("Prepare pods for current release")
-		upgradeCaseFuncs, hookFunc := setupUpgradeVerifyCase(t, taskVersion, previousProc.criRuntimeService(t), previousProc.criImageService(t))
+		upgradeCaseFuncs, hookFunc := setupUpgradeVerifyCase(t, taskVersion,
+			newCRIRuntimeService(t, ctrd.Address()), newCRIImageService(t, ctrd.Address()))
 		needToCleanup = false
 
 		t.Log("Gracefully stop previous release's containerd process")
-		require.NoError(t, previousProc.kill(syscall.SIGTERM))
-		require.NoError(t, previousProc.wait(5*time.Minute))
+		require.NoError(t, stopCtrd(ctrd))
 
 		if hookFunc != nil {
 			t.Log("Run hook before upgrade")
@@ -125,34 +116,28 @@ func runUpgradeTestCase(
 
 		// Use new empty configuration so that we could use new shim
 		// binary to cleanup resources created by old shim binary.
-		t.Log("Install default config for current release")
-		currentReleaseCtrdDefaultConfig(t, workDir)
-
-		t.Log("Starting the current release's containerd")
-		currentProc := newCtrdProc(t, "containerd", workDir, nil)
-		require.NoError(t, currentProc.isReady())
+		t.Log("Starting the current release's containerd with default config")
+		ctrd.Update(func(cfg *daemon.Config) {
+			cfg.Binary = "containerd"
+			cfg.ConfigTOML = nil
+		})
+		require.NoError(t, startCtrd(ctrd))
 		t.Cleanup(func() {
 			t.Log("Cleanup all the pods")
-			cleanupPods(t, currentProc.criRuntimeService(t))
-
-			t.Log("Stopping current release's containerd process")
-			require.NoError(t, currentProc.kill(syscall.SIGTERM))
-			require.NoError(t, currentProc.wait(5*time.Minute))
+			cleanupPods(t, newCRIRuntimeService(t, ctrd.Address()))
 		})
 
 		for idx, upgradeCaseFunc := range upgradeCaseFuncs {
 			t.Logf("Verifing upgrade case %d", idx+1)
-			upgradeCaseFunc(t, currentProc.criRuntimeService(t), currentProc.criImageService(t))
+			upgradeCaseFunc(t, newCRIRuntimeService(t, ctrd.Address()), newCRIImageService(t, ctrd.Address()))
 
 			if idx == len(upgradeCaseFuncs)-1 {
 				break
 			}
 
 			t.Log("Gracefully restarting containerd process")
-			require.NoError(t, currentProc.kill(syscall.SIGTERM))
-			require.NoError(t, currentProc.wait(5*time.Minute))
-			currentProc = newCtrdProc(t, "containerd", workDir, nil)
-			require.NoError(t, currentProc.isReady())
+			require.NoError(t, stopCtrd(ctrd))
+			require.NoError(t, startCtrd(ctrd))
 		}
 	}
 }
@@ -745,21 +730,14 @@ func cleanupPods(t *testing.T, criRuntimeService *remote.RuntimeService) {
 	}
 }
 
-// currentReleaseCtrdDefaultConfig generates empty(default) config for current release.
-func currentReleaseCtrdDefaultConfig(t *testing.T, targetDir string) {
-	fileName := filepath.Join(targetDir, "config.toml")
-	err := os.WriteFile(fileName, []byte(""), 0600)
-	require.NoError(t, err, "failed to create config for current release")
-}
-
-// previousReleaseCtrdConfig generates containerd config with previous release
+// previousReleaseCtrdConfig returns containerd config with previous release
 // shim binary.
-func previousReleaseCtrdConfig(t *testing.T, previousReleaseBinDir, targetDir string) {
+func previousReleaseCtrdConfig(previousReleaseBinDir string) []byte {
 	// NOTE: Config version 3 is the oldest version understood by every
 	// release in the test matrix (see the configuration version table in
 	// RELEASES.md). Bump it once the matrix no longer includes a release
 	// predating the next version.
-	rawCfg := fmt.Sprintf(`
+	return fmt.Appendf(nil, `
 version = 3
 
 [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc]
@@ -767,15 +745,11 @@ version = 3
   runtime_path = "%s/bin/containerd-shim-runc-v2"
 `,
 		previousReleaseBinDir)
-
-	fileName := filepath.Join(targetDir, "config.toml")
-	err := os.WriteFile(fileName, []byte(rawCfg), 0600)
-	require.NoError(t, err, "failed to create config for previous release")
 }
 
-// criRuntimeService returns a CRI runtime client based on the grpc address.
-func (p *ctrdProc) criRuntimeService(t *testing.T) *remote.RuntimeService {
-	service, err := remote.NewRuntimeService(p.grpcAddress(), 1*time.Minute)
+// newCRIRuntimeService returns a CRI runtime client based on the grpc address.
+func newCRIRuntimeService(t *testing.T, address string) *remote.RuntimeService {
+	service, err := remote.NewRuntimeService(address, 1*time.Minute)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		assert.NoError(t, service.Close(context.Background()))
@@ -783,9 +757,9 @@ func (p *ctrdProc) criRuntimeService(t *testing.T) *remote.RuntimeService {
 	return service
 }
 
-// criImageService returns a CRI image client based on the grpc address.
-func (p *ctrdProc) criImageService(t *testing.T) *remote.ImageService {
-	service, err := remote.NewImageService(p.grpcAddress(), 1*time.Minute)
+// newCRIImageService returns a CRI image client based on the grpc address.
+func newCRIImageService(t *testing.T, address string) *remote.ImageService {
+	service, err := remote.NewImageService(address, 1*time.Minute)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		assert.NoError(t, service.Close(context.Background()))
@@ -793,137 +767,20 @@ func (p *ctrdProc) criImageService(t *testing.T) *remote.ImageService {
 	return service
 }
 
-// newCtrdProc is to start containerd process.
-func newCtrdProc(t *testing.T, ctrdBin string, ctrdWorkDir string, envs []string) *ctrdProc {
-	p := &ctrdProc{workDir: ctrdWorkDir}
-
-	var args []string
-	args = append(args, "--root", p.rootPath())
-	args = append(args, "--state", p.statePath())
-	args = append(args, "--address", p.grpcAddress())
-	args = append(args, "--config", p.configPath())
-	args = append(args, "--log-level", "debug")
-
-	f, err := os.OpenFile(p.logPath(), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0600)
-	require.NoError(t, err, "open log file %s", p.logPath())
-	t.Cleanup(func() { f.Close() })
-
-	cmd := exec.Command(ctrdBin, args...)
-	cmd.Env = append(os.Environ(), envs...)
-	cmd.Stdout = f
-	cmd.Stderr = f
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
-
-	p.cmd = cmd
-	p.waitBlock = make(chan struct{})
-	go func() {
-		// The PDeathSIG is based on the thread which forks the child
-		// process instead of the leader of thread group. Lock the
-		// thread just in case that the thread exits and causes unexpected
-		// SIGKILL to containerd.
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-
-		defer close(p.waitBlock)
-
-		require.NoError(t, p.cmd.Start(), "start containerd(%s)", ctrdBin)
-		assert.NoError(t, p.cmd.Wait())
-	}()
-	return p
-}
-
-// ctrdProc is used to control the containerd process's lifecycle.
-type ctrdProc struct {
-	// workDir has the following layout:
-	//
-	// - root  (dir)
-	// - state (dir)
-	// - containerd.sock (sock file)
-	// - config.toml (toml file, required)
-	// - containerd.log (log file, always open with O_APPEND)
-	workDir   string
-	cmd       *exec.Cmd
-	waitBlock chan struct{}
-}
-
-// kill is to send the signal to containerd process.
-func (p *ctrdProc) kill(sig syscall.Signal) error {
-	return p.cmd.Process.Signal(sig)
-}
-
-// wait is to wait for exit event of containerd process.
-func (p *ctrdProc) wait(to time.Duration) error {
-	var ctx = context.Background()
-	var cancel context.CancelFunc
-
-	if to > 0 {
-		ctx, cancel = context.WithTimeout(ctx, to)
-		defer cancel()
+func startCtrd(d *daemon.Daemon) error {
+	if err := d.Start(); err != nil {
+		return err
 	}
 
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-p.waitBlock:
-		return nil
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	return d.WaitReady(ctx, daemon.CRIReady)
 }
 
-// grpcAddress is to return containerd's address.
-func (p *ctrdProc) grpcAddress() string {
-	return filepath.Join(p.workDir, "containerd.sock")
-}
-
-// configPath is to return containerd's config file.
-func (p *ctrdProc) configPath() string {
-	return filepath.Join(p.workDir, "config.toml")
-}
-
-// rootPath is to return containerd's root path.
-func (p *ctrdProc) rootPath() string {
-	return filepath.Join(p.workDir, "root")
-}
-
-// statePath is to return containerd's state path.
-func (p *ctrdProc) statePath() string {
-	return filepath.Join(p.workDir, "state")
-}
-
-// logPath is to return containerd's log path.
-func (p *ctrdProc) logPath() string {
-	return filepath.Join(p.workDir, "containerd.log")
-}
-
-// isReady checks the containerd is ready or not.
-func (p *ctrdProc) isReady() error {
-	var (
-		service     *remote.RuntimeService
-		err         error
-		ticker      = time.NewTicker(1 * time.Second)
-		ctx, cancel = context.WithTimeout(context.Background(), 2*time.Minute)
-	)
-	defer func() {
-		cancel()
-		ticker.Stop()
-	}()
-
-	for {
-		select {
-		case <-ticker.C:
-			service, err = remote.NewRuntimeService(p.grpcAddress(), 5*time.Second)
-			if err != nil {
-				continue
-			}
-
-			if _, err = service.Status(); err != nil {
-				err = errors.Join(err, service.Close(context.Background()))
-				continue
-			}
-			return service.Close(context.Background())
-		case <-ctx.Done():
-			return fmt.Errorf("context deadline exceeded: %w", err)
-		}
-	}
+func stopCtrd(d *daemon.Daemon) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	return d.Stop(ctx)
 }
 
 // dumpFileContent dumps file content into t.Log.
