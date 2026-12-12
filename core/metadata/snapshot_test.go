@@ -457,3 +457,108 @@ func (s *tmpSnapshotter) Walk(ctx context.Context, fn snapshots.WalkFunc, fs ...
 func (s *tmpSnapshotter) Close() error {
 	return nil
 }
+
+// parentChainSnapshotter behaves like a remote snapshotter in parallel unpack:
+// the extraction Prepare carries no parent, so it looks up the parent through
+// the LabelSnapshotParentChainID label, and reports an existing target that is
+// committed on that parent as AlreadyExists.
+type parentChainSnapshotter struct {
+	*tmpSnapshotter
+}
+
+func (s *parentChainSnapshotter) Prepare(ctx context.Context, key, parent string, opts ...snapshots.Opt) ([]mount.Mount, error) {
+	var base snapshots.Info
+	for _, opt := range opts {
+		if err := opt(&base); err != nil {
+			return nil, err
+		}
+	}
+	target := base.Labels[snapshots.LabelSnapshotRef]
+	parentChainID := base.Labels[snapshots.LabelSnapshotParentChainID]
+	if parent == "" && target != "" && parentChainID != "" {
+		s.l.Lock()
+		for _, pname := range s.targets[parentChainID] {
+			for _, name := range s.targets[target] {
+				if s.snapshots[name].Parent == pname {
+					s.l.Unlock()
+					return nil, fmt.Errorf("found target on parent chain: %w", errdefs.ErrAlreadyExists)
+				}
+			}
+		}
+		s.l.Unlock()
+	}
+	return s.tmpSnapshotter.Prepare(ctx, key, parent, opts...)
+}
+
+// TestSnapshotterWithRefParentChainID verifies that a target the backend
+// reports as AlreadyExists for a Prepare without parent is found on the
+// parent named by LabelSnapshotParentChainID, and is linked to that parent
+// in the metadata store.
+func TestSnapshotterWithRefParentChainID(t *testing.T) {
+	ctx, db := testDB(t, withSnapshotter("remote", func(string) (snapshots.Snapshotter, error) {
+		return &parentChainSnapshotter{tmpSnapshotter: NewTmpSnapshotter().(*tmpSnapshotter)}, nil
+	}))
+	sn := db.Snapshotter("remote")
+
+	const (
+		chain0 = "chain0"
+		chain1 = "chain1"
+	)
+	layer0 := snapshots.WithLabels(map[string]string{
+		snapshots.LabelSnapshotRef: chain0,
+	})
+	layer1 := snapshots.WithLabels(map[string]string{
+		snapshots.LabelSnapshotRef:           chain1,
+		snapshots.LabelSnapshotParentChainID: chain0,
+	})
+
+	// Unpack the two layers sequentially in the first namespace, so the
+	// backend holds chain1 committed on chain0.
+	ctx1, _ := snapshotLease(ctx, t, db, "remote")
+	if _, err := sn.Prepare(ctx1, "extract-0", "", layer0); err != nil {
+		t.Fatal(err)
+	}
+	if err := sn.Commit(ctx1, chain0, "extract-0", layer0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sn.Prepare(ctx1, "extract-1", chain0, layer1); err != nil {
+		t.Fatal(err)
+	}
+	if err := sn.Commit(ctx1, chain1, "extract-1", layer1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unpack the same layers in parallel in a second namespace: neither
+	// Prepare carries a parent.
+	ctx2, leased2 := snapshotLease(namespaces.WithNamespace(ctx, "testing2"), t, db, "remote")
+	if _, err := sn.Prepare(ctx2, "extract-0", "", layer0); !errdefs.IsAlreadyExists(err) {
+		t.Fatalf("expected already exists error for %q, got %v", chain0, err)
+	}
+	if _, err := sn.Prepare(ctx2, "extract-1", "", layer1); !errdefs.IsAlreadyExists(err) {
+		t.Fatalf("expected already exists error for %q, got %v", chain1, err)
+	}
+	if !leased2(chain1) {
+		t.Errorf("no lease for %q", chain1)
+	}
+
+	info, err := sn.Stat(ctx2, chain1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Parent != chain0 {
+		t.Fatalf("expected %q to have parent %q, got %q", chain1, chain0, info.Parent)
+	}
+
+	// The parent records chain1 as its child, so it cannot be removed
+	// from under it.
+	if err := sn.Remove(ctx2, chain0); !errdefs.IsFailedPrecondition(err) {
+		t.Fatalf("expected failed precondition removing parent %q, got %v", chain0, err)
+	}
+
+	// Without the parent in the namespace, the target is not found, as
+	// before.
+	ctx3 := namespaces.WithNamespace(ctx, "testing3")
+	if _, err := sn.Prepare(ctx3, "extract-1", "", layer1); !errdefs.IsNotFound(err) {
+		t.Fatalf("expected not found error for %q without its parent, got %v", chain1, err)
+	}
+}
