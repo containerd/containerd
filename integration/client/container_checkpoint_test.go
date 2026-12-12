@@ -20,6 +20,7 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -28,10 +29,15 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
+	cgroup1stats "github.com/containerd/cgroups/v3/cgroup1/stats"
+	cgroup2stats "github.com/containerd/cgroups/v3/cgroup2/stats"
+	apievents "github.com/containerd/containerd/api/events"
 	. "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/oci"
+	"github.com/containerd/typeurl/v2"
 )
 
 const (
@@ -589,4 +595,208 @@ func TestCheckpointOnPauseStatus(t *testing.T) {
 	}
 
 	<-statusC
+}
+
+// TestCheckpointRestoreMetrics checks that a task restored from a checkpoint
+// reports cgroup metrics, like a task that was started normally.
+func TestCheckpointRestoreMetrics(t *testing.T) {
+	if !supportsCriu {
+		t.Skip("system does not have criu installed")
+	}
+	client, err := newClient(t, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	ctx, cancel := testContext(t)
+	defer cancel()
+	id := t.Name()
+
+	container, task, statusC := checkpointAndRestore(ctx, t, client, id, testCheckpointName+"metrics", longCommand)
+	defer container.Delete(ctx, WithSnapshotCleanup)
+	defer task.Delete(ctx, WithProcessKill)
+
+	metric, err := task.Metrics(ctx)
+	if err != nil {
+		t.Fatalf("failed to get metrics of restored task: %v", err)
+	}
+	data, err := typeurl.UnmarshalAny(metric.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var usage uint64
+	switch m := data.(type) {
+	case *cgroup2stats.Metrics:
+		usage = m.GetMemory().GetUsage()
+	case *cgroup1stats.Metrics:
+		usage = m.GetMemory().GetUsage().GetUsage()
+	default:
+		t.Fatalf("unexpected metrics type %T", data)
+	}
+	if usage == 0 {
+		t.Fatal("restored task reports zero memory usage")
+	}
+
+	if err := task.Kill(ctx, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	<-statusC
+}
+
+// TestCheckpointRestoreOOMEvent checks that an OOM kill inside a task restored
+// from a checkpoint is published as a /tasks/oom event, like it is for a task
+// that was started normally.
+func TestCheckpointRestoreOOMEvent(t *testing.T) {
+	if !supportsCriu {
+		t.Skip("system does not have criu installed")
+	}
+	client, err := newClient(t, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	ctx, cancel := testContext(t)
+	defer cancel()
+	id := t.Name()
+
+	const limit = 32 * 1024 * 1024
+	container, task, statusC := checkpointAndRestore(ctx, t, client, id, testCheckpointName+"oom",
+		longCommand, oci.WithMemoryLimit(limit), oci.WithMemorySwap(limit))
+	defer container.Delete(ctx, WithSnapshotCleanup)
+	defer task.Delete(ctx, WithProcessKill)
+
+	// Subscribe before triggering the OOM so the event can't be missed.
+	eventCh, errCh := client.EventService().Subscribe(ctx, `topic=="/tasks/oom"`)
+
+	// Exec a process that needs more memory than the limit: dd allocates and
+	// fills a buffer of bs bytes. It runs in the task's cgroup, so the kernel
+	// OOM-kills it while the init process keeps running.
+	spec, err := container.Spec(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pspec := spec.Process
+	withExecArgs(pspec, "dd", "if=/dev/zero", "of=/dev/null", "bs=64M", "count=1")
+	process, err := task.Exec(ctx, "oom", pspec, empty())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer process.Delete(ctx)
+	execStatusC, err := process.Wait(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case st := <-execStatusC:
+		if code := st.ExitCode(); code != 128+uint32(syscall.SIGKILL) {
+			t.Fatalf("expected the exec process to be OOM-killed (exit 137), got exit code %d", code)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("exec process did not exit")
+	}
+
+	// The OOM event can arrive shortly before or after the exit event.
+	timeout := time.After(10 * time.Second)
+	for gotOOM := false; !gotOOM; {
+		select {
+		case env := <-eventCh:
+			v, err := typeurl.UnmarshalAny(env.Event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e, ok := v.(*apievents.TaskOOM); ok && e.ContainerID == id {
+				gotOOM = true
+			}
+		case err := <-errCh:
+			t.Fatalf("event subscription failed: %v", err)
+		case <-timeout:
+			t.Fatal("no /tasks/oom event for the restored task")
+		}
+	}
+
+	if err := task.Kill(ctx, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	<-statusC
+}
+
+// checkpointAndRestore creates a container with the given spec options and
+// starts its task. It then checkpoints the task and stops it, deletes the
+// task and container, restores the container from the checkpoint, and starts
+// a new task from it. The caller must delete the returned task and container.
+func checkpointAndRestore(ctx context.Context, t *testing.T, client *Client, id, checkpointName string, specOpts ...oci.SpecOpts) (Container, Task, <-chan ExitStatus) {
+	t.Helper()
+
+	image, err := client.GetImage(ctx, testImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	container, err := client.NewContainer(ctx, id,
+		WithNewSnapshot(id, image),
+		WithNewSpec(append([]oci.SpecOpts{oci.WithImageConfig(image)}, specOpts...)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := container.NewTask(ctx, empty())
+	if err != nil {
+		container.Delete(ctx, WithSnapshotCleanup)
+		t.Fatal(err)
+	}
+	statusC, err := task.Wait(ctx)
+	if err != nil {
+		task.Delete(ctx, WithProcessKill)
+		container.Delete(ctx, WithSnapshotCleanup)
+		t.Fatal(err)
+	}
+	if err := task.Start(ctx); err != nil {
+		task.Delete(ctx, WithProcessKill)
+		container.Delete(ctx, WithSnapshotCleanup)
+		t.Fatal(err)
+	}
+
+	checkpoint, err := container.Checkpoint(ctx, checkpointName,
+		// WithCheckpointTaskExit only sets an option, so it must come before
+		// WithCheckpointTask, which does the checkpoint.
+		WithCheckpointRuntime, WithCheckpointRW, WithCheckpointTaskExit, WithCheckpointTask)
+	if err != nil {
+		task.Delete(ctx, WithProcessKill)
+		container.Delete(ctx, WithSnapshotCleanup)
+		t.Fatal(err)
+	}
+	<-statusC
+
+	if _, err := task.Delete(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := container.Delete(ctx, WithSnapshotCleanup); err != nil {
+		t.Fatal(err)
+	}
+
+	container, err = client.Restore(ctx, id, checkpoint,
+		WithRestoreImage, WithRestoreSpec, WithRestoreRuntime, WithRestoreRW)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err = container.NewTask(ctx, empty(), WithTaskCheckpoint(checkpoint))
+	if err != nil {
+		container.Delete(ctx, WithSnapshotCleanup)
+		t.Fatal(err)
+	}
+	statusC, err = task.Wait(ctx)
+	if err != nil {
+		task.Delete(ctx, WithProcessKill)
+		container.Delete(ctx, WithSnapshotCleanup)
+		t.Fatal(err)
+	}
+	if err := task.Start(ctx); err != nil {
+		task.Delete(ctx, WithProcessKill)
+		container.Delete(ctx, WithSnapshotCleanup)
+		t.Fatal(err)
+	}
+	return container, task, statusC
 }
