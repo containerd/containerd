@@ -109,6 +109,20 @@ ISD-->S
 
 ```
 
+An image pull through the local transfer service follows these steps.
+
+1. The client sends a pull request to the transfer service. To receive progress
+   updates, it first opens a stream with the streaming service and includes the
+   stream ID in the request.
+2. If the request includes a stream ID, the transfer service looks up the
+   stream and sends progress updates through it.
+3. The registry source uses a resolver to locate and fetch the image from the
+   remote registry. The transfer service writes the fetched content to the
+   content store.
+4. When unpacking is requested, the transfer service unpacks the layers from
+   the content store through the snapshotter. The image store destination then
+   records the image in the image store.
+
 ## Streaming
 
 Streaming is used by the transfer service to send or receive data streams as part of an operation as well as to handle callbacks (synchronous or asynchronous). The streaming protocol should be invisible to the client Go interface. Object types such as funcs, readers, and writers can be transparently converted to the streaming protocol when going over RPC. The client and server interface can remain unchanged while the proto marshaling and unmarshaling need to be aware of the streaming protocol and have access to the stream manager. Streams are created by clients using the client side stream manager and sent via proto RPC as string stream identifiers. Server implementations of services can lookup the streams by the stream identifier using the server side stream manager.
