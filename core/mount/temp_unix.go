@@ -32,13 +32,30 @@ func SetTempMountLocation(root string) error {
 		return err
 	}
 	// We need to pass canonicalized path to mountinfo.PrefixFilter in CleanupTempMounts
-	tempMountLocation, err = CanonicalizePath(root)
-	return err
+	canonical, err := CanonicalizePath(root)
+	if err != nil {
+		return err
+	}
+
+	tempMountMu.Lock()
+	defer tempMountMu.Unlock()
+	tempMountLocation = canonical
+	isolateTempMountLocation(canonical)
+	return nil
+}
+
+// UnmountTempMountLocation unmounts the temporary mount location if it was
+// self-mounted by SetTempMountLocation.
+func UnmountTempMountLocation() error {
+	tempMountMu.Lock()
+	defer tempMountMu.Unlock()
+	return unmountTempMountLocation()
 }
 
 // CleanupTempMounts all temp mounts and remove the directories
 func CleanupTempMounts(flags int) (warnings []error, err error) {
-	mounts, err := mountinfo.GetMounts(mountinfo.PrefixFilter(tempMountLocation))
+	loc := getTempMountLocation()
+	mounts, err := mountinfo.GetMounts(mountinfo.PrefixFilter(loc))
 	if err != nil {
 		return nil, err
 	}
@@ -48,6 +65,11 @@ func CleanupTempMounts(flags int) (warnings []error, err error) {
 		return len(mounts[i].Mountpoint) > len(mounts[j].Mountpoint)
 	})
 	for _, mount := range mounts {
+		// Never unmount or remove the temp mount root itself (e.g. when it is
+		// isolated as its own mount point on Linux).
+		if mount.Mountpoint == loc {
+			continue
+		}
 		if err := UnmountAll(mount.Mountpoint, flags); err != nil {
 			warnings = append(warnings, err)
 			continue

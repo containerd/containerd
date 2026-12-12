@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"time"
 
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/snapshots"
@@ -119,7 +120,9 @@ type snapshotter struct {
 	options []string
 	ms      *storage.MetaStore
 
-	testViewHookHelper viewHookHelper
+	testViewHookHelper      viewHookHelper
+	parentReadyTimeout      time.Duration
+	parentReadyPollInterval time.Duration
 }
 
 // NewSnapshotter returns a Snapshotter which copies layers on the underlying
@@ -377,6 +380,24 @@ func (o *snapshotter) Walk(ctx context.Context, fn snapshots.WalkFunc, fs ...str
 }
 
 func (o *snapshotter) createSnapshot(ctx context.Context, kind snapshots.Kind, key, parent string, opts []snapshots.Opt) (_ []mount.Mount, err error) {
+	if kind == snapshots.KindActive && parent != "" {
+		var parentPath string
+		if err := o.ms.WithTransaction(ctx, false, func(ctx context.Context) error {
+			id, info, _, err := storage.GetInfo(ctx, parent)
+			if err != nil {
+				return err
+			}
+			if info.Kind == snapshots.KindCommitted {
+				parentPath = o.getBlockFile(id)
+			}
+			return nil
+		}); err == nil && parentPath != "" {
+			if err := o.waitForCleanParentBlockFile(ctx, parentPath); err != nil {
+				return nil, fmt.Errorf("parent snapshot %q is not ready to copy: %w", parent, err)
+			}
+		}
+	}
+
 	var s storage.Snapshot
 
 	err = o.ms.WithTransaction(ctx, true, func(ctx context.Context) error {
@@ -390,7 +411,11 @@ func (o *snapshotter) createSnapshot(ctx context.Context, kind snapshots.Kind, k
 			path = o.getBlockFile(s.ID)
 
 			if len(s.ParentIDs) > 0 {
-				if err = copyFileWithSync(path, o.getBlockFile(s.ParentIDs[0])); err != nil {
+				parentPath := o.getBlockFile(s.ParentIDs[0])
+				if err, _ := checkCleanParentBlockFile(parentPath, o.fsType); err != nil {
+					return fmt.Errorf("parent snapshot %q is not ready to copy: %w", parent, err)
+				}
+				if err = copyFileWithSync(path, parentPath); err != nil {
 					return fmt.Errorf("copying of parent failed: %w", err)
 				}
 			} else {

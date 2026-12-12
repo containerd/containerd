@@ -22,11 +22,21 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/containerd/log"
 )
 
-var tempMountLocation = getTempDir()
+var (
+	tempMountMu       sync.Mutex
+	tempMountLocation = getTempDir()
+)
+
+func getTempMountLocation() string {
+	tempMountMu.Lock()
+	defer tempMountMu.Unlock()
+	return tempMountLocation
+}
 
 // WithTempMount mounts the provided mounts to a temp dir, and pass the temp dir to f.
 // The mounts are valid during the call to the f.
@@ -36,7 +46,7 @@ var tempMountLocation = getTempDir()
 // same upper / work dirs. Since it's a temp mount, avoid using that option here
 // if found.
 func WithTempMount(ctx context.Context, mounts []Mount, f func(root string) error) (err error) {
-	root, uerr := os.MkdirTemp(tempMountLocation, "containerd-mount")
+	root, uerr := os.MkdirTemp(getTempMountLocation(), "containerd-mount")
 	if uerr != nil {
 		return fmt.Errorf("failed to create temp dir: %w", uerr)
 	}
