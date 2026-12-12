@@ -28,11 +28,14 @@ import (
 
 	"github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
+	"github.com/containerd/typeurl/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
+	transfertypes "github.com/containerd/containerd/api/types/transfer"
 	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/diff"
 	ctrdimages "github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/transfer"
 	transferimage "github.com/containerd/containerd/v2/core/transfer/image"
@@ -549,6 +552,69 @@ func TestRuntimeHandlerPullBackends(t *testing.T) {
 			},
 		}
 		c := &CRIImageService{client: client, transferrer: transferrer}
+
+		image, _, err := c.pullImageWithTransferService(context.Background(), "example.com/test:latest", nil, "native", &platform, nil, time.Minute)
+		require.NoError(t, err)
+		require.True(t, image.Platform().Match(platform))
+	})
+
+	t.Run("transfer pull with sync fs", func(t *testing.T) {
+		transferrer := &pullTestTransferrer{
+			transfer: func(_ context.Context, _, _ any, opts ...transfer.Opt) error {
+				cfg := &transfer.Config{}
+				for _, opt := range opts {
+					opt(cfg)
+				}
+				var applyConfig diff.ApplyConfig
+				for _, applyOpt := range cfg.UnpackApplyOpts {
+					require.NoError(t, applyOpt(context.Background(), ocispec.Descriptor{}, &applyConfig))
+				}
+				require.True(t, applyConfig.SyncFs)
+				return nil
+			},
+		}
+		client := &pullTestClient{
+			getImageWithPlatform: func(_ context.Context, ref string, matcher platforms.MatchComparer) (containerd.Image, error) {
+				require.True(t, matcher.Match(platform))
+				return containerd.NewImageWithPlatform(&containerd.Client{}, ctrdimages.Image{Name: ref}, matcher), nil
+			},
+		}
+		c := &CRIImageService{
+			client:      client,
+			transferrer: transferrer,
+			config:      criconfig.ImageConfig{ImagePullWithSyncFs: true},
+		}
+
+		image, _, err := c.pullImageWithTransferService(context.Background(), "example.com/test:latest", nil, "native", &platform, nil, time.Minute)
+		require.NoError(t, err)
+		require.True(t, image.Platform().Match(platform))
+	})
+
+	t.Run("transfer pull with discard unpacked layers", func(t *testing.T) {
+		transferrer := &pullTestTransferrer{
+			transfer: func(_ context.Context, _, destination any, _ ...transfer.Opt) error {
+				store := destination.(*transferimage.Store)
+				a, err := store.MarshalAny(context.Background(), nil)
+				require.NoError(t, err)
+				obj, err := typeurl.UnmarshalAny(a)
+				require.NoError(t, err)
+				imageStore, ok := obj.(*transfertypes.ImageStore)
+				require.True(t, ok)
+				require.True(t, imageStore.DiscardUnpackedLayers)
+				return nil
+			},
+		}
+		client := &pullTestClient{
+			getImageWithPlatform: func(_ context.Context, ref string, matcher platforms.MatchComparer) (containerd.Image, error) {
+				require.True(t, matcher.Match(platform))
+				return containerd.NewImageWithPlatform(&containerd.Client{}, ctrdimages.Image{Name: ref}, matcher), nil
+			},
+		}
+		c := &CRIImageService{
+			client:      client,
+			transferrer: transferrer,
+			config:      criconfig.ImageConfig{DiscardUnpackedLayers: true},
+		}
 
 		image, _, err := c.pullImageWithTransferService(context.Background(), "example.com/test:latest", nil, "native", &platform, nil, time.Minute)
 		require.NoError(t, err)

@@ -183,7 +183,7 @@ func (c *CRIImageService) PullImage(ctx context.Context, name string, credential
 	// If UseLocalImagePull is true, use client.Pull to pull the image, else use transfer service by default.
 	//
 	// Transfer service does not currently support all the CRI image config options.
-	// TODO: Add support for DisableSnapshotAnnotations, DiscardUnpackedLayers, ImagePullWithSyncFs and unpackDuplicationSuppressor
+	// TODO: Add support for DisableSnapshotAnnotations and unpackDuplicationSuppressor
 	//
 	// The transfer service only unpacks the platform/snapshotter combinations it is
 	// configured with, so fall back to the local pull when it can't unpack this one.
@@ -362,6 +362,10 @@ func (c *CRIImageService) pullImageWithTransferService(
 		transferimage.WithUnpack(unpackPlatform, snapshotter),
 		transferimage.WithImageLabels(labels),
 	}
+	if c.config.DiscardUnpackedLayers {
+		// Allows GC to clean layers up from the content store after unpacking
+		sopts = append(sopts, transferimage.WithDiscardUnpackedLayers())
+	}
 
 	is := transferimage.NewStore(ref, sopts...)
 
@@ -381,7 +385,13 @@ func (c *CRIImageService) pullImageWithTransferService(
 
 	transferProgressReporter.start(rctx)
 	log.G(ctx).Debugf("Calling cri transfer service")
-	err = c.transferrer.Transfer(rctx, reg, is, transfer.WithProgress(transferProgressReporter.createProgressFunc(rctx)))
+	transferOpts := []transfer.Opt{
+		transfer.WithProgress(transferProgressReporter.createProgressFunc(rctx)),
+	}
+	if c.config.ImagePullWithSyncFs {
+		transferOpts = append(transferOpts, transfer.WithUnpackApplyOpts(diff.WithSyncFs(true)))
+	}
+	err = c.transferrer.Transfer(rctx, reg, is, transferOpts...)
 	rcancel()
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to pull and unpack image %q: %w", ref, err)

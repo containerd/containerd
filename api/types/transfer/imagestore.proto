@@ -37,6 +37,10 @@ message ImageStore {
   // extra_references are used to set image names on imports of sub-images from the index
   repeated ImageReference extra_references = 6;
 
+  // discard_unpacked_layers allows the garbage collector to remove layer
+  // content from the content store after it has been unpacked.
+  bool discard_unpacked_layers = 7;
+
   // Unpack Configuration, multiple allowed
 
   repeated UnpackConfiguration unpacks = 10;

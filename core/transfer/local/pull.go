@@ -203,9 +203,15 @@ func (ts *localTransferService) pull(ctx context.Context, ir transfer.ImageFetch
 					if v, ok := mu.SnapshotterExports["enable_remote_snapshot_annotations"]; ok && v == "true" {
 						enableRemoteSnapshotAnnotations = true
 					}
+					// Copy the configured apply options before appending so that
+					// concurrent transfers sharing the same unpack platform do not
+					// mutate a shared backing array.
+					applyOpts := append([]diff.ApplyOpt{}, mu.ApplyOpts...)
+					applyOpts = append(applyOpts, tops.UnpackApplyOpts...)
 					if progressTracker != nil {
-						mu.ApplyOpts = append(mu.ApplyOpts, diff.WithProgress(progressTracker.ExtractProgress))
+						applyOpts = append(applyOpts, diff.WithProgress(progressTracker.ExtractProgress))
 					}
+					mu.ApplyOpts = applyOpts
 					uopts = append(uopts, unpack.WithUnpackPlatform(mu))
 				} else {
 					log.G(ctx).WithFields(log.Fields{

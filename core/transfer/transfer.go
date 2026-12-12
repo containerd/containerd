@@ -25,6 +25,7 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/containerd/containerd/v2/core/content"
+	"github.com/containerd/containerd/v2/core/diff"
 	"github.com/containerd/containerd/v2/core/images"
 )
 
@@ -185,6 +186,10 @@ type ProgressFunc func(Progress)
 
 type Config struct {
 	Progress ProgressFunc
+
+	// UnpackApplyOpts are additional options applied when unpacking content
+	// during the transfer.
+	UnpackApplyOpts []diff.ApplyOpt
 }
 
 type Opt func(*Config)
@@ -192,6 +197,14 @@ type Opt func(*Config)
 func WithProgress(f ProgressFunc) Opt {
 	return func(opts *Config) {
 		opts.Progress = f
+	}
+}
+
+// WithUnpackApplyOpts sets additional apply options to be used when unpacking
+// content during the transfer.
+func WithUnpackApplyOpts(applyOpts ...diff.ApplyOpt) Opt {
+	return func(opts *Config) {
+		opts.UnpackApplyOpts = append(opts.UnpackApplyOpts, applyOpts...)
 	}
 }
 

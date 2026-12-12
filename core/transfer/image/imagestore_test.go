@@ -426,6 +426,39 @@ func TestLookup(t *testing.T) {
 	}
 }
 
+func TestStoreDiscardUnpackedLayers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []StoreOpt
+		want bool
+	}{
+		{
+			name: "disabled",
+		},
+		{
+			name: "enabled",
+			opts: []StoreOpt{WithDiscardUnpackedLayers()},
+			want: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewStore("registry.io/test:latest", tc.opts...)
+			a, err := s.MarshalAny(context.Background(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var got Store
+			if err := got.UnmarshalAny(context.Background(), nil, a); err != nil {
+				t.Fatal(err)
+			}
+			if got.discardUnpackedLayers != tc.want {
+				t.Fatalf("discardUnpackedLayers = %v, want %v", got.discardUnpackedLayers, tc.want)
+			}
+		})
+	}
+}
+
 // simpleImageStore is for testing images in memory,
 // no filter support
 type simpleImageStore struct {

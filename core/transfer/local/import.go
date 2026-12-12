@@ -28,6 +28,7 @@ import (
 	"github.com/containerd/log"
 
 	"github.com/containerd/containerd/v2/core/content"
+	"github.com/containerd/containerd/v2/core/diff"
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/transfer"
 	"github.com/containerd/containerd/v2/core/unpack"
@@ -98,6 +99,9 @@ func (ts *localTransferService) importStream(ctx context.Context, i transfer.Ima
 			for _, u := range unpacks {
 				matched, mu := getSupportedPlatform(ctx, u, ts.config.UnpackPlatforms)
 				if matched {
+					if len(tops.UnpackApplyOpts) > 0 {
+						mu.ApplyOpts = append(append([]diff.ApplyOpt{}, mu.ApplyOpts...), tops.UnpackApplyOpts...)
+					}
 					uopts = append(uopts, unpack.WithUnpackPlatform(mu))
 				}
 			}
