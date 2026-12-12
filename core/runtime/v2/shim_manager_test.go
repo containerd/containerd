@@ -93,6 +93,58 @@ func TestShimManagerLockID(t *testing.T) {
 	unlock()
 }
 
+func TestShimManagerLockCreate(t *testing.T) {
+	m := &ShimManager{idLocks: kmutex.New()}
+	ctx := namespaces.WithNamespace(context.Background(), "a")
+
+	unlock, err := m.LockCreate(ctx, "id")
+	require.NoError(t, err)
+
+	_, err = m.LockCreate(ctx, "id")
+	require.ErrorIs(t, err, errdefs.ErrAlreadyExists, "a second create must not wait")
+
+	other, err := m.LockCreate(ctx, "other")
+	require.NoError(t, err)
+	other()
+
+	unlock()
+	unlock, err = m.LockCreate(ctx, "id")
+	require.NoError(t, err)
+	unlock()
+
+	del, err := m.LockID(ctx, "id")
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() {
+		unlock, err := m.LockCreate(ctx, "id")
+		if err == nil {
+			unlock()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("create must wait for a delete, returned %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	del()
+	require.NoError(t, <-done)
+}
+
+func TestShimManagerRegisteredFoldsCase(t *testing.T) {
+	ctx, root, state := bundleDirs(t)
+	m := &ShimManager{shims: runtime.NewNSMap[ShimInstance]()}
+
+	b, err := NewBundle(ctx, root, state, "Task", nil)
+	require.NoError(t, err)
+	require.NoError(t, m.shims.Add(ctx, &shim{bundle: b}))
+
+	assert.True(t, m.registered(ctx, "Task", false))
+	assert.False(t, m.registered(ctx, "task", false))
+	assert.True(t, m.registered(ctx, "task", true))
+	assert.False(t, m.registered(ctx, "other", true))
+}
+
 func TestShimManagerNewBundleReplacesOnlyUnregisteredBundle(t *testing.T) {
 	ctx, root, state := bundleDirs(t)
 	m := &ShimManager{shims: runtime.NewNSMap[ShimInstance]()}

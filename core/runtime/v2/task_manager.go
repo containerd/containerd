@@ -157,7 +157,7 @@ func (m *TaskManager) ID() string {
 
 // Create launches new shim instance and creates new task
 func (m *TaskManager) Create(ctx context.Context, taskID string, opts runtime.CreateOpts) (_ runtime.Task, retErr error) {
-	unlock, err := m.manager.LockID(ctx, taskID)
+	unlock, err := m.manager.LockCreate(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}

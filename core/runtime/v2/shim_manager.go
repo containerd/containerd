@@ -182,6 +182,8 @@ type ShimManager struct {
 	env                    []string
 	shims                  *runtime.NSMap[ShimInstance]
 	idLocks                kmutex.KeyedLocker
+	createMu               sync.Mutex
+	creating               map[string]struct{}
 	events                 *exchange.Exchange
 	containers             containers.Store
 	socketDir              string
@@ -205,6 +207,16 @@ func (m *ShimManager) Env() []string {
 	return cp
 }
 
+// idKey names a shim's bundle. Windows paths are case-insensitive, so there
+// the case of the namespace and ID is ignored.
+func idKey(ns, id string, fold bool) string {
+	key := ns + "/" + id
+	if fold {
+		key = strings.ToLower(key)
+	}
+	return key
+}
+
 // LockID blocks until no other create or delete of the shim with the given ID
 // is in progress in the namespace of ctx, and returns the function that releases
 // it.
@@ -213,15 +225,72 @@ func (m *ShimManager) LockID(ctx context.Context, id string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	key := ns + "/" + id
+	key := idKey(ns, id, goruntime.GOOS == "windows")
 	if err := m.idLocks.Lock(ctx, key); err != nil {
 		return nil, err
 	}
 	return func() { m.idLocks.Unlock(key) }, nil
 }
 
+// LockCreate is LockID for a create. It waits for a delete in progress, but
+// fails with ErrAlreadyExists, without waiting, if another create is.
+func (m *ShimManager) LockCreate(ctx context.Context, id string) (func(), error) {
+	ns, err := namespaces.NamespaceRequired(ctx)
+	if err != nil {
+		return nil, err
+	}
+	key := idKey(ns, id, goruntime.GOOS == "windows")
+	m.createMu.Lock()
+	if _, ok := m.creating[key]; ok {
+		m.createMu.Unlock()
+		return nil, fmt.Errorf("bundle for %s: %w", id, errdefs.ErrAlreadyExists)
+	}
+	if m.creating == nil {
+		m.creating = map[string]struct{}{}
+	}
+	m.creating[key] = struct{}{}
+	m.createMu.Unlock()
+
+	release := func() {
+		m.createMu.Lock()
+		delete(m.creating, key)
+		m.createMu.Unlock()
+	}
+	if err := m.idLocks.Lock(ctx, key); err != nil {
+		release()
+		return nil, err
+	}
+	return func() {
+		release()
+		m.idLocks.Unlock(key)
+	}, nil
+}
+
+// registered reports whether a shim is registered for id, or on Windows for an
+// ID that differs only by case.
+func (m *ShimManager) registered(ctx context.Context, id string, fold bool) bool {
+	if _, err := m.shims.Get(ctx, id); err == nil {
+		return true
+	}
+	if !fold {
+		return false
+	}
+	ns, err := namespaces.NamespaceRequired(ctx)
+	if err != nil {
+		return false
+	}
+	all, _ := m.shims.GetAll(ctx, true)
+	key := idKey(ns, id, true)
+	for _, s := range all {
+		if idKey(s.Namespace(), s.ID(), true) == key {
+			return true
+		}
+	}
+	return false
+}
+
 // NewBundle creates the bundle for a new shim with the given ID, with the ID
-// locked by LockID. A bundle of an ID that has no shim is a leftover of a failed
+// locked by LockCreate. A bundle of an ID that has no shim is a leftover of a failed
 // delete, which Windows may not be able to remove while the old shim is still
 // exiting, so Windows replaces it.
 func (m *ShimManager) NewBundle(ctx context.Context, root, state, id string, spec typeurl.Any) (*Bundle, error) {
@@ -229,7 +298,7 @@ func (m *ShimManager) NewBundle(ctx context.Context, root, state, id string, spe
 }
 
 func (m *ShimManager) newBundle(ctx context.Context, root, state, id string, spec typeurl.Any, replace bool) (*Bundle, error) {
-	if _, err := m.shims.Get(ctx, id); err == nil {
+	if m.registered(ctx, id, replace) {
 		return nil, fmt.Errorf("bundle for %s: %w", id, errdefs.ErrAlreadyExists)
 	}
 	return newBundle(ctx, root, state, id, spec, replace)
