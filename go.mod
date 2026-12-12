@@ -33,7 +33,7 @@ require (
 	github.com/containerd/zfs/v2 v2.0.0 //gosocialcheck:trusted
 	github.com/containernetworking/cni v1.3.1
 	github.com/containernetworking/plugins v1.10.0
-	github.com/coreos/go-systemd/v22 v22.7.0
+	github.com/coreos/go-systemd/v22 v22.8.0
 	github.com/distribution/reference v0.6.0
 	github.com/docker/go-events v0.1.0 //gosocialcheck:trusted
 	github.com/docker/go-metrics v0.1.0 //gosocialcheck:trusted
