@@ -21,7 +21,7 @@ package fsverity
 import "errors"
 
 func IsSupported(rootPath string) (bool, error) {
-	return false, errors.New("fsverity is only supported on Linux systems")
+	return false, nil
 }
 
 func IsEnabled(path string) (bool, error) {
