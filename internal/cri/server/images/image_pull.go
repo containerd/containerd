@@ -421,6 +421,12 @@ func hostDirFromRoots(roots []string) func(string) (string, error) {
 	}
 }
 
+type mirrorTransportKey struct {
+	scheme             string
+	host               string
+	insecureSkipVerify bool
+}
+
 // registryHosts is the registry hosts to be used by the resolver.
 func (c *CRIImageService) registryHosts(ctx context.Context, credentials func(host string) (string, string, error), updateClientFn config.UpdateClientFunc) docker.RegistryHosts {
 	paths := filepath.SplitList(c.config.Registry.ConfigPath)
@@ -432,6 +438,27 @@ func (c *CRIImageService) registryHosts(ctx context.Context, credentials func(ho
 		hostOptions.HostDir = hostDirFromRoots(paths)
 
 		return config.ConfigureHosts(ctx, hostOptions)
+	}
+
+	var (
+		transportsMu sync.Mutex
+		transports   = make(map[mirrorTransportKey]*http.Transport)
+	)
+	getTransport := func(key mirrorTransportKey) *http.Transport {
+		transportsMu.Lock()
+		defer transportsMu.Unlock()
+		if tr, ok := transports[key]; ok {
+			return tr
+		}
+		tr := newTransport()
+		if key.insecureSkipVerify {
+			// Skipping TLS verification for localhost
+			tr.TLSClientConfig = &tls.Config{
+				InsecureSkipVerify: true,
+			}
+		}
+		transports[key] = tr
+		return tr
 	}
 
 	return func(host string) ([]docker.RegistryHost, error) {
@@ -447,18 +474,15 @@ func (c *CRIImageService) registryHosts(ctx context.Context, credentials func(ho
 				return nil, fmt.Errorf("parse registry endpoint %q from mirrors: %w", e, err)
 			}
 
-			var (
-				transport = newTransport()
-				client    = &http.Client{Transport: transport}
-				config    = c.config.Registry.Configs[u.Host]
-			)
-
-			if docker.IsLocalhost(host) && u.Scheme == "http" {
-				// Skipping TLS verification for localhost
-				transport.TLSClientConfig = &tls.Config{
-					InsecureSkipVerify: true,
-				}
+			key := mirrorTransportKey{
+				scheme:             u.Scheme,
+				host:               u.Host,
+				insecureSkipVerify: docker.IsLocalhost(host) && u.Scheme == "http",
 			}
+			var (
+				client = &http.Client{Transport: getTransport(key)}
+				config = c.config.Registry.Configs[u.Host]
+			)
 
 			// Make a copy of `credentials`, so that different authorizers would not reference
 			// the same credentials variable.
