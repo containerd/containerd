@@ -702,19 +702,19 @@ func addDefaultScheme(endpoint string) (string, error) {
 // It adds default registry endpoint if it does not exist in the passed-in endpoint list.
 // It also supports wildcard host matching with `*`.
 func (c *CRIImageService) registryEndpoints(host string) ([]string, error) {
-	var endpoints []string
-	_, ok := c.config.Registry.Mirrors[host]
-	if ok {
-		endpoints = c.config.Registry.Mirrors[host].Endpoints
+	var rawEndpoints []string
+	if m, ok := c.config.Registry.Mirrors[host]; ok {
+		rawEndpoints = m.Endpoints
 	} else {
-		endpoints = c.config.Registry.Mirrors["*"].Endpoints
+		rawEndpoints = c.config.Registry.Mirrors["*"].Endpoints
 	}
 	defaultHost, err := docker.DefaultHost(host)
 	if err != nil {
 		return nil, fmt.Errorf("get default host: %w", err)
 	}
-	for i := range endpoints {
-		en, err := addDefaultScheme(endpoints[i])
+	endpoints := make([]string, len(rawEndpoints), len(rawEndpoints)+1)
+	for i, ep := range rawEndpoints {
+		en, err := addDefaultScheme(ep)
 		if err != nil {
 			return nil, fmt.Errorf("parse endpoint url: %w", err)
 		}

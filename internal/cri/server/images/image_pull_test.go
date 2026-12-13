@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -290,6 +291,37 @@ func TestRegistryEndpoints(t *testing.T) {
 			assert.Equal(t, test.expected, got)
 		})
 	}
+}
+
+func TestRegistryEndpointsConcurrent(t *testing.T) {
+	configured := make([]string, 1, 2)
+	configured[0] = "mirror.example.com"
+	c, _ := newTestCRIService()
+	c.config.Registry.Mirrors = map[string]criconfig.Mirror{
+		"registry-a.example.com": {
+			Endpoints: configured,
+		},
+	}
+
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				got, err := c.registryEndpoints("registry-a.example.com")
+				assert.NoError(t, err)
+				assert.Equal(t, []string{
+					"https://mirror.example.com",
+					"https://registry-a.example.com",
+				}, got)
+			}
+		}()
+	}
+	wg.Wait()
+
+	assert.Equal(t, []string{"mirror.example.com"}, configured)
+	assert.Empty(t, configured[:cap(configured)][1])
 }
 
 func TestDefaultScheme(t *testing.T) {
