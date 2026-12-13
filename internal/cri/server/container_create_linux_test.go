@@ -728,14 +728,14 @@ func TestMountPropagation(t *testing.T) {
 	sharedLookupMountFn := func(string) (mount.Info, error) {
 		return mount.Info{
 			Mountpoint: "host-path",
-			Optional:   "shared:",
+			Optional:   "shared:1",
 		}, nil
 	}
 
 	slaveLookupMountFn := func(string) (mount.Info, error) {
 		return mount.Info{
 			Mountpoint: "host-path",
-			Optional:   "master:",
+			Optional:   "master:1",
 		}, nil
 	}
 
