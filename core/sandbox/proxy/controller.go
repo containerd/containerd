@@ -94,6 +94,8 @@ func (s *remoteSandboxController) Start(ctx context.Context, sandboxID string) (
 		Address:   resp.GetAddress(),
 		Version:   resp.GetVersion(),
 		Spec:      resp.GetSpec(),
+
+		Attachments: resp.GetAttachments(),
 	}, nil
 }
 
@@ -273,6 +275,8 @@ func (s *remoteSandboxController) Restore(ctx context.Context, sandboxID string,
 			Address:   resp.GetAddress(),
 			Version:   resp.GetVersion(),
 			Spec:      resp.GetSpec(),
+
+			Attachments: resp.GetAttachments(),
 		},
 		Extensions: sandbox.ExtensionsFromProto(resp.GetExtensions()),
 	}, nil

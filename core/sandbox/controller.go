@@ -217,6 +217,9 @@ type ControllerInstance struct {
 	Version   uint32
 	Labels    map[string]string
 	Spec      typeurl.Any
+	// Attachments are the sandbox-level mounts and namespaces the controller
+	// reports on Start and Restore.
+	Attachments *types.SandboxAttachments
 }
 
 type ExitStatus struct {

@@ -177,6 +177,8 @@ func (s *controllerService) Start(ctx context.Context, req *api.ControllerStartR
 		Pid:       inst.Pid,
 		CreatedAt: protobuf.ToTimestamp(inst.CreatedAt),
 		Labels:    inst.Labels,
+
+		Attachments: inst.Attachments,
 	}, nil
 }
 
@@ -338,5 +340,7 @@ func (s *controllerService) Restore(ctx context.Context, req *api.ControllerRest
 		Version:    inst.Version,
 		Spec:       typeurl.MarshalProto(inst.Spec),
 		Extensions: sandbox.ExtensionsToProto(inst.Extensions),
+
+		Attachments: inst.Attachments,
 	}, nil
 }
