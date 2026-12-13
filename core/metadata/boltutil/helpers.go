@@ -236,3 +236,32 @@ func ReadAny(bkt *bolt.Bucket, name []byte) (*types.Any, error) {
 
 	return &out, nil
 }
+
+// WriteMsg writes a message to the bucket as an Any, and deletes the key when
+// the message is nil.
+func WriteMsg[T any](bkt *bolt.Bucket, name []byte, msg *T) error {
+	if msg == nil {
+		return bkt.Delete(name)
+	}
+	pbany, err := typeurl.MarshalAny(msg)
+	if err != nil {
+		return fmt.Errorf("failed to marshal %s: %w", name, err)
+	}
+	return WriteAny(bkt, name, pbany)
+}
+
+// ReadMsg reads a message WriteMsg wrote into out, which it leaves alone when
+// the bucket has none. The message type comes from out, so a caller does not
+// have to name it.
+func ReadMsg[T any](bkt *bolt.Bucket, name []byte, out **T) error {
+	pbany, err := ReadAny(bkt, name)
+	if err != nil || pbany == nil {
+		return err
+	}
+	var msg T
+	if err := typeurl.UnmarshalTo(pbany, &msg); err != nil {
+		return fmt.Errorf("failed to unmarshal %s: %w", name, err)
+	}
+	*out = &msg
+	return nil
+}

@@ -18,11 +18,14 @@ package sandbox
 
 import (
 	"context"
+	"fmt"
+	"slices"
 
 	"google.golang.org/grpc"
 
 	api "github.com/containerd/containerd/api/services/sandbox/v1"
 	"github.com/containerd/containerd/api/types"
+	"github.com/containerd/errdefs"
 	"github.com/containerd/errdefs/pkg/errgrpc"
 	"github.com/containerd/log"
 	"github.com/containerd/plugin"
@@ -74,6 +77,12 @@ func (s *sandboxService) Create(ctx context.Context, req *api.StoreCreateRequest
 
 func (s *sandboxService) Update(ctx context.Context, req *api.StoreUpdateRequest) (*api.StoreUpdateResponse, error) {
 	log.G(ctx).WithField("req", req).Debug("update sandbox")
+
+	// The attachments are not part of the sandbox a client sends, so an
+	// update of them would only remove what is stored.
+	if slices.Contains(req.Fields, "attachments") {
+		return nil, errgrpc.ToGRPC(fmt.Errorf("cannot update %q field on sandbox %q: %w", "attachments", req.GetSandbox().GetSandboxID(), errdefs.ErrInvalidArgument))
+	}
 
 	sb, err := s.store.Update(ctx, sandbox.FromProto(req.Sandbox), req.Fields...)
 	if err != nil {
