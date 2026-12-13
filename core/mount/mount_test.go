@@ -78,6 +78,123 @@ func TestReadonlyMounts(t *testing.T) {
 			},
 		},
 		{
+			desc: "overlay options packed into a comma-joined string are still made readonly",
+			input: []Mount{
+				{
+					Type:   "overlay",
+					Source: "overlay",
+					Options: []string{
+						"index=off,workdir=/path/to/snapshots/4/work,upperdir=/path/to/snapshots/4/fs,lowerdir=/path/to/snapshots/1/fs",
+					},
+				},
+			},
+			expected: []Mount{
+				{
+					Type:   "overlay",
+					Source: "overlay",
+					Options: []string{
+						"index=off",
+						"lowerdir=/path/to/snapshots/4/fs:/path/to/snapshots/1/fs",
+					},
+				},
+			},
+		},
+		{
+			desc: "multi-range uidmap/gidmap values are removed whole, not split on their commas",
+			input: []Mount{
+				{
+					Type:   "overlay",
+					Source: "overlay",
+					Options: []string{
+						"uidmap=0:666:1000,1000:6666:64536",
+						"gidmap=0:888:1000,1000:8888:64536",
+						"workdir=/path/to/snapshots/4/work",
+						"upperdir=/path/to/snapshots/4/fs",
+						"lowerdir=/path/to/snapshots/1/fs",
+					},
+				},
+				{
+					Type:   "overlay",
+					Source: "overlay",
+					Options: []string{
+						"uidmap=0:666:1000,1000:6666:64536,upperdir=/path/to/snapshots/4/fs,lowerdir=/path/to/snapshots/1/fs",
+					},
+				},
+			},
+			expected: []Mount{
+				{
+					Type:   "overlay",
+					Source: "overlay",
+					Options: []string{
+						"lowerdir=/path/to/snapshots/4/fs:/path/to/snapshots/1/fs",
+					},
+				},
+				{
+					Type:   "overlay",
+					Source: "overlay",
+					Options: []string{
+						"lowerdir=/path/to/snapshots/4/fs:/path/to/snapshots/1/fs",
+					},
+				},
+			},
+		},
+		{
+			desc: "escaped comma in an upperdir path is not an option separator",
+			input: []Mount{
+				{
+					Type:   "overlay",
+					Source: "overlay",
+					Options: []string{
+						`upperdir=/path/to/snap\,shots,lowerdir=/path/to/snapshots/1/fs`,
+					},
+				},
+			},
+			expected: []Mount{
+				{
+					Type:   "overlay",
+					Source: "overlay",
+					Options: []string{
+						`lowerdir=/path/to/snap\,shots:/path/to/snapshots/1/fs`,
+					},
+				},
+			},
+		},
+		{
+			desc: "trailing and consecutive commas in a packed fragment produce no empty options",
+			input: []Mount{
+				{
+					Type:   "overlay",
+					Source: "overlay",
+					Options: []string{
+						"lowerdir=/path/to/snapshots/1/fs,workdir=/path/to/snapshots/4/work,upperdir=/path/to/snapshots/4/fs,",
+					},
+				},
+				{
+					Type:   "overlay",
+					Source: "overlay",
+					Options: []string{
+						"lowerdir=/path/to/snapshots/1/fs,,upperdir=/path/to/snapshots/4/fs",
+					},
+				},
+			},
+			expected: []Mount{
+				{
+					Type:   "overlay",
+					Source: "overlay",
+					Options: []string{
+						"lowerdir=/path/to/snapshots/4/fs:/path/to/snapshots/1/fs",
+					},
+				},
+				{
+					Type:   "overlay",
+					Source: "overlay",
+					Options: []string{
+						"lowerdir=/path/to/snapshots/4/fs:/path/to/snapshots/1/fs",
+					},
+				},
+			},
+		},
+		{
 			desc: "removes `rw` and appends `ro` (once) to other mount types",
 			input: []Mount{
 				{
