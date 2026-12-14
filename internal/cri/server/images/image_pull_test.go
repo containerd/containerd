@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -290,6 +291,37 @@ func TestRegistryEndpoints(t *testing.T) {
 			assert.Equal(t, test.expected, got)
 		})
 	}
+}
+
+func TestRegistryEndpointsConcurrent(t *testing.T) {
+	configured := make([]string, 1, 2)
+	configured[0] = "mirror.example.com"
+	c, _ := newTestCRIService()
+	c.config.Registry.Mirrors = map[string]criconfig.Mirror{
+		"registry-a.example.com": {
+			Endpoints: configured,
+		},
+	}
+
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				got, err := c.registryEndpoints("registry-a.example.com")
+				assert.NoError(t, err)
+				assert.Equal(t, []string{
+					"https://mirror.example.com",
+					"https://registry-a.example.com",
+				}, got)
+			}
+		}()
+	}
+	wg.Wait()
+
+	assert.Equal(t, []string{"mirror.example.com"}, configured)
+	assert.Empty(t, configured[:cap(configured)][1])
 }
 
 func TestDefaultScheme(t *testing.T) {
@@ -1223,4 +1255,157 @@ func TestRecordImagePullThroughput(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRegistryHostsTransportCache(t *testing.T) {
+	t.Run("repeated lookups reuse cached transport", func(t *testing.T) {
+		c := &CRIImageService{
+			config: criconfig.ImageConfig{
+				Registry: criconfig.Registry{
+					Mirrors: map[string]criconfig.Mirror{
+						"registry-a.example.com": {
+							Endpoints: []string{"https://mirror.example.com"},
+						},
+					},
+				},
+			},
+		}
+
+		hostsFn := c.registryHosts(context.Background(), nil, nil)
+
+		first, err := hostsFn("registry-a.example.com")
+		require.NoError(t, err)
+		require.Len(t, first, 2)
+
+		second, err := hostsFn("registry-a.example.com")
+		require.NoError(t, err)
+		require.Len(t, second, 2)
+
+		for i := range first {
+			tr1, ok := first[i].Client.Transport.(*http.Transport)
+			require.True(t, ok)
+			tr2, ok := second[i].Client.Transport.(*http.Transport)
+			require.True(t, ok)
+			assert.Same(t, tr1, tr2)
+		}
+	})
+
+	t.Run("distinct hosts schemes and TLS settings get distinct transports", func(t *testing.T) {
+		c := &CRIImageService{
+			config: criconfig.ImageConfig{
+				Registry: criconfig.Registry{
+					Mirrors: map[string]criconfig.Mirror{
+						"localhost:5000": {
+							Endpoints: []string{
+								"http://mirror.example.com",
+								"https://mirror.example.com",
+							},
+						},
+						"registry-a.example.com": {
+							Endpoints: []string{
+								"http://mirror.example.com",
+							},
+						},
+					},
+				},
+			},
+		}
+
+		hostsFn := c.registryHosts(context.Background(), nil, nil)
+
+		localHosts, err := hostsFn("localhost:5000")
+		require.NoError(t, err)
+		require.Len(t, localHosts, 3)
+
+		remoteHosts, err := hostsFn("registry-a.example.com")
+		require.NoError(t, err)
+		require.Len(t, remoteHosts, 2)
+
+		otherHosts, err := hostsFn("registry-b.example.com")
+		require.NoError(t, err)
+		require.Len(t, otherHosts, 1)
+
+		localHTTPMirror, ok := localHosts[0].Client.Transport.(*http.Transport)
+		require.True(t, ok)
+		localHTTPSMirror, ok := localHosts[1].Client.Transport.(*http.Transport)
+		require.True(t, ok)
+		localDefault, ok := localHosts[2].Client.Transport.(*http.Transport)
+		require.True(t, ok)
+
+		remoteHTTPMirror, ok := remoteHosts[0].Client.Transport.(*http.Transport)
+		require.True(t, ok)
+		remoteDefault, ok := remoteHosts[1].Client.Transport.(*http.Transport)
+		require.True(t, ok)
+
+		otherDefault, ok := otherHosts[0].Client.Transport.(*http.Transport)
+		require.True(t, ok)
+
+		// localhost + http sets InsecureSkipVerify; https and non-localhost do not.
+		require.NotNil(t, localHTTPMirror.TLSClientConfig)
+		assert.True(t, localHTTPMirror.TLSClientConfig.InsecureSkipVerify)
+		require.NotNil(t, localDefault.TLSClientConfig)
+		assert.True(t, localDefault.TLSClientConfig.InsecureSkipVerify)
+		assert.Nil(t, localHTTPSMirror.TLSClientConfig)
+		assert.Nil(t, remoteHTTPMirror.TLSClientConfig)
+		assert.Nil(t, remoteDefault.TLSClientConfig)
+		assert.Nil(t, otherDefault.TLSClientConfig)
+
+		// Every distinct (scheme, host, insecureSkipVerify) gets its own transport.
+		all := []*http.Transport{
+			localHTTPMirror,
+			localHTTPSMirror,
+			localDefault,
+			remoteHTTPMirror,
+			remoteDefault,
+			otherDefault,
+		}
+		for i := range all {
+			for j := i + 1; j < len(all); j++ {
+				assert.NotSame(t, all[i], all[j])
+			}
+		}
+	})
+
+	t.Run("concurrent lookups are race-free", func(t *testing.T) {
+		c := &CRIImageService{
+			config: criconfig.ImageConfig{
+				Registry: criconfig.Registry{
+					Mirrors: map[string]criconfig.Mirror{
+						"registry-a.example.com": {
+							Endpoints: []string{"mirror.example.com"},
+						},
+						"localhost:5000": {
+							Endpoints: []string{"http://mirror.example.com"},
+						},
+						"*": {
+							Endpoints: []string{"wildcard.example.com"},
+						},
+					},
+				},
+			},
+		}
+
+		hostsFn := c.registryHosts(context.Background(), nil, nil)
+		targets := []string{
+			"registry-a.example.com",
+			"registry-b.example.com",
+			"localhost:5000",
+		}
+
+		var wg sync.WaitGroup
+		for range 16 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range 20 {
+					for _, host := range targets {
+						hosts, err := hostsFn(host)
+						assert.NoError(t, err)
+						assert.NotEmpty(t, hosts)
+					}
+				}
+			}()
+		}
+		wg.Wait()
+	})
 }
