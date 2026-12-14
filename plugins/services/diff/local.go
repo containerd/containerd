@@ -19,6 +19,8 @@ package diff
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"slices"
 
 	diffapi "github.com/containerd/containerd/api/services/diff/v1"
 	"github.com/containerd/errdefs"
@@ -106,7 +108,7 @@ func (l *local) Apply(ctx context.Context, er *diffapi.ApplyRequest, _ ...grpc.C
 		mounts  = mount.FromProto(er.Mounts)
 	)
 
-	if len(mounts) > 0 && mounts[len(mounts)-1].ReadOnly() {
+	if rootMount, ok := effectiveRootMount(mounts); ok && rootMount.ReadOnly() {
 		return nil, errgrpc.ToGRPC(fmt.Errorf("cannot apply to a read-only snapshot, its content is already populated: %w", errdefs.ErrFailedPrecondition))
 	}
 
@@ -138,6 +140,15 @@ func (l *local) Apply(ctx context.Context, er *diffapi.ApplyRequest, _ ...grpc.C
 		Applied: oci.DescriptorToProto(ocidesc),
 	}, nil
 
+}
+
+func effectiveRootMount(mounts []mount.Mount) (mount.Mount, bool) {
+	for _, m := range slices.Backward(mounts) {
+		if m.Target == "" || filepath.Join("/", m.Target) == string(filepath.Separator) {
+			return m, true
+		}
+	}
+	return mount.Mount{}, false
 }
 
 func (l *local) Diff(ctx context.Context, dr *diffapi.DiffRequest, _ ...grpc.CallOption) (*diffapi.DiffResponse, error) {

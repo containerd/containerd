@@ -129,6 +129,36 @@ func TestLocalApplyReadOnlyMounts(t *testing.T) {
 			},
 			wantPrecondFail: false,
 		},
+		{
+			name: "writable root bind with read-only submount",
+			mounts: []mount.Mount{
+				{Type: "bind", Source: "/primary/snapshots/1/fs", Options: []string{"rw", "rbind"}},
+				{Type: "bind", Source: "/host/config", Target: "etc/config", Options: []string{"ro", "rbind"}},
+			},
+			wantPrecondFail: false,
+		},
+		{
+			name: "read-only root bind with writable submount",
+			mounts: []mount.Mount{
+				{Type: "bind", Source: "/cache/snapshots/1/fs", Options: []string{"ro", "rbind"}},
+				{Type: "bind", Source: "/primary/tmp", Target: "tmp", Options: []string{"rw", "rbind"}},
+			},
+			wantPrecondFail: true,
+		},
+		{
+			name: "single bind with ro then rw is writable",
+			mounts: []mount.Mount{
+				{Type: "bind", Source: "/primary/snapshots/1/fs", Options: []string{"ro", "rw", "rbind"}},
+			},
+			wantPrecondFail: false,
+		},
+		{
+			name: "single bind with rw then ro is read-only",
+			mounts: []mount.Mount{
+				{Type: "bind", Source: "/cache/snapshots/1/fs", Options: []string{"rw", "ro", "rbind"}},
+			},
+			wantPrecondFail: true,
+		},
 	}
 
 	for _, tc := range testCases {

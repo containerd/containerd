@@ -917,3 +917,23 @@ func TestXContainerdOptionsFiltered(t *testing.T) {
 	err := m.Mount(target)
 	require.Error(t, err, "X-containerd.* options should cause an error")
 }
+
+func TestMountReadOnlyMatchesParseMountOptions(t *testing.T) {
+	testCases := [][]string{
+		{"rbind"},
+		{"ro", "rbind"},
+		{"rw", "rbind"},
+		{"ro", "rw", "rbind"},
+		{"rw", "ro", "rbind"},
+		{"rbind", "rw,ro"},
+		{"rbind", "ro,rw"},
+	}
+
+	for _, opts := range testCases {
+		m := Mount{Type: "bind", Source: "/path", Options: opts}
+		parsed, err := parseMountOptions(opts)
+		require.NoError(t, err)
+		wantRO := parsed.flags&unix.MS_RDONLY == unix.MS_RDONLY
+		assert.Equal(t, wantRO, m.ReadOnly(), "options %v", opts)
+	}
+}

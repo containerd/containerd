@@ -212,6 +212,56 @@ func TestMountReadOnly(t *testing.T) {
 			mount:    Mount{Type: "bind", Source: "/path", Options: []string{"rbind"}},
 			expected: false,
 		},
+		{
+			desc:     "bind with ro followed by rw is writable (last wins)",
+			mount:    Mount{Type: "bind", Source: "/path", Options: []string{"ro", "rw", "rbind"}},
+			expected: false,
+		},
+		{
+			desc:     "bind with comma-joined rw,ro does not set ro flag (whole-element matching)",
+			mount:    Mount{Type: "bind", Source: "/path", Options: []string{"rbind", "rw,ro"}},
+			expected: false,
+		},
+		{
+			desc:     "bind with rw followed by ro is read-only (last wins)",
+			mount:    Mount{Type: "bind", Source: "/path", Options: []string{"rw", "ro", "rbind"}},
+			expected: true,
+		},
+		{
+			desc:     "overlay with upperdir and ro followed by rw is writable (last wins)",
+			mount:    Mount{Type: "overlay", Source: "overlay", Options: []string{"lowerdir=/lower", "upperdir=/upper", "ro", "rw"}},
+			expected: false,
+		},
+		{
+			desc:     "overlay with upperdir and rw followed by ro is read-only (last wins)",
+			mount:    Mount{Type: "overlay", Source: "overlay", Options: []string{"lowerdir=/lower", "upperdir=/upper", "rw", "ro"}},
+			expected: true,
+		},
+		{
+			desc:     "overlay without upperdir stays read-only despite rw",
+			mount:    Mount{Type: "overlay", Source: "overlay", Options: []string{"lowerdir=/lower", "rw"}},
+			expected: true,
+		},
+		{
+			desc:     "overlay with `ro` stays read-only despite a comma-joined rw",
+			mount:    Mount{Type: "overlay", Source: "overlay", Options: []string{"ro", "upperdir=/upper", "lowerdir=/lower,index=off,rw"}},
+			expected: true,
+		},
+		{
+			desc:     "overlay with a comma-joined `ro` stays read-only despite rw",
+			mount:    Mount{Type: "overlay", Source: "overlay", Options: []string{"lowerdir=/lower,upperdir=/upper,ro", "rw"}},
+			expected: true,
+		},
+		{
+			desc:     "overlay with a comma-joined `ro` beside a standalone upperdir is read-only",
+			mount:    Mount{Type: "overlay", Source: "overlay", Options: []string{"upperdir=/upper", "lowerdir=/lower,ro"}},
+			expected: true,
+		},
+		{
+			desc:     "overlay with a comma-joined `ro` then `rw` is writable (last wins)",
+			mount:    Mount{Type: "overlay", Source: "overlay", Options: []string{"upperdir=/upper", "lowerdir=/lower,ro,rw"}},
+			expected: false,
+		},
 	}
 
 	for _, tc := range testCases {
