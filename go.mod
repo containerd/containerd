@@ -79,7 +79,7 @@ require (
 	go.opentelemetry.io/otel/trace v1.48.0
 	golang.org/x/mod v0.43.0 //gosocialcheck:trusted
 	golang.org/x/sync v0.25.0 //gosocialcheck:trusted
-	golang.org/x/sys v0.50.0 //gosocialcheck:trusted
+	golang.org/x/sys v0.51.0 //gosocialcheck:trusted
 	golang.org/x/time v0.16.0 //gosocialcheck:trusted
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261202194610-22e8acf14972
 	google.golang.org/grpc v1.85.0
