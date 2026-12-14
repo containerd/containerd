@@ -27,6 +27,11 @@ to find and use the host configuration files located in the specified path:
 ctr images pull --hosts-dir "/etc/containerd/certs.d" myregistry.io:5000/image_name:tag
 ```
 
+`--hosts-dir` may be repeated; the directories are searched in order:
+```
+ctr images pull --hosts-dir "/etc/containerd/certs.d" --hosts-dir "/etc/docker/certs.d" myregistry.io:5000/image_name:tag
+```
+
 ### CRI
 
 _The old CRI config pattern for specifying registry.mirrors and registry.configs has

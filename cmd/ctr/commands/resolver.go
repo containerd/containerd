@@ -95,8 +95,8 @@ func GetResolver(ctx context.Context, cmd *cli.Command) (remotes.Resolver, error
 		return nil, err
 	}
 	hostOptions.DefaultTLS = defaultTLS
-	if hostDir := cmd.String("hosts-dir"); hostDir != "" {
-		hostOptions.HostDir = config.HostDirFromRoot(hostDir)
+	if hostDirs := cmd.StringSlice("hosts-dir"); len(hostDirs) > 0 {
+		hostOptions.HostDir = config.HostDirFromRoots(hostDirs)
 	}
 
 	if cmd.Bool("http-dump") {
