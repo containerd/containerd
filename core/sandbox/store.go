@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/containerd/containerd/api/types"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/typeurl/v2"
 )
@@ -43,6 +44,13 @@ type Sandbox struct {
 	UpdatedAt time.Time
 	// Extensions stores client-specified metadata
 	Extensions map[string]typeurl.Any
+	// Config describes the sandbox a caller asks for. A controller receives
+	// it on Create.
+	Config *types.SandboxConfig
+	// Attachments are the sandbox-level mounts and namespaces the controller
+	// reported on Start or Restore. The caller sets them from that result.
+	// They are kept by the store and are not sent to a controller.
+	Attachments *types.SandboxAttachments
 }
 
 // RuntimeOpts holds runtime specific information

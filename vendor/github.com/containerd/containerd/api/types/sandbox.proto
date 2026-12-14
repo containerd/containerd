@@ -20,6 +20,7 @@ package containerd.types;
 
 import "google/protobuf/any.proto";
 import "google/protobuf/timestamp.proto";
+import "types/mount.proto";
 
 option go_package = "github.com/containerd/containerd/api/types;types";
 
@@ -39,6 +40,9 @@ message Sandbox {
   Runtime runtime = 2;
   // Spec is sandbox configuration (kin of OCI runtime spec), spec's data will be written to a config.json file in the
   // bundle directory (similary to OCI spec).
+  //
+  // TODO: mark as deprecated in favor of config once it is wired on the
+  // containerd side.
   google.protobuf.Any spec = 3;
   // Labels provides an area to include arbitrary data on containers.
   map<string, string> labels = 4;
@@ -46,10 +50,149 @@ message Sandbox {
   google.protobuf.Timestamp created_at = 5;
   // UpdatedAt is the last time the container was mutated.
   google.protobuf.Timestamp updated_at = 6;
-  // Extensions allow clients to provide optional blobs that can be handled by runtime.
+  // Extensions specify additional requested sandbox configuration,
+  // conditionally passed based on advertised capabilities. Shims should
+  // implement and apply the requested configuration for advertised
+  // capabilities, or fail the request. Shims may ignore unrecognized keys
+  // that are distinct from advertised capabilities.
   map<string, google.protobuf.Any> extensions = 7;
+  // Config specifies the requested sandbox configuration.
+  SandboxConfig config = 8;
   // Sandboxer is the name of the sandbox controller who manages the sandbox.
   string sandboxer = 10;
+}
+
+// SandboxConfig describes the requested sandbox. Its fields apply to every
+// kind of runtime. A runtime uses its default for an unset field. Options
+// that apply to only one kind of runtime are carried in Sandbox.extensions.
+message SandboxConfig {
+  // Hostname configures the sandbox's hostname.
+  string hostname = 1;
+
+  message DNS {
+    // Servers is the list of DNS servers.
+    repeated string servers = 1;
+    // Searches is the list of DNS search domains.
+    repeated string searches = 2;
+    // Options is the list of DNS options.
+    repeated string options = 3;
+  }
+  // DNS configures the resolver of the sandbox. An empty DNS message requests
+  // an empty resolver configuration.
+  DNS dns = 2;
+
+  message Resources {
+    // CPULimitMillis is the CPU limit (in thousandths of a CPU).
+    optional uint64 cpu_limit_millis = 1;
+    // MemoryLimitBytes is the memory limit (in bytes).
+    optional uint64 memory_limit_bytes = 2;
+    // CPUShares is the relative weight (ratio) vs. other cgroups with CPU
+    // shares.
+    optional uint64 cpu_shares = 3;
+  }
+  // Resources are the aggregate resource limits of the workload in the
+  // sandbox.
+  Resources resources = 3;
+
+  // NetnsPath is the path to the network namespace of the sandbox.
+  string netns_path = 4;
+  // Linux is the configuration applicable on Linux only.
+  LinuxSandboxConfig linux = 5;
+}
+
+// LinuxSandboxConfig is the Linux-specific part of SandboxConfig.
+message LinuxSandboxConfig {
+  // HostCgroupParent specifies the path to the host cgroup that is the
+  // parent of the cgroups of the sandbox.
+  string host_cgroup_parent = 1;
+  // SELinuxProcessLabel specifies the SELinux context that the sandbox
+  // process is run as.
+  string selinux_process_label = 2;
+  // SELinuxMountLabel specifies the SELinux context for the mounts in the
+  // sandbox.
+  string selinux_mount_label = 3;
+  // Namespaces specifies the scope of each namespace type for the containers
+  // of the sandbox. The runtime uses its default for an unlisted type. A
+  // "network" entry does not carry a path. The path of the network namespace
+  // is SandboxConfig.netns_path.
+  repeated LinuxNamespace namespaces = 4;
+
+  // IDMapping specifies UID/GID mappings.
+  message IDMapping {
+    // ContainerID is the starting UID/GID in the user namespace.
+    uint32 container_id = 1;
+    // HostID is the starting UID/GID on the host to be mapped to
+    // container_id.
+    uint32 host_id = 2;
+    // Size is the number of IDs to be mapped.
+    uint32 size = 3;
+  }
+  // UIDMappings specifies user mappings for supporting user namespaces.
+  repeated IDMapping uid_mappings = 6;
+  // GIDMappings specifies group mappings for supporting user namespaces.
+  repeated IDMapping gid_mappings = 7;
+
+  // DevShmSizeBytes is the size of /dev/shm (in bytes). /dev/shm follows the
+  // scope of the "ipc" namespace.
+  optional uint64 dev_shm_size_bytes = 5;
+}
+
+// LinuxNamespace is the configuration for a Linux namespace of a sandbox. A
+// type appears at most once in a list.
+message LinuxNamespace {
+  // Type is the type of namespace, such as "pid" or "ipc".
+  string type = 1;
+
+  // Scope specifies which containers of a sandbox share a namespace. A
+  // runtime rejects an entry with SCOPE_UNSPECIFIED.
+  enum Scope {
+    SCOPE_UNSPECIFIED = 0;
+    // SCOPE_SANDBOX shares the namespace among the containers of the sandbox.
+    SCOPE_SANDBOX = 1;
+    // SCOPE_CONTAINER gives each container a namespace of its own.
+    SCOPE_CONTAINER = 2;
+    // SCOPE_NODE uses the namespace of the node.
+    SCOPE_NODE = 3;
+  }
+  Scope scope = 2;
+
+  // Path is a path to a namespace of the same type. It is used with
+  // SCOPE_SANDBOX. In SandboxConfig, the sandbox joins the existing namespace
+  // at Path. The runtime creates a namespace when Path is empty. A "user"
+  // entry with an empty Path, in a sandbox with SandboxConfig.netns_path set,
+  // is the user namespace that owns that network namespace. In
+  // SandboxAttachments, the runtime sets Path for each SCOPE_SANDBOX entry.
+  // Each container joins that namespace.
+  string path = 3;
+}
+
+// SandboxAttachments are the sandbox-level mounts and namespaces. A runtime
+// reports them to the caller, such as CRI, which uses them for each container
+// of the sandbox. A runtime that supports attachments sets the message even
+// when it is empty.
+message SandboxAttachments {
+  // Mounts are the runtime-supplied files and directories for each
+  // container. Each mount has type "bind", an absolute source on the host,
+  // and a unique absolute target in the container. The runtime leaves the
+  // mount options empty. The caller sets them. A container's own mount at the
+  // same target takes precedence.
+  repeated Mount mounts = 1;
+  // LinuxNamespaces specify which namespace of each type a container uses.
+  // It is empty for a runtime that does not use the namespaces of the host
+  // kernel.
+  repeated LinuxNamespace linux_namespaces = 2;
+}
+
+// RuncSandboxConfig holds the options that apply only to a runtime that uses
+// the namespaces of the host kernel. It is carried in Sandbox.extensions
+// under the key "containerd.types.RuncSandboxConfig". To receive it from
+// containerd, a shim must advertise CAPABILITY_RUNC_SANDBOX_CONFIG.
+message RuncSandboxConfig {
+  // Sysctls are a set of key value pairs that are set for the sandbox on
+  // start, as resolved by the caller.
+  map<string, string> sysctls = 1;
+  // OOMScoreAdj specifies an oom_score_adj for the sandbox process.
+  optional int32 oom_score_adj = 2;
 }
 
 // CheckpointSandboxContainer selects a container to include in a checkpoint.

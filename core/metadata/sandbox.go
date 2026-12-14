@@ -120,6 +120,15 @@ func (s *sandboxStore) Update(ctx context.Context, sandbox api.Sandbox, fieldpat
 
 		if len(fieldpaths) == 0 {
 			fieldpaths = []string{"labels", "extensions", "spec", "runtime"}
+			// An older client does not know the config and sends none,
+			// and no client sends the attachments through the API. Neither
+			// must clear what is stored.
+			if sandbox.Config != nil {
+				fieldpaths = append(fieldpaths, "config")
+			}
+			if sandbox.Attachments != nil {
+				fieldpaths = append(fieldpaths, "attachments")
+			}
 
 			if updated.Runtime.Name != sandbox.Runtime.Name {
 				return fmt.Errorf("sandbox.Runtime.Name field is immutable: %w", errdefs.ErrInvalidArgument)
@@ -154,6 +163,10 @@ func (s *sandboxStore) Update(ctx context.Context, sandbox api.Sandbox, fieldpat
 				updated.Runtime = sandbox.Runtime
 			case "spec":
 				updated.Spec = sandbox.Spec
+			case "config":
+				updated.Config = sandbox.Config
+			case "attachments":
+				updated.Attachments = sandbox.Attachments
 			default:
 				return fmt.Errorf("cannot update %q field on sandbox %q: %w", path, sandbox.ID, errdefs.ErrInvalidArgument)
 			}
@@ -329,6 +342,14 @@ func (s *sandboxStore) write(parent *bbolt.Bucket, instance *api.Sandbox, overwr
 		return err
 	}
 
+	if err := boltutil.WriteMsg(bucket, bucketKeyConfig, instance.Config); err != nil {
+		return err
+	}
+
+	if err := boltutil.WriteMsg(bucket, bucketKeyAttachments, instance.Attachments); err != nil {
+		return err
+	}
+
 	if err := bucket.Put(bucketKeySandboxer, []byte(instance.Sandboxer)); err != nil {
 		return err
 	}
@@ -379,6 +400,14 @@ func (s *sandboxStore) read(parent *bbolt.Bucket, id []byte) (api.Sandbox, error
 	// which would produce a non-nil interface value that fails type-URL lookup.
 	if spec != nil {
 		inst.Spec = spec
+	}
+
+	if err := boltutil.ReadMsg(bucket, bucketKeyConfig, &inst.Config); err != nil {
+		return api.Sandbox{}, err
+	}
+
+	if err := boltutil.ReadMsg(bucket, bucketKeyAttachments, &inst.Attachments); err != nil {
+		return api.Sandbox{}, err
 	}
 
 	runtimeBucket := bucket.Bucket(bucketKeyRuntime)

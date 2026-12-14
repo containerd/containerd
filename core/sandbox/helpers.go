@@ -41,6 +41,7 @@ func ToProto(sandbox *Sandbox) *types.Sandbox {
 		UpdatedAt:  protobuf.ToTimestamp(sandbox.UpdatedAt),
 		Extensions: extensions,
 		Spec:       typeurl.MarshalProto(sandbox.Spec),
+		Config:     sandbox.Config,
 	}
 }
 
@@ -65,6 +66,7 @@ func FromProto(sandboxpb *types.Sandbox) Sandbox {
 		CreatedAt:  protobuf.FromTimestamp(sandboxpb.CreatedAt),
 		UpdatedAt:  protobuf.FromTimestamp(sandboxpb.UpdatedAt),
 		Extensions: extensions,
+		Config:     sandboxpb.Config,
 	}
 }
 

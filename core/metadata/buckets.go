@@ -116,6 +116,8 @@
 //	      │     ├──createdat : <binary time>          - Created at
 //	      │     ├──updatedat : <binary time>          - Updated at
 //	      │     ├──spec : <binary>                    - Proto marshaled spec
+//	      │     ├──config : <binary>                  - Proto marshaled config
+//	      │     ├──attachments : <binary>             - Proto marshaled attachments
 //	      │     ├──sandboxer : <string>               - Sandboxer name
 //	      │     ├──runtime
 //	      │     │  ├──name : <string>                 - Runtime name
@@ -176,6 +178,8 @@ var (
 	bucketKeyExpireAt    = []byte("expireat")
 	bucketKeySandboxID   = []byte("sandboxid")
 	bucketKeySandboxer   = []byte("sandboxer")
+	bucketKeyConfig      = []byte("config")
+	bucketKeyAttachments = []byte("attachments")
 
 	deprecatedBucketKeyObjectIngest = []byte("ingest") // stores ingest links, deprecated in v1.2
 )
