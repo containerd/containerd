@@ -153,6 +153,15 @@ func (reconnectTaskService) Pids(context.Context, *taskapi.PidsRequest) (*taskap
 }
 
 func TestLoadedShimResolvesBinaryWhenDisconnected(t *testing.T) {
+	t.Run("absolute fallback", func(t *testing.T) {
+		testLoadedShimResolvesBinaryWhenDisconnected(t, false)
+	})
+	t.Run("stale named runtime cache", func(t *testing.T) {
+		testLoadedShimResolvesBinaryWhenDisconnected(t, true)
+	})
+}
+
+func testLoadedShimResolvesBinaryWhenDisconnected(t *testing.T, cachedRuntime bool) {
 	ctx := namespaces.WithNamespace(context.Background(), "test")
 	root := t.TempDir()
 	bundle, err := NewBundle(ctx, filepath.Join(root, "work"), filepath.Join(root, "state"), "task", nil)
@@ -162,6 +171,12 @@ func TestLoadedShimResolvesBinaryWhenDisconnected(t *testing.T) {
 	require.NoError(t, os.WriteFile(recorded, []byte("#!/bin/sh\nexit 1\n"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(bundle.Path, "shim-binary-path"), []byte(recorded), 0o600))
 	fallback := filepath.Join(root, "fallback-shim")
+	runtimeName := fallback
+	if cachedRuntime {
+		runtimeName = "io.containerd.cache-regression.v2"
+		fallback = filepath.Join(root, "containerd-shim-cache-regression-v2")
+		t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
 	require.NoError(t, os.WriteFile(fallback, []byte("#!/bin/sh\ntouch ../../fallback-called\n"), 0o700))
 
 	address := fmt.Sprintf("@containerd-shim-resolve-test-%d-%d", os.Getpid(), time.Now().UnixNano())
@@ -176,10 +191,13 @@ func TestLoadedShimResolvesBinaryWhenDisconnected(t *testing.T) {
 	require.NoError(t, writeBootstrapParams(filepath.Join(bundle.Path, "bootstrap.json"), params))
 
 	m := &ShimManager{
-		containers:   fakeContainerStore{runtime: fallback},
-		sandboxStore: fakeSandboxStore{runtime: fallback},
+		containers:   fakeContainerStore{runtime: runtimeName},
+		sandboxStore: fakeSandboxStore{runtime: runtimeName},
 		shims:        runtime.NewNSMap[ShimInstance](),
 		events:       exchange.NewExchange(),
+	}
+	if cachedRuntime {
+		m.runtimePaths.Store(filepath.Base(fallback), recorded)
 	}
 	require.NoError(t, m.loadShim(ctx, bundle))
 	require.NoFileExists(t, filepath.Join(root, "state", "fallback-called"))

@@ -297,12 +297,12 @@ func (m *ShimManager) cleanupWorkDirs(ctx context.Context, rootDir string) error
 // dead one does. If the recorded path is gone, try the runtime name from
 // metadata, else keep the recorded path for the cleanup attempt.
 func (m *ShimManager) resolveLoadRuntime(ctx context.Context, id, recorded string) string {
-	runtime, err := m.resolveRuntimePath(recorded)
+	runtime, err := m.resolveRuntimePathWithCacheCheck(recorded, true)
 	if err == nil {
 		return runtime
 	}
 	if name := m.metadataRuntimeName(ctx, id); name != "" && name != recorded {
-		if runtime, rerr := m.resolveRuntimePath(name); rerr == nil {
+		if runtime, rerr := m.resolveRuntimePathWithCacheCheck(name, true); rerr == nil {
 			log.G(ctx).WithFields(log.Fields{"id": id, "old": recorded, "new": runtime}).Info("shim binary path changed, using the resolved runtime")
 			return runtime
 		}
