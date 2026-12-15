@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/containerd/errdefs"
+	"github.com/moby/sys/userns"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	bolt "go.etcd.io/bbolt"
@@ -60,9 +61,7 @@ const (
 )
 
 func newSnapshotter(t *testing.T, opts ...Opt) func(ctx context.Context, root string) (snapshots.Snapshotter, func() error, error) {
-	if !FindErofs() {
-		t.Skip("check for erofs kernel support failed, skipping test")
-	}
+	requireErofs(t)
 	return func(ctx context.Context, root string) (snapshots.Snapshotter, func() error, error) {
 		snapshotter, err := NewSnapshotter(root, opts...)
 		if err != nil {
@@ -99,13 +98,22 @@ func testMount(t *testing.T, scratchFile string) error {
 	return mount.UnmountAll(root, 0)
 }
 
+// suiteOpts mounts EROFS layers with the EROFS mount handler, as containerd
+// does. In a user namespace, it mounts them with erofsfuse.
+var suiteOpts = []testsuite.SuiteOpt{
+	testsuite.WithMountManagerOpts(mountmanager.WithMountHandler("erofs", erofsmount.NewErofsMountHandler())),
+}
+
 func TestErofs(t *testing.T) {
 	testutil.RequiresRoot(t)
-	testsuite.SnapshotterSuite(t, "erofs", newSnapshotter(t))
+	testsuite.SnapshotterSuite(t, "erofs", newSnapshotter(t), suiteOpts...)
 }
 
 func TestErofsWithQuota(t *testing.T) {
 	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("loop devices are not available in a user namespace")
+	}
 	testsuite.SnapshotterSuite(t, "erofs", newSnapshotter(t, WithDefaultSize(16*1024*1024)))
 }
 
@@ -200,6 +208,7 @@ func TestErofsFsverity(t *testing.T) {
 	testutil.RequiresRoot(t)
 	ctx := context.Background()
 
+	requireErofs(t)
 	root := t.TempDir()
 
 	// Skip if fsverity is not supported
@@ -275,9 +284,7 @@ func TestErofsDifferWithTarIndexMode(t *testing.T) {
 	testutil.RequiresRoot(t)
 	ctx := context.Background()
 
-	if !FindErofs() {
-		t.Skip("check for erofs kernel support failed, skipping test")
-	}
+	requireErofs(t)
 
 	supported, err := erofsutils.SupportGenerateFromTar()
 	if err != nil || !supported {
@@ -538,6 +545,9 @@ func TestCreateErofsMount(t *testing.T) {
 // snapshotter mounts it via mount manager, and cleanup on removal
 func TestDmverityEndToEnd(t *testing.T) {
 	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("dm-verity needs device-mapper, which is not available in a user namespace")
+	}
 
 	supported, err := dmverity.IsSupported()
 	if err != nil || !supported {
@@ -701,6 +711,7 @@ func TestDmverityModeValidation(t *testing.T) {
 	})
 
 	t.Run("accepts valid auto mode", func(t *testing.T) {
+		requireErofs(t)
 		root := filepath.Join(tmpDir, "auto")
 		s, err := NewSnapshotter(root, WithDmverityMode("auto"))
 		require.NoError(t, err)
@@ -709,6 +720,7 @@ func TestDmverityModeValidation(t *testing.T) {
 	})
 
 	t.Run("accepts valid on mode when dm-verity is supported", func(t *testing.T) {
+		requireErofs(t)
 		supported, err := dmverity.IsSupported()
 		if err != nil || !supported {
 			t.Skip("dm-verity not supported, skipping")
@@ -722,6 +734,7 @@ func TestDmverityModeValidation(t *testing.T) {
 	})
 
 	t.Run("accepts valid off mode", func(t *testing.T) {
+		requireErofs(t)
 		root := filepath.Join(tmpDir, "off")
 		s, err := NewSnapshotter(root, WithDmverityMode("off"))
 		require.NoError(t, err)
@@ -730,6 +743,7 @@ func TestDmverityModeValidation(t *testing.T) {
 	})
 
 	t.Run("defaults to auto mode when not specified", func(t *testing.T) {
+		requireErofs(t)
 		root := filepath.Join(tmpDir, "default")
 		s, err := NewSnapshotter(root)
 		require.NoError(t, err)
@@ -1017,12 +1031,18 @@ const (
 	cacheTestChainID = "sha256:0000000000000000000000000000000000000000000000000000000000000002"
 )
 
-// requireErofs skips a test unless the erofs kernel filesystem is available,
-// which NewSnapshotter requires. The layer content cache tests don't mount, so
-// they need neither root nor mkfs.erofs.
+// requireErofs skips a test unless EROFS layers can be mounted, which
+// NewSnapshotter requires: with the erofs kernel filesystem, or in a user
+// namespace, where the kernel does not allow mounting EROFS, with erofsfuse.
+// The layer content cache tests don't mount, so they need neither root nor
+// mkfs.erofs.
 func requireErofs(t *testing.T) {
 	t.Helper()
-	if !FindErofs() {
+	if userns.RunningInUserNS() {
+		if err := checkFUSECompatibility(); err != nil {
+			t.Skipf("check for erofsfuse support failed, skipping test: %v", err)
+		}
+	} else if !FindErofs() {
 		t.Skip("check for erofs kernel support failed, skipping test")
 	}
 }
