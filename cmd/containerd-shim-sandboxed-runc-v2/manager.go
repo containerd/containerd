@@ -44,6 +44,7 @@ import (
 	"github.com/containerd/containerd/v2/cmd/containerd-shim-runc-v2/runc"
 	"github.com/containerd/containerd/v2/cmd/containerd-shim-sandboxed-runc-v2/sandbox"
 	"github.com/containerd/containerd/v2/defaults"
+	"github.com/containerd/containerd/v2/pkg/kernelversion"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/schedcore"
 	"github.com/containerd/containerd/v2/pkg/shim"
@@ -53,8 +54,7 @@ import (
 // manager is a fork of the containerd-shim-runc-v2 manager for the sandbox
 // flow: "start" runs once per pod, for the sandbox, keyed by the sandbox id
 // (containers join the shim through the sandbox endpoint, so there is no
-// grouping by OCI annotations); "delete" also cleans up a sandbox bundle; and
-// "-info" hides the user namespace feature.
+// grouping by OCI annotations); and "delete" also cleans up a sandbox bundle.
 //
 // TODO(mxpv): consolidate with the containerd-shim-runc-v2 manager.
 type manager struct {
@@ -293,14 +293,21 @@ func (m *manager) Stop(ctx context.Context, id string) (shim.StopStatus, error) 
 	return status, errors.Join(err, sandbox.Cleanup(ctx, filepath.Join(filepath.Dir(cwd), id)))
 }
 
-// Info returns the runtime info of containerd-shim-runc-v2: the same runtime
-// type, and the features of the same runc minus the user namespace. CRI
-// advertises user namespace support for a handler from that feature, and this
-// shim rejects user namespaced pods for now.
+// Info returns the runtime info of containerd-shim-runc-v2. CRI advertises
+// user namespace support for a handler from the runc features, so on a kernel
+// older than Linux 6.3 the user namespace is left out of them: a user
+// namespaced pod needs ID-mapped mounts on tmpfs (see the sandbox package).
 func (m *manager) Info(ctx context.Context, optionsR io.Reader) (*types.RuntimeInfo, error) {
 	info, err := m.legacy.Info(ctx, optionsR)
 	if err != nil || info.GetFeatures() == nil {
 		return info, err
+	}
+	ok, err := kernelversion.GreaterEqualThan(kernelversion.KernelVersion{Kernel: 6, Major: 3})
+	if err != nil {
+		return nil, fmt.Errorf("failed to check the kernel version: %w", err)
+	}
+	if ok {
+		return info, nil
 	}
 	var feat features.Features
 	if err := typeurl.UnmarshalTo(info.Features, &feat); err != nil {
