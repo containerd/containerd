@@ -30,6 +30,7 @@ import (
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 
+	"github.com/containerd/containerd/api/types"
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/internal/cri/sandboxfiles"
 )
@@ -49,16 +50,11 @@ import (
 
 // setupFiles creates the pod shared files and returns the mounts that expose
 // them to the containers of the pod; CRI picks the sources up from the
-// sandbox spec.
-func setupFiles(bundle string, cfg *Config) ([]specs.Mount, error) {
-	var mounts []specs.Mount
+// sandbox attachments.
+func setupFiles(bundle string, cfg *Config) ([]*types.Mount, error) {
+	var mounts []*types.Mount
 	bind := func(destination, source string) {
-		mounts = append(mounts, specs.Mount{
-			Destination: destination,
-			Type:        "bind",
-			Source:      source,
-			Options:     []string{"rbind"},
-		})
+		mounts = append(mounts, &types.Mount{Type: "bind", Source: source, Target: destination})
 	}
 
 	hostname := filepath.Join(bundle, sandboxfiles.HostnameFile)

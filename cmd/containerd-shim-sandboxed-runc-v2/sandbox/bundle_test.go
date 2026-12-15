@@ -26,12 +26,11 @@ import (
 	"testing"
 
 	"github.com/moby/sys/mountinfo"
-	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
-	criruntime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
+	"github.com/containerd/containerd/api/types"
 	"github.com/containerd/containerd/v2/internal/cri/sandboxfiles"
 	"github.com/containerd/containerd/v2/pkg/testutil"
 )
@@ -45,7 +44,7 @@ func TestSetupFiles(t *testing.T) {
 	cfg := &Config{
 		ID:       testID,
 		Hostname: "pod-hostname",
-		DNS: &criruntime.DNSConfig{
+		DNS: &types.SandboxConfig_DNS{
 			Servers:  []string{"10.0.0.10"},
 			Searches: []string{"svc.cluster.local"},
 			Options:  []string{"ndots:5"},
@@ -55,9 +54,9 @@ func TestSetupFiles(t *testing.T) {
 	mounts, err := setupFiles(bundle, cfg)
 	require.NoError(t, err)
 
-	byDestination := make(map[string]specs.Mount)
+	byDestination := make(map[string]*types.Mount)
 	for _, m := range mounts {
-		byDestination[m.Destination] = m
+		byDestination[m.Target] = m
 	}
 	require.Len(t, byDestination, 4)
 
@@ -93,7 +92,7 @@ func TestSetupFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, mounts, 3)
 	for _, m := range mounts {
-		assert.NotEqual(t, "/dev/shm", m.Destination)
+		assert.NotEqual(t, "/dev/shm", m.Target)
 	}
 	hostResolv, err := os.ReadFile("/etc/resolv.conf")
 	require.NoError(t, err)
