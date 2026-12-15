@@ -323,7 +323,11 @@ func TestSpecAttachments(t *testing.T) {
 	}{
 		"a spec without a linux section does not describe namespaces": {
 			spec: &runtimespec.Spec{
-				Mounts: []runtimespec.Mount{{Destination: "/etc/hosts", Type: "bind", Source: "/run/sandbox/hosts"}},
+				Mounts: []runtimespec.Mount{
+					{Destination: "/etc/hosts", Type: "none", Source: "/run/sandbox/hosts", Options: []string{"rbind"}},
+					// Only the pod shared files are read from a spec.
+					{Destination: "/data", Type: "bind", Source: "/run/sandbox/data"},
+				},
 			},
 			expected: &apitypes.SandboxAttachments{
 				Mounts: []*apitypes.Mount{{Type: "bind", Source: "/run/sandbox/hosts", Target: "/etc/hosts"}},

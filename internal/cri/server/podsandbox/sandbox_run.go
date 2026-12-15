@@ -308,6 +308,7 @@ func (c *Controller) Start(ctx context.Context, id string) (cin sandbox.Controll
 	maps.Copy(labels, sandboxLabels)
 
 	cin.Labels = labels
+	cin.Attachments = c.sandboxAttachments(id, config)
 
 	spec, err = task.Spec(ctx)
 	if err != nil {

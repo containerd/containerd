@@ -20,7 +20,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -635,7 +637,7 @@ func (c *criService) buildContainerSpec(
 	case isLinux:
 		// Generate container mounts.
 		// No mounts are passed for other platforms.
-		linuxMounts := c.linuxContainerMounts(sandboxID, config, attachments)
+		linuxMounts := c.linuxContainerMounts(config, attachments)
 
 		specOpts, err = c.buildLinuxSpec(
 			id,
@@ -1157,34 +1159,10 @@ func podNamespacePaths(sandboxPid, targetPid uint32, attachments *apitypes.Sandb
 	return paths
 }
 
-// sandboxSharedFile returns the host path of a pod shared file, i.e. a file
-// the sandbox provides to every container of the pod at destination (for
-// example /etc/hosts). The fixed location under the CRI sandbox directory
-// wins when it exists; otherwise the mount the sandbox declared for that
-// destination in its attachments is used, which is how a sandbox
-// implementation that owns the files, such as a Sandbox API shim, hands them
-// over. The result is empty when neither exists.
-//
-// TODO: mount the attachments at other destinations as well. Only
-// CRI-managed destinations are looked up.
-func (c *criService) sandboxSharedFile(fixedPath, destination string, attachments *apitypes.SandboxAttachments) string {
-	if _, err := c.os.Stat(fixedPath); err == nil {
-		return fixedPath
-	}
-	for _, m := range attachments.GetMounts() {
-		if m.GetTarget() != destination || m.GetSource() == "" {
-			continue
-		}
-		if _, err := c.os.Stat(m.GetSource()); err == nil {
-			return m.GetSource()
-		}
-	}
-	return ""
-}
-
-// linuxContainerMounts sets up necessary container system file mounts
-// including /dev/shm, /etc/hosts and /etc/resolv.conf.
-func (c *criService) linuxContainerMounts(sandboxID string, config *runtime.ContainerConfig, attachments *apitypes.SandboxAttachments) []*runtime.Mount {
+// linuxContainerMounts returns the mounts that the sandbox supplies for each
+// container of the pod, such as /etc/hostname, /etc/hosts, /etc/resolv.conf
+// and /dev/shm. A mount of the container at the same target takes precedence.
+func (c *criService) linuxContainerMounts(config *runtime.ContainerConfig, attachments *apitypes.SandboxAttachments) []*runtime.Mount {
 	var mounts []*runtime.Mount
 	securityContext := config.GetLinux().GetSecurityContext()
 	var uidMappings, gidMappings []*runtime.IDMapping
@@ -1192,84 +1170,59 @@ func (c *criService) linuxContainerMounts(sandboxID string, config *runtime.Cont
 		uidMappings = usernsOpts.GetUids()
 		gidMappings = usernsOpts.GetGids()
 	}
+	hostIPC := securityContext.GetNamespaceOptions().GetIpc() == runtime.NamespaceMode_NODE
 
-	if !isInCRIMounts(etcHostname, config.GetMounts()) {
-		// /etc/hostname is added since 1.1.6, 1.2.4 and 1.3.
-		// For in-place upgrade, the old sandbox doesn't have the hostname file,
-		// do not mount this in that case.
-		// TODO(random-liu): Remove the check and always mount this when
-		// containerd 1.1 and 1.2 are deprecated.
-		if hostpath := c.sandboxSharedFile(c.getSandboxHostname(sandboxID), etcHostname, attachments); hostpath != "" {
-			mounts = append(mounts, &runtime.Mount{
-				ContainerPath:  etcHostname,
-				HostPath:       hostpath,
-				Readonly:       securityContext.GetReadonlyRootfs(),
-				SelinuxRelabel: true,
-				UidMappings:    uidMappings,
-				GidMappings:    gidMappings,
-			})
+	for _, m := range attachments.GetMounts() {
+		target := path.Clean(m.GetTarget())
+		if m.GetType() != "bind" || !path.IsAbs(m.GetSource()) || !path.IsAbs(target) || isInCRIMounts(target, config.GetMounts()) {
+			continue
 		}
+		// A container in the IPC namespace of the node gets the /dev/shm of
+		// the node.
+		if target == devShm && hostIPC {
+			continue
+		}
+		podFile := slices.Contains([]string{etcHostname, etcHosts, resolvConfPath, devShm}, target)
+		// A sandbox may not have every pod shared file, and a missing bind
+		// source would be created as a directory.
+		if podFile {
+			if _, err := c.os.Stat(m.GetSource()); err != nil {
+				continue
+			}
+		}
+		mount := &runtime.Mount{
+			ContainerPath: target,
+			HostPath:      m.GetSource(),
+			Readonly:      securityContext.GetReadonlyRootfs(),
+		}
+		// The pod shared files belong to the pod: they get its SELinux label
+		// and its ID mappings. The sandbox owns the labels and the ownership
+		// of any other source.
+		if podFile {
+			mount.SelinuxRelabel = true
+			mount.UidMappings, mount.GidMappings = uidMappings, gidMappings
+		}
+		if target == devShm {
+			mount.Readonly = false
+			// XXX: tmpfs support for idmap mounts got merged in
+			// Linux 6.3.
+			// Our Ubuntu 22.04 CI runs with 5.15 kernels, so
+			// disabling idmap mounts for this case makes the CI
+			// happy (the other fs used support idmap mounts in 5.15
+			// kernels).
+			// We can enable this at a later stage, but as this
+			// tmpfs mount is exposed empty to the container (no
+			// prepopulated files) and using the hostIPC with userns
+			// is blocked by k8s, we can just avoid using the
+			// mappings and it should work fine.
+			mount.UidMappings, mount.GidMappings = nil, nil
+		}
+		mounts = append(mounts, mount)
 	}
 
-	if !isInCRIMounts(etcHosts, config.GetMounts()) {
-		// /etc/hosts could be delegated to remote sandbox controller. That file isn't required to be existed
-		// in host side for some sandbox runtimes. Skip it if we don't need it.
-		if hostpath := c.sandboxSharedFile(c.getSandboxHosts(sandboxID), etcHosts, attachments); hostpath != "" {
-			mounts = append(mounts, &runtime.Mount{
-				ContainerPath:  etcHosts,
-				HostPath:       hostpath,
-				Readonly:       securityContext.GetReadonlyRootfs(),
-				SelinuxRelabel: true,
-				UidMappings:    uidMappings,
-				GidMappings:    gidMappings,
-			})
-		}
-	}
-
-	// Mount sandbox resolv.config.
-	// TODO: Need to figure out whether we should always mount it as read-only
-	if !isInCRIMounts(resolvConfPath, config.GetMounts()) {
-		// The ownership of /etc/resolv.conf could be delegated to remote sandbox controller. That file isn't
-		// required to be existed in host side for some sandbox runtimes. Skip it if we don't need it.
-		if hostpath := c.sandboxSharedFile(c.getResolvPath(sandboxID), resolvConfPath, attachments); hostpath != "" {
-			mounts = append(mounts, &runtime.Mount{
-				ContainerPath:  resolvConfPath,
-				HostPath:       hostpath,
-				Readonly:       securityContext.GetReadonlyRootfs(),
-				SelinuxRelabel: true,
-				UidMappings:    uidMappings,
-				GidMappings:    gidMappings,
-			})
-		}
-	}
-
-	if !isInCRIMounts(devShm, config.GetMounts()) {
-		sandboxDevShm := c.getSandboxDevShm(sandboxID)
-		if securityContext.GetNamespaceOptions().GetIpc() == runtime.NamespaceMode_NODE {
-			sandboxDevShm = devShm
-		} else if source := c.sandboxSharedFile(sandboxDevShm, devShm, attachments); source != "" {
-			sandboxDevShm = source
-		}
-		// The ownership of /dev/shm could be delegated to remote sandbox controller. That file isn't required
-		// to be existed in host side for some sandbox runtimes. Skip it if we don't need it.
-		if _, err := c.os.Stat(sandboxDevShm); err == nil {
-			mounts = append(mounts, &runtime.Mount{
-				ContainerPath:  devShm,
-				HostPath:       sandboxDevShm,
-				Readonly:       false,
-				SelinuxRelabel: sandboxDevShm != devShm,
-				// XXX: tmpfs support for idmap mounts got merged in
-				// Linux 6.3.
-				// Our Ubuntu 22.04 CI runs with 5.15 kernels, so
-				// disabling idmap mounts for this case makes the CI
-				// happy (the other fs used support idmap mounts in 5.15
-				// kernels).
-				// We can enable this at a later stage, but as this
-				// tmpfs mount is exposed empty to the container (no
-				// prepopulated files) and using the hostIPC with userns
-				// is blocked by k8s, we can just avoid using the
-				// mappings and it should work fine.
-			})
+	if hostIPC && !isInCRIMounts(devShm, config.GetMounts()) {
+		if _, err := c.os.Stat(devShm); err == nil {
+			mounts = append(mounts, &runtime.Mount{ContainerPath: devShm, HostPath: devShm})
 		}
 	}
 	return mounts

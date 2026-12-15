@@ -50,6 +50,8 @@ const (
 	relativeRootfsPath = "rootfs"
 	// devShm is the default path of /dev/shm.
 	devShm = "/dev/shm"
+	// etcHostname is the path of the /etc/hostname file.
+	etcHostname = "/etc/hostname"
 	// etcHosts is the default path of /etc/hosts file.
 	etcHosts = "/etc/hosts"
 	// resolvConfPath is the abs path of resolv.conf on host or container.

@@ -20,6 +20,7 @@ import (
 	"os"
 	"testing"
 
+	apitypes "github.com/containerd/containerd/api/types"
 	"github.com/containerd/typeurl/v2"
 	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
@@ -144,21 +145,13 @@ func TestLinuxContainerMountsFromSandboxSpec(t *testing.T) {
 			sharedMount(etcHosts, "/run/sandbox/hosts"),
 			sharedMount(resolvConfPath, "/run/sandbox/resolv.conf"),
 			sharedMount(devShm, "/run/sandbox/shm"),
-		}, c.linuxContainerMounts(testSandboxID, config, specAttachments(pathBackedSandboxSpec())))
-	})
-
-	t.Run("the fixed sandbox directory wins over the spec", func(t *testing.T) {
-		c := newTestCRIService()
-		c.os.(*ostesting.FakeOS).StatFn = exists(c.getSandboxHosts(testSandboxID), "/run/sandbox/hosts")
-		assert.Equal(t, []*runtime.Mount{
-			sharedMount(etcHosts, c.getSandboxHosts(testSandboxID)),
-		}, c.linuxContainerMounts(testSandboxID, config, specAttachments(pathBackedSandboxSpec())))
+		}, c.linuxContainerMounts(config, specAttachments(pathBackedSandboxSpec())))
 	})
 
 	t.Run("a spec source that does not exist is not mounted", func(t *testing.T) {
 		c := newTestCRIService()
 		c.os.(*ostesting.FakeOS).StatFn = exists()
-		assert.Empty(t, c.linuxContainerMounts(testSandboxID, config, specAttachments(pathBackedSandboxSpec())))
+		assert.Empty(t, c.linuxContainerMounts(config, specAttachments(pathBackedSandboxSpec())))
 	})
 
 	t.Run("host ipc uses the host shm", func(t *testing.T) {
@@ -174,6 +167,27 @@ func TestLinuxContainerMountsFromSandboxSpec(t *testing.T) {
 		}
 		assert.Equal(t, []*runtime.Mount{
 			{ContainerPath: devShm, HostPath: devShm, SelinuxRelabel: false},
-		}, c.linuxContainerMounts(testSandboxID, hostIPC, specAttachments(pathBackedSandboxSpec())))
+		}, c.linuxContainerMounts(hostIPC, specAttachments(pathBackedSandboxSpec())))
+	})
+
+	t.Run("other attachment mounts are added without a relabel unless the container mounts the target", func(t *testing.T) {
+		c := newTestCRIService()
+		// Only the pod shared files are skipped when the source is missing.
+		c.os.(*ostesting.FakeOS).StatFn = exists()
+		attachments := &apitypes.SandboxAttachments{Mounts: []*apitypes.Mount{
+			{Type: "bind", Source: "/run/sandbox/data", Target: "/data"},
+			{Type: "bind", Source: "/run/sandbox/cache", Target: "/cache"},
+			{Type: "tmpfs", Source: "tmpfs", Target: "/scratch"},
+			{Type: "bind", Source: "/run/sandbox/data", Target: "relative"},
+			{Type: "bind", Source: "run/sandbox/data", Target: "/relative-source"},
+		}}
+		withMount := &runtime.ContainerConfig{
+			Metadata: config.Metadata,
+			Linux:    config.Linux,
+			Mounts:   []*runtime.Mount{{ContainerPath: "/cache", HostPath: "/host/cache"}},
+		}
+		assert.Equal(t, []*runtime.Mount{
+			{ContainerPath: "/data", HostPath: "/run/sandbox/data"},
+		}, c.linuxContainerMounts(withMount, attachments))
 	})
 }

@@ -19,6 +19,7 @@ package server
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/containerd/typeurl/v2"
@@ -210,8 +211,12 @@ func sandboxAttachments(info sandbox.Sandbox, pid uint32) (*apitypes.SandboxAtta
 func specAttachments(spec *runtimespec.Spec) *apitypes.SandboxAttachments {
 	attachments := &apitypes.SandboxAttachments{}
 	for _, m := range spec.Mounts {
+		// CRI reads only the pod shared files from a spec.
+		if !slices.Contains([]string{etcHostname, etcHosts, resolvConfPath, devShm}, m.Destination) {
+			continue
+		}
 		attachments.Mounts = append(attachments.Mounts, &apitypes.Mount{
-			Type:   m.Type,
+			Type:   "bind",
 			Source: m.Source,
 			Target: m.Destination,
 		})
