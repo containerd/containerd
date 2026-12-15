@@ -140,6 +140,9 @@ func testGetUsernsFD(t *testing.T) {
 }
 
 func testIDMapMount(t *testing.T) {
+	if !supportsIDMap(t.TempDir()) {
+		t.Skip("IDmapped mounts not supported on filesystem selected by t.TempDir()")
+	}
 	usernsFD, err := getUsernsFD(testUIDMaps, testGIDMaps)
 	require.NoError(t, err)
 	defer usernsFD.Close()
@@ -156,6 +159,9 @@ func testIDMapMount(t *testing.T) {
 }
 
 func testIDMapMountWithAttrs(t *testing.T) {
+	if !supportsIDMap(t.TempDir()) {
+		t.Skip("IDmapped mounts not supported on filesystem selected by t.TempDir()")
+	}
 	usernsFD, err := getUsernsFD(testUIDMaps, testGIDMaps)
 	require.NoError(t, err)
 	defer usernsFD.Close()

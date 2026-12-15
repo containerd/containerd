@@ -328,6 +328,9 @@ func TestDoPrepareIDMappedOverlay(t *testing.T) {
 	if !ok {
 		t.Skip("GetUsernsFD requires kernel >= 5.12")
 	}
+	if !supportsIDMap(t.TempDir()) {
+		t.Skip("IDmapped mounts not supported on filesystem selected by t.TempDir()")
+	}
 
 	usernsFD, err := getUsernsFD(testUIDMaps, testGIDMaps)
 	require.NoError(t, err)
