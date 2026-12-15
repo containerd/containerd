@@ -129,6 +129,25 @@ TEST_REQUIRES_ROOT_PACKAGES := $(filter \
 		done | sort -u) \
 	)
 
+# Packages that cannot run in an unprivileged user namespace
+# (see `userns-root-test`).
+# e.g., they need loopback devices, device-mapper, cgroups, AppArmor, or kernel modules.
+USERNS_SKIP_PACKAGES := \
+	${PKG}/contrib/apparmor \
+	${PKG}/internal/dmverity \
+	${PKG}/internal/oom \
+	${PKG}/plugins/mount/erofs \
+	${PKG}/plugins/snapshots/blockfile \
+	${PKG}/plugins/snapshots/btrfs \
+	${PKG}/plugins/snapshots/devmapper \
+	${PKG}/plugins/snapshots/devmapper/dmsetup \
+	${PKG}/plugins/snapshots/erofs
+
+USERNS_TEST_REQUIRES_ROOT_PACKAGES = $(filter-out ${USERNS_SKIP_PACKAGES},${TEST_REQUIRES_ROOT_PACKAGES})
+
+# Requires util-linux >= 2.38, newuidmap(1), newgidmap(1), and /etc/sub[ug]id
+USERNS_UNSHARE := unshare --user --map-root-user --map-auto --mount --
+
 ifdef SKIPTESTS
 	PACKAGES := $(filter-out ${SKIPTESTS},${PACKAGES})
 	TEST_REQUIRES_ROOT_PACKAGES := $(filter-out ${SKIPTESTS},${TEST_REQUIRES_ROOT_PACKAGES})
@@ -163,7 +182,7 @@ OUTPUTDIR = $(join $(ROOTDIR), _output)
 CRIDIR=$(OUTPUTDIR)/cri
 
 
-.PHONY: clean all AUTHORS build binaries test integration generate protos check-protos check-gosocialcheck coverage ci check help install uninstall vendor release static-release mandir install-man install-doc genman install-cri-deps cri-release cri-cni-release cri-integration install-deps $(CRI_INTEGRATION_TEST_BINARY) cri-integration-coverage integration-coverage all-coverage remove-replace clean-vendor release-support check-release-support
+.PHONY: clean all AUTHORS build binaries test root-test userns-root-test integration generate protos check-protos check-gosocialcheck coverage ci check help install uninstall vendor release static-release mandir install-man install-doc genman install-cri-deps cri-release cri-cni-release cri-integration install-deps $(CRI_INTEGRATION_TEST_BINARY) cri-integration-coverage integration-coverage all-coverage remove-replace clean-vendor release-support check-release-support
 .DEFAULT: default
 
 # Forcibly set the default goal to all, in case an include above brought in a rule definition.
@@ -242,6 +261,10 @@ test: ## run tests, except integration tests and tests that require root
 root-test: ## run tests, except integration tests
 	@echo "$(WHALE) $@"
 	@$(GOTEST) ${TESTFLAGS} ${TEST_REQUIRES_ROOT_PACKAGES} -test.root
+
+userns-root-test: ## run tests that require root in an unprivileged user namespace, except integration tests
+	@echo "$(WHALE) $@"
+	@$(USERNS_UNSHARE) $(GOTEST) ${TESTFLAGS} ${USERNS_TEST_REQUIRES_ROOT_PACKAGES} -test.root
 
 integration: ## run integration tests
 	@echo "$(WHALE) $@"

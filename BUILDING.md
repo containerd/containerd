@@ -266,6 +266,17 @@ A test that needs `root` calls `testutil.RequiresRoot`, which skips it unless
 whether the tests covering your change are among them. `make root-test` selects
 the packages that call the helper and runs them with `-test.root`.
 
+`make userns-root-test` runs the same tests as `make root-test`, as root inside
+an unprivileged user namespace created with
+`unshare --user --map-root-user --map-auto --mount`. It needs util-linux 2.38
+or later, `newuidmap`, `newgidmap`, and entries in `/etc/subuid` and `/etc/subgid`,
+but not real `root`.
+Packages that cannot run in a user namespace (e.g., ones that need
+loopback devices or device-mapper) are excluded with `USERNS_SKIP_PACKAGES`
+in the `Makefile`. Other tests that cannot run in a user namespace should skip
+when `userns.RunningInUserNS()` (`github.com/moby/sys/userns`) returns true,
+or when the host IDs they need are not mapped.
+
 To execute a specific test or set of tests you can use the `go test` capabilities
 without using the `Makefile` targets. The following examples show how to specify a test
 name and also how to use the flag directly against `go test` to run root-requiring tests.
