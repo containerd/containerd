@@ -175,8 +175,8 @@ func podNamespaces(cfg *Config) []specs.LinuxNamespaceType {
 // mappings for a pod that uses the host network. runc creates the other
 // namespaces inside it and writes the sysctls as its root.
 //
-// TODO: the pod SELinux label is not applied yet, as for the files the shim
-// creates (see the SELinux TODO in CreateSandbox).
+// The container gets the SELinux labels of the pod, as a pause container
+// does.
 func runcSpec(ctx context.Context, cfg *Config, rootfs, binary string, pins Pins) (*specs.Spec, error) {
 	defaults, err := oci.GenerateSpec(ctx, nil, &containers.Container{ID: cfg.ID})
 	if err != nil {
@@ -204,7 +204,6 @@ func runcSpec(ctx context.Context, cfg *Config, rootfs, binary string, pins Pins
 		}
 	}
 	mounts = append(mounts, specs.Mount{Destination: initPath, Type: "bind", Source: binary, Options: []string{"bind", "ro", "nosuid", "nodev"}})
-	oomScoreAdj := initOOMScoreAdj
 	// CRI gives a pause container the same CPU shares
 	// (WithDefaultSandboxShares).
 	shares := uint64(2)
@@ -216,7 +215,8 @@ func runcSpec(ctx context.Context, cfg *Config, rootfs, binary string, pins Pins
 			Cwd:             "/",
 			Capabilities:    &specs.LinuxCapabilities{},
 			NoNewPrivileges: true,
-			OOMScoreAdj:     &oomScoreAdj,
+			OOMScoreAdj:     &cfg.OOMScoreAdj,
+			SelinuxLabel:    cfg.SelinuxProcessLabel,
 		},
 		Root:   &specs.Root{Path: rootfs, Readonly: true},
 		Mounts: mounts,
@@ -226,6 +226,7 @@ func runcSpec(ctx context.Context, cfg *Config, rootfs, binary string, pins Pins
 			Sysctl:        cfg.Sysctls,
 			MaskedPaths:   defaults.Linux.MaskedPaths,
 			ReadonlyPaths: defaults.Linux.ReadonlyPaths,
+			MountLabel:    cfg.SelinuxMountLabel,
 		},
 	}
 	if !cfg.HostNetwork {
