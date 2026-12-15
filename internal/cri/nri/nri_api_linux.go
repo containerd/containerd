@@ -533,6 +533,8 @@ func (a *API) nriPodSandbox(pod *sstore.Sandbox) *criPodSandbox {
 		return criPod
 	}
 
+	// TODO: read the namespaces from sandboxInfo.Attachments for a sandbox
+	// that returns attachments and no spec.
 	if sandboxInfo.Spec != nil {
 		if err := typeurl.UnmarshalTo(sandboxInfo.Spec, criPod.spec); err != nil {
 			log.L.WithError(err).Errorf("failed to unmarshal sandbox spec for pod %s", pod.ID)

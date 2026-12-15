@@ -34,6 +34,7 @@ import (
 	"github.com/opencontainers/selinux/go-selinux/label"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
+	apitypes "github.com/containerd/containerd/api/types"
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/snapshots"
@@ -78,15 +79,6 @@ func (c *criService) CreateContainer(ctx context.Context, r *runtime.CreateConta
 	)
 	if sandbox.Status.Get().State != sandboxstore.StateReady {
 		return nil, fmt.Errorf("sandbox container %q is not running", sandboxID)
-	}
-	// A sandbox without a process (pid 0) describes the namespaces and files it
-	// holds in the spec it returned on start; containers are wired up from it.
-	var sandboxSpec *runtimespec.Spec
-	if sandboxPid == 0 {
-		sandboxSpec, err = c.sandboxSpec(ctx, sandboxID)
-		if err != nil {
-			return nil, err
-		}
 	}
 	span.SetAttributes(
 		tracing.Attribute("sandbox.id", sandboxID),
@@ -163,7 +155,7 @@ func (c *criService) CreateContainer(ctx context.Context, r *runtime.CreateConta
 			podSandboxConfig:      sandboxConfig,
 			sandboxRuntimeHandler: sandbox.Metadata.RuntimeHandler,
 			sandboxPid:            sandboxPid,
-			sandboxSpec:           sandboxSpec,
+			sandboxAttachments:    sandbox.Attachments,
 			NetNSPath:             sandbox.NetNSPath,
 			containerName:         containerName,
 			containerdImage:       &containerdImage,
@@ -194,10 +186,10 @@ type createContainerRequest struct {
 	containerdImage       *containerd.Image
 	meta                  *containerstore.Metadata
 	start                 time.Time
-	// sandboxSpec is the spec returned by the sandbox controller on start. It is
-	// only loaded for sandboxes without a process (sandboxPid == 0), where it is
-	// the source of the pod namespace paths and shared file mounts.
-	sandboxSpec *runtimespec.Spec
+	// sandboxAttachments are the attachments returned by the sandbox
+	// controller on start. They are the source of the pod namespace paths and
+	// shared file mounts of a sandbox without a process.
+	sandboxAttachments *apitypes.SandboxAttachments
 }
 
 func (c *criService) createContainer(r *createContainerRequest) (_ string, retErr error) {
@@ -290,7 +282,7 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
 		volumeMounts,
 		ociRuntime,
 		runtimeHandler,
-		r.sandboxSpec,
+		r.sandboxAttachments,
 	)
 	if err != nil {
 		return "", fmt.Errorf("failed to generate container %q spec: %w", r.containerID, err)
@@ -627,7 +619,7 @@ func (c *criService) buildContainerSpec(
 	extraMounts []*runtime.Mount,
 	ociRuntime criconfig.Runtime,
 	runtimeHandler *runtime.RuntimeHandler,
-	sandboxSpec *runtimespec.Spec,
+	attachments *apitypes.SandboxAttachments,
 ) (_ *runtimespec.Spec, retErr error) {
 	var (
 		specOpts []oci.SpecOpts
@@ -643,13 +635,13 @@ func (c *criService) buildContainerSpec(
 	case isLinux:
 		// Generate container mounts.
 		// No mounts are passed for other platforms.
-		linuxMounts := c.linuxContainerMounts(sandboxID, config, sandboxSpec)
+		linuxMounts := c.linuxContainerMounts(sandboxID, config, attachments)
 
 		specOpts, err = c.buildLinuxSpec(
 			id,
 			sandboxID,
 			sandboxPid,
-			sandboxSpec,
+			attachments,
 			containerName,
 			imageName,
 			config,
@@ -697,7 +689,7 @@ func (c *criService) buildLinuxSpec(
 	id string,
 	sandboxID string,
 	sandboxPid uint32,
-	sandboxSpec *runtimespec.Spec,
+	attachments *apitypes.SandboxAttachments,
 	containerName string,
 	imageName string,
 	config *runtime.ContainerConfig,
@@ -958,7 +950,7 @@ func (c *criService) buildLinuxSpec(
 
 	specOpts = append(specOpts,
 		customopts.WithOOMScoreAdj(config, c.config.RestrictOOMScoreAdj),
-		customopts.WithPodNamespacePaths(securityContext, sandboxConfig.GetLinux().GetSecurityContext().GetNamespaceOptions(), podNamespacePaths(sandboxPid, targetPid, sandboxSpec), uids, gids),
+		customopts.WithPodNamespacePaths(securityContext, sandboxConfig.GetLinux().GetSecurityContext().GetNamespaceOptions(), podNamespacePaths(sandboxPid, targetPid, attachments), uids, gids),
 		customopts.WithSupplementalGroups(supplementalGroups),
 	)
 	specOpts = append(
@@ -1120,56 +1112,41 @@ func (c *criService) buildDarwinSpec(
 	return specOpts, nil
 }
 
-// sandboxSpec loads the OCI spec the sandbox controller returned when the
-// sandbox was started. It is nil when the controller returned none.
-func (c *criService) sandboxSpec(ctx context.Context, sandboxID string) (*runtimespec.Spec, error) {
-	sandboxInfo, err := c.client.SandboxStore().Get(ctx, sandboxID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get sandbox %q from metadata store: %w", sandboxID, err)
-	}
-	if sandboxInfo.Spec == nil {
-		return nil, nil
-	}
-	var spec runtimespec.Spec
-	if err := typeurl.UnmarshalTo(sandboxInfo.Spec, &spec); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal spec of sandbox %q: %w", sandboxID, err)
-	}
-	return &spec, nil
-}
-
 // podNamespacePaths resolves the namespaces a container joins.
 //
-// A PID-backed sandbox (pause) is a member of every pod namespace, so the
-// paths are derived from its pid exactly as before. A sandbox without a
-// process holds the pod namespaces itself and lists their paths in the Linux
-// section of the spec it returned on start; a namespace missing from that
-// spec is one the sandbox does not hold, which WithPodNamespacePaths turns into
-// the host namespace when the pod asked for it and into an error otherwise.
+// A sandbox that lists namespaces in its attachments holds the pod namespaces
+// itself. Only a namespace with SCOPE_SANDBOX has a path to join.
+// WithPodNamespacePaths turns a namespace without a path into the host
+// namespace when the pod asked for it and into an error otherwise.
 //
-// A sandbox that reports no process and returns no spec (or none with a Linux
-// section) is a pre-existing Sandbox API shim that describes neither (VM based
-// shims ignore the paths CRI generates); those keep the historical pid derived
-// construction so that their behavior does not change.
-func podNamespacePaths(sandboxPid, targetPid uint32, sandboxSpec *runtimespec.Spec) customopts.PodNamespacePaths {
-	if sandboxPid != 0 || sandboxSpec == nil || sandboxSpec.Linux == nil {
+// A sandbox that does not list namespaces is PID-backed (pause). Its process
+// is a member of every pod namespace, and the paths are derived from its pid.
+// A Sandbox API shim that reports neither a process nor namespaces also gets
+// pid-derived paths. VM-based shims ignore CRI-generated paths.
+func podNamespacePaths(sandboxPid, targetPid uint32, attachments *apitypes.SandboxAttachments) customopts.PodNamespacePaths {
+	namespaces := attachments.GetLinuxNamespaces()
+	if len(namespaces) == 0 {
 		return customopts.PodNamespacePathsFromPid(sandboxPid, targetPid)
 	}
 	var paths customopts.PodNamespacePaths
-	for _, ns := range sandboxSpec.Linux.Namespaces {
-		switch ns.Type {
+	for _, ns := range namespaces {
+		var path string
+		if ns.GetScope() == apitypes.LinuxNamespace_SCOPE_SANDBOX {
+			path = ns.GetPath()
+		}
+		switch runtimespec.LinuxNamespaceType(ns.GetType()) {
 		case runtimespec.NetworkNamespace:
-			paths.Network = ns.Path
+			paths.Network = path
 		case runtimespec.IPCNamespace:
-			paths.IPC = ns.Path
+			paths.IPC = path
 		case runtimespec.UTSNamespace:
-			paths.UTS = ns.Path
+			paths.UTS = path
 		case runtimespec.PIDNamespace:
-			// A PID namespace entry without a path is the sandbox declaring
-			// that it holds none and that each container gets a new one.
-			paths.PID = ns.Path
-			paths.PrivatePID = ns.Path == ""
+			// With SCOPE_CONTAINER, each container gets a new PID namespace.
+			paths.PID = path
+			paths.PrivatePID = ns.GetScope() == apitypes.LinuxNamespace_SCOPE_CONTAINER
 		case runtimespec.UserNamespace:
-			paths.User = ns.Path
+			paths.User = path
 		}
 	}
 	// A container targeting another container's PID namespace joins that
@@ -1184,22 +1161,22 @@ func podNamespacePaths(sandboxPid, targetPid uint32, sandboxSpec *runtimespec.Sp
 // the sandbox provides to every container of the pod at destination (for
 // example /etc/hosts). The fixed location under the CRI sandbox directory
 // wins when it exists; otherwise the mount the sandbox declared for that
-// destination in its spec is used, which is how a sandbox implementation that
-// owns the files, such as a Sandbox API shim, hands them over. The result is
-// empty when neither exists.
-func (c *criService) sandboxSharedFile(fixedPath, destination string, sandboxSpec *runtimespec.Spec) string {
+// destination in its attachments is used, which is how a sandbox
+// implementation that owns the files, such as a Sandbox API shim, hands them
+// over. The result is empty when neither exists.
+//
+// TODO: mount the attachments at other destinations as well. Only
+// CRI-managed destinations are looked up.
+func (c *criService) sandboxSharedFile(fixedPath, destination string, attachments *apitypes.SandboxAttachments) string {
 	if _, err := c.os.Stat(fixedPath); err == nil {
 		return fixedPath
 	}
-	if sandboxSpec == nil {
-		return ""
-	}
-	for _, m := range sandboxSpec.Mounts {
-		if m.Destination != destination || m.Source == "" {
+	for _, m := range attachments.GetMounts() {
+		if m.GetTarget() != destination || m.GetSource() == "" {
 			continue
 		}
-		if _, err := c.os.Stat(m.Source); err == nil {
-			return m.Source
+		if _, err := c.os.Stat(m.GetSource()); err == nil {
+			return m.GetSource()
 		}
 	}
 	return ""
@@ -1207,7 +1184,7 @@ func (c *criService) sandboxSharedFile(fixedPath, destination string, sandboxSpe
 
 // linuxContainerMounts sets up necessary container system file mounts
 // including /dev/shm, /etc/hosts and /etc/resolv.conf.
-func (c *criService) linuxContainerMounts(sandboxID string, config *runtime.ContainerConfig, sandboxSpec *runtimespec.Spec) []*runtime.Mount {
+func (c *criService) linuxContainerMounts(sandboxID string, config *runtime.ContainerConfig, attachments *apitypes.SandboxAttachments) []*runtime.Mount {
 	var mounts []*runtime.Mount
 	securityContext := config.GetLinux().GetSecurityContext()
 	var uidMappings, gidMappings []*runtime.IDMapping
@@ -1222,7 +1199,7 @@ func (c *criService) linuxContainerMounts(sandboxID string, config *runtime.Cont
 		// do not mount this in that case.
 		// TODO(random-liu): Remove the check and always mount this when
 		// containerd 1.1 and 1.2 are deprecated.
-		if hostpath := c.sandboxSharedFile(c.getSandboxHostname(sandboxID), etcHostname, sandboxSpec); hostpath != "" {
+		if hostpath := c.sandboxSharedFile(c.getSandboxHostname(sandboxID), etcHostname, attachments); hostpath != "" {
 			mounts = append(mounts, &runtime.Mount{
 				ContainerPath:  etcHostname,
 				HostPath:       hostpath,
@@ -1237,7 +1214,7 @@ func (c *criService) linuxContainerMounts(sandboxID string, config *runtime.Cont
 	if !isInCRIMounts(etcHosts, config.GetMounts()) {
 		// /etc/hosts could be delegated to remote sandbox controller. That file isn't required to be existed
 		// in host side for some sandbox runtimes. Skip it if we don't need it.
-		if hostpath := c.sandboxSharedFile(c.getSandboxHosts(sandboxID), etcHosts, sandboxSpec); hostpath != "" {
+		if hostpath := c.sandboxSharedFile(c.getSandboxHosts(sandboxID), etcHosts, attachments); hostpath != "" {
 			mounts = append(mounts, &runtime.Mount{
 				ContainerPath:  etcHosts,
 				HostPath:       hostpath,
@@ -1254,7 +1231,7 @@ func (c *criService) linuxContainerMounts(sandboxID string, config *runtime.Cont
 	if !isInCRIMounts(resolvConfPath, config.GetMounts()) {
 		// The ownership of /etc/resolv.conf could be delegated to remote sandbox controller. That file isn't
 		// required to be existed in host side for some sandbox runtimes. Skip it if we don't need it.
-		if hostpath := c.sandboxSharedFile(c.getResolvPath(sandboxID), resolvConfPath, sandboxSpec); hostpath != "" {
+		if hostpath := c.sandboxSharedFile(c.getResolvPath(sandboxID), resolvConfPath, attachments); hostpath != "" {
 			mounts = append(mounts, &runtime.Mount{
 				ContainerPath:  resolvConfPath,
 				HostPath:       hostpath,
@@ -1270,7 +1247,7 @@ func (c *criService) linuxContainerMounts(sandboxID string, config *runtime.Cont
 		sandboxDevShm := c.getSandboxDevShm(sandboxID)
 		if securityContext.GetNamespaceOptions().GetIpc() == runtime.NamespaceMode_NODE {
 			sandboxDevShm = devShm
-		} else if source := c.sandboxSharedFile(sandboxDevShm, devShm, sandboxSpec); source != "" {
+		} else if source := c.sandboxSharedFile(sandboxDevShm, devShm, attachments); source != "" {
 			sandboxDevShm = source
 		}
 		// The ownership of /dev/shm could be delegated to remote sandbox controller. That file isn't required

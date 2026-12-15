@@ -19,12 +19,18 @@ package server
 import (
 	"testing"
 
+	"github.com/containerd/typeurl/v2"
+	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	apitypes "github.com/containerd/containerd/api/types"
+	"github.com/containerd/containerd/v2/core/sandbox"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
+	customopts "github.com/containerd/containerd/v2/internal/cri/opts"
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
 )
 
@@ -299,6 +305,150 @@ func TestSandboxResources(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := sandboxResources(tc.resources)
+			assert.True(t, proto.Equal(tc.expected, got), "expected %v, got %v", tc.expected, got)
+		})
+	}
+}
+
+func TestSpecAttachments(t *testing.T) {
+	const (
+		sandboxScope   = apitypes.LinuxNamespace_SCOPE_SANDBOX
+		containerScope = apitypes.LinuxNamespace_SCOPE_CONTAINER
+		nodeScope      = apitypes.LinuxNamespace_SCOPE_NODE
+	)
+
+	for name, tc := range map[string]struct {
+		spec     *runtimespec.Spec
+		expected *apitypes.SandboxAttachments
+	}{
+		"a spec without a linux section does not describe namespaces": {
+			spec: &runtimespec.Spec{
+				Mounts: []runtimespec.Mount{{Destination: "/etc/hosts", Type: "bind", Source: "/run/sandbox/hosts"}},
+			},
+			expected: &apitypes.SandboxAttachments{
+				Mounts: []*apitypes.Mount{{Type: "bind", Source: "/run/sandbox/hosts", Target: "/etc/hosts"}},
+			},
+		},
+		"a linux section without namespaces is a sandbox in the namespaces of the node": {
+			spec: &runtimespec.Spec{Linux: &runtimespec.Linux{}},
+			expected: &apitypes.SandboxAttachments{
+				LinuxNamespaces: []*apitypes.LinuxNamespace{
+					sandboxNamespace("network", nodeScope),
+					sandboxNamespace("ipc", nodeScope),
+					sandboxNamespace("uts", nodeScope),
+					sandboxNamespace("pid", nodeScope),
+					sandboxNamespace("user", nodeScope),
+				},
+			},
+		},
+		"a namespace with a path is the sandbox's and one without is per container": {
+			spec: &runtimespec.Spec{Linux: &runtimespec.Linux{Namespaces: []runtimespec.LinuxNamespace{
+				{Type: runtimespec.NetworkNamespace, Path: "/var/run/netns/cni-1"},
+				{Type: runtimespec.UserNamespace, Path: "/run/sandbox/ns/user"},
+				{Type: runtimespec.PIDNamespace},
+				{Type: runtimespec.MountNamespace},
+			}}},
+			expected: &apitypes.SandboxAttachments{
+				LinuxNamespaces: []*apitypes.LinuxNamespace{
+					{Type: "network", Scope: sandboxScope, Path: "/var/run/netns/cni-1"},
+					sandboxNamespace("ipc", nodeScope),
+					sandboxNamespace("uts", nodeScope),
+					sandboxNamespace("pid", containerScope),
+					{Type: "user", Scope: sandboxScope, Path: "/run/sandbox/ns/user"},
+				},
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := specAttachments(tc.spec)
+			assert.True(t, proto.Equal(tc.expected, got), "expected %v, got %v", tc.expected, got)
+		})
+	}
+}
+
+func TestPodNamespacePathsFromAttachments(t *testing.T) {
+	for name, tc := range map[string]struct {
+		attachments *apitypes.SandboxAttachments
+		expected    customopts.PodNamespacePaths
+	}{
+		"attachments without namespaces are a sandbox that describes none": {
+			attachments: &apitypes.SandboxAttachments{},
+			expected:    customopts.PodNamespacePathsFromPid(0, 0),
+		},
+		"namespaces of the sandbox are joined by path": {
+			attachments: &apitypes.SandboxAttachments{
+				LinuxNamespaces: []*apitypes.LinuxNamespace{
+					{Type: "network", Scope: apitypes.LinuxNamespace_SCOPE_SANDBOX, Path: "/var/run/netns/cni-1"},
+					{Type: "ipc", Scope: apitypes.LinuxNamespace_SCOPE_SANDBOX, Path: "/run/sandbox/ns/ipc"},
+					{Type: "uts", Scope: apitypes.LinuxNamespace_SCOPE_SANDBOX, Path: "/run/sandbox/ns/uts"},
+					{Type: "user", Scope: apitypes.LinuxNamespace_SCOPE_SANDBOX, Path: "/run/sandbox/ns/user"},
+					{Type: "pid", Scope: apitypes.LinuxNamespace_SCOPE_CONTAINER},
+				},
+			},
+			expected: customopts.PodNamespacePaths{
+				Network:    "/var/run/netns/cni-1",
+				IPC:        "/run/sandbox/ns/ipc",
+				UTS:        "/run/sandbox/ns/uts",
+				User:       "/run/sandbox/ns/user",
+				PrivatePID: true,
+			},
+		},
+		"namespaces of the node do not have a path": {
+			attachments: &apitypes.SandboxAttachments{
+				LinuxNamespaces: []*apitypes.LinuxNamespace{
+					{Type: "network", Scope: apitypes.LinuxNamespace_SCOPE_NODE, Path: "/ignored"},
+					{Type: "uts", Scope: apitypes.LinuxNamespace_SCOPE_NODE},
+					{Type: "ipc", Scope: apitypes.LinuxNamespace_SCOPE_NODE},
+					{Type: "pid", Scope: apitypes.LinuxNamespace_SCOPE_SANDBOX, Path: "/run/sandbox/ns/pid"},
+				},
+			},
+			expected: customopts.PodNamespacePaths{PID: "/run/sandbox/ns/pid"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, podNamespacePaths(0, 0, tc.attachments))
+		})
+	}
+}
+
+func TestSandboxAttachments(t *testing.T) {
+	spec, err := typeurl.MarshalAny(&runtimespec.Spec{
+		Mounts: []runtimespec.Mount{{Destination: "/etc/hosts", Type: "bind", Source: "/run/spec/hosts"}},
+	})
+	require.NoError(t, err)
+
+	for name, tc := range map[string]struct {
+		info     sandbox.Sandbox
+		pid      uint32
+		expected *apitypes.SandboxAttachments
+	}{
+		"a sandbox without attachments and without a spec": {},
+		"the spec of a sandbox without a process is converted": {
+			info: sandbox.Sandbox{Spec: spec},
+			expected: &apitypes.SandboxAttachments{
+				Mounts: []*apitypes.Mount{{Type: "bind", Source: "/run/spec/hosts", Target: "/etc/hosts"}},
+			},
+		},
+		"a nil spec in the interface counts as no spec": {
+			info: sandbox.Sandbox{Spec: (*anypb.Any)(nil)},
+		},
+		"the spec of a sandbox with a process is not used": {
+			info: sandbox.Sandbox{Spec: spec},
+			pid:  42,
+		},
+		"empty attachments win over a spec": {
+			info:     sandbox.Sandbox{Spec: spec, Attachments: &apitypes.SandboxAttachments{}},
+			expected: &apitypes.SandboxAttachments{},
+		},
+		"attachments are used for a sandbox with a process": {
+			info:     sandbox.Sandbox{Attachments: &apitypes.SandboxAttachments{}},
+			pid:      42,
+			expected: &apitypes.SandboxAttachments{},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := sandboxAttachments(tc.info, tc.pid)
+			require.NoError(t, err)
 			assert.True(t, proto.Equal(tc.expected, got), "expected %v, got %v", tc.expected, got)
 		})
 	}

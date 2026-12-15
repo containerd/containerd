@@ -17,13 +17,16 @@
 package server
 
 import (
+	"fmt"
 	"maps"
 	"strings"
 
+	"github.com/containerd/typeurl/v2"
 	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	apitypes "github.com/containerd/containerd/api/types"
+	"github.com/containerd/containerd/v2/core/sandbox"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
 )
@@ -173,4 +176,67 @@ func sandboxIDMappings(mappings []*runtime.IDMapping) []*apitypes.LinuxSandboxCo
 		})
 	}
 	return out
+}
+
+// sandboxAttachments returns the attachments of a started sandbox, or nil
+// when it has none. pid is the pid of the sandbox process.
+func sandboxAttachments(info sandbox.Sandbox, pid uint32) (*apitypes.SandboxAttachments, error) {
+	if info.Attachments != nil {
+		return info.Attachments, nil
+	}
+	// The pid check applies to the OCI spec only. A controller that does not
+	// return attachments can return a spec. The spec lists the namespaces and
+	// files of the sandbox only when the sandbox does not have a process (pid 0).
+	//
+	// MarshalProto turns a nil *anypb.Any in the Spec interface into nil.
+	pbSpec := typeurl.MarshalProto(info.Spec)
+	if pid != 0 || pbSpec == nil {
+		return nil, nil
+	}
+	var spec runtimespec.Spec
+	if err := typeurl.UnmarshalTo(pbSpec, &spec); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal spec of sandbox %q: %w", info.ID, err)
+	}
+	return specAttachments(&spec), nil
+}
+
+// specAttachments converts the OCI spec of a started sandbox into
+// attachments. In a spec with a Linux section, a namespace with a path
+// belongs to the sandbox, a namespace without a path is created for each
+// container, and a missing namespace is the node's. A spec without a Linux
+// section does not describe namespaces.
+//
+// TODO: remove once containerd-shim-sandboxed-runc-v2 returns attachments.
+func specAttachments(spec *runtimespec.Spec) *apitypes.SandboxAttachments {
+	attachments := &apitypes.SandboxAttachments{}
+	for _, m := range spec.Mounts {
+		attachments.Mounts = append(attachments.Mounts, &apitypes.Mount{
+			Type:   m.Type,
+			Source: m.Source,
+			Target: m.Destination,
+		})
+	}
+	if spec.Linux == nil {
+		return attachments
+	}
+	for _, typ := range []runtimespec.LinuxNamespaceType{
+		runtimespec.NetworkNamespace,
+		runtimespec.IPCNamespace,
+		runtimespec.UTSNamespace,
+		runtimespec.PIDNamespace,
+		runtimespec.UserNamespace,
+	} {
+		ns := &apitypes.LinuxNamespace{Type: string(typ), Scope: apitypes.LinuxNamespace_SCOPE_NODE}
+		for _, n := range spec.Linux.Namespaces {
+			if n.Type != typ {
+				continue
+			}
+			ns.Scope, ns.Path = apitypes.LinuxNamespace_SCOPE_SANDBOX, n.Path
+			if n.Path == "" {
+				ns.Scope = apitypes.LinuxNamespace_SCOPE_CONTAINER
+			}
+		}
+		attachments.LinuxNamespaces = append(attachments.LinuxNamespaces, ns)
+	}
+	return attachments
 }
