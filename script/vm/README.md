@@ -37,4 +37,5 @@ limactl delete -f default
   (`Enforcing`, `Permissive`, or `Disabled`), `INSTALL_PACKAGES`
 - `test-integration.sh`: `RUNC_FLAVOR`
 - `test-cri-integration.sh`: `CGROUP_DRIVER` (empty or `systemd`), `RUNC_FLAVOR`
-- `test-cri.sh`: `CGROUP_DRIVER` (empty or `systemd`), `REPORT_DIR`
+- `test-cri.sh`: `CGROUP_DRIVER` (empty or `systemd`), `REPORT_DIR`, `SANDBOXER`
+  (`podsandbox` or `shim`)
