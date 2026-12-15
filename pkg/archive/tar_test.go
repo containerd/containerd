@@ -36,6 +36,7 @@ import (
 
 	"github.com/containerd/continuity/fs"
 	"github.com/containerd/continuity/fs/fstest"
+	"github.com/moby/sys/userns"
 	"github.com/opencontainers/go-digest"
 	"github.com/stretchr/testify/require"
 
@@ -205,10 +206,11 @@ func TestTarWithXattr(t *testing.T) {
 	}
 
 	tests := []struct {
-		name  string
-		key   string
-		value string
-		err   error
+		name         string
+		key          string
+		value        string
+		err          error
+		skipInUserNS bool
 	}{
 		{
 			name:  "WithXattrsUser",
@@ -220,6 +222,8 @@ func TestTarWithXattr(t *testing.T) {
 			name:  "WithXattrSelinux",
 			key:   "security.selinux",
 			value: "unconfined_u:object_r:default_t:s0\x00",
+			// security.selinux cannot be set from a non-initial user namespace
+			skipInUserNS: true,
 		},
 	}
 	for _, at := range tests {
@@ -228,7 +232,12 @@ func TestTarWithXattr(t *testing.T) {
 		})
 		w := tartest.TarAll(tc.File("/file", []byte{}, 0755))
 		validator := fileXattrExist("file", at.key, at.value)
-		t.Run(at.name, makeWriterToTarTest(w, nil, validator, at.err))
+		t.Run(at.name, func(t *testing.T) {
+			if at.skipInUserNS && userns.RunningInUserNS() {
+				t.Skip("requires initial user namespace")
+			}
+			makeWriterToTarTest(w, nil, validator, at.err)(t)
+		})
 	}
 }
 
