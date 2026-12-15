@@ -784,6 +784,11 @@ jobs:
         run: lima sudo CGROUP_DRIVER="$CGROUP_DRIVER" RUNC_FLAVOR="$RUNC_FLAVOR" script/vm/test-cri-integration.sh
       - name: test-cri
         run: lima sudo CGROUP_DRIVER="$CGROUP_DRIVER" script/vm/test-cri.sh
+      # Experimental: the same critest suite through the pause-less sandbox
+      # shim, with SELinux enforcing. The shim needs cgroup v2 and runc.
+      - name: test-cri (sandbox shim)
+        if: matrix.runc == 'runc' && matrix.template != 'almalinux-8'
+        run: lima sudo CGROUP_DRIVER="$CGROUP_DRIVER" SANDBOXER=shim script/vm/test-cri.sh
       - name: dump-dmesg
         if: always()
         env:

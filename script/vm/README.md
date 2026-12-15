@@ -37,4 +37,6 @@ limactl delete -f default
   (`Enforcing`, `Permissive`, or `Disabled`), `INSTALL_PACKAGES`
 - `test-integration.sh`: `RUNC_FLAVOR`
 - `test-cri-integration.sh`: `CGROUP_DRIVER` (empty or `systemd`), `RUNC_FLAVOR`
-- `test-cri.sh`: `CGROUP_DRIVER` (empty or `systemd`), `REPORT_DIR`
+- `test-cri.sh`: `CGROUP_DRIVER` (empty or `systemd`), `REPORT_DIR`, `SANDBOXER`
+  (`podsandbox` or `shim`). `shim` requires cgroup v2 and runc: it does not work
+  on AlmaLinux 8 or with `RUNC_FLAVOR=crun`.

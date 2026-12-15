@@ -16,7 +16,8 @@
 
 #
 # Runs critest against containerd (running as a systemd unit) inside a
-# virtual machine provisioned with provision.sh.
+# virtual machine provisioned with provision.sh. SANDBOXER=shim runs it
+# through containerd-shim-sandboxed-runc-v2 with the shim sandboxer.
 #
 set -eux -o pipefail
 
@@ -30,6 +31,12 @@ containerd_dir="$(cd -- "${script_dir}/../.." > /dev/null 2>&1; pwd -P)"
 
 : "${CGROUP_DRIVER:=}"
 : "${REPORT_DIR:=}"
+: "${SANDBOXER:=podsandbox}"
+
+if [[ $SANDBOXER != podsandbox && $SANDBOXER != shim ]]; then
+	echo "SANDBOXER must be podsandbox or shim, got: ${SANDBOXER}" >&2
+	exit 1
+fi
 
 export GOPATH="${GOPATH:-/go}"
 export PATH="/usr/local/go/bin:${GOPATH}/bin:/usr/local/bin:/usr/local/sbin:${PATH}"
@@ -37,11 +44,34 @@ export PATH="/usr/local/go/bin:${GOPATH}/bin:/usr/local/bin:/usr/local/sbin:${PA
 systemctl disable --now containerd || true
 rm -rf /var/lib/containerd /run/containerd
 
+config=/etc/containerd/config.toml
 cleanup() {
+	if [[ -f ${config}.orig ]]; then
+		mv "${config}.orig" "${config}"
+	fi
 	journalctl -u containerd > /tmp/containerd.log
 	cat /tmp/containerd.log
 	systemctl stop containerd
 }
+trap cleanup EXIT
+
+if [[ $SANDBOXER == shim ]]; then
+	shim="$(type -p containerd-shim-sandboxed-runc-v2)"
+	cp "${config}" "${config}.orig"
+	cat >> "${config}" << EOF
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc]
+  runtime_type = "io.containerd.runc.v2"
+  runtime_path = "${shim}"
+  sandboxer = "shim"
+  disable_pause_image_pull = true
+EOF
+	if [[ $CGROUP_DRIVER == "systemd" ]]; then
+		cat >> "${config}" << EOF
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]
+  SystemdCgroup = true
+EOF
+	fi
+fi
 
 selinux=$(getenforce)
 if [[ $selinux == Enforcing ]]; then
@@ -51,7 +81,6 @@ systemctl enable --now "${containerd_dir}/containerd.service"
 if [[ $selinux == Enforcing ]]; then
 	setenforce 1
 fi
-trap cleanup EXIT
 ctr version
 
 skip_tests=(
