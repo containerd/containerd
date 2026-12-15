@@ -26,6 +26,7 @@ import (
 	"slices"
 
 	eventtypes "github.com/containerd/containerd/api/events"
+	apitypes "github.com/containerd/containerd/api/types"
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/internal/cri/annotations"
@@ -533,8 +534,6 @@ func (a *API) nriPodSandbox(pod *sstore.Sandbox) *criPodSandbox {
 		return criPod
 	}
 
-	// TODO: read the namespaces from sandboxInfo.Attachments for a sandbox
-	// that returns attachments and no spec.
 	if sandboxInfo.Spec != nil {
 		if err := typeurl.UnmarshalTo(sandboxInfo.Spec, criPod.spec); err != nil {
 			log.L.WithError(err).Errorf("failed to unmarshal sandbox spec for pod %s", pod.ID)
@@ -585,6 +584,12 @@ func (p *criPodSandbox) GetAnnotations() map[string]string {
 	if merged == nil {
 		merged = map[string]string{}
 	}
+	if len(p.spec.Annotations) == 0 {
+		// A sandbox without a spec still reports the annotations that CRI
+		// generates for a pod.
+		maps.Copy(merged, annotations.DefaultCRIAnnotations(p.ID, "", "", p.Config, true))
+		delete(merged, annotations.SandboxImageName)
+	}
 	maps.Copy(merged, p.spec.Annotations)
 
 	return merged
@@ -622,6 +627,14 @@ func (p *criPodSandbox) GetLinuxNamespaces() []*api.LinuxNamespace {
 	var namespaces []*api.LinuxNamespace
 	if p.spec.Linux != nil {
 		namespaces = api.FromOCILinuxNamespaces(p.spec.Linux.Namespaces)
+	} else {
+		// A sandbox without a spec reports its namespaces in the
+		// attachments.
+		for _, ns := range p.Attachments.GetLinuxNamespaces() {
+			if ns.GetScope() != apitypes.LinuxNamespace_SCOPE_NODE {
+				namespaces = append(namespaces, &api.LinuxNamespace{Type: ns.GetType(), Path: ns.GetPath()})
+			}
+		}
 	}
 
 	// Filter out stale network namespaces (netns is torn down before RemovePodSandbox).

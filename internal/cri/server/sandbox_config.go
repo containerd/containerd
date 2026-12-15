@@ -207,7 +207,9 @@ func sandboxAttachments(info sandbox.Sandbox, pid uint32) (*apitypes.SandboxAtta
 // container, and a missing namespace is the node's. A spec without a Linux
 // section does not describe namespaces.
 //
-// TODO: remove once containerd-shim-sandboxed-runc-v2 returns attachments.
+// TODO: revisit this conversion when the podsandbox controller is removed.
+// Keep it while CRI supports controllers that return a spec and no
+// attachments.
 func specAttachments(spec *runtimespec.Spec) *apitypes.SandboxAttachments {
 	attachments := &apitypes.SandboxAttachments{}
 	for _, m := range spec.Mounts {
