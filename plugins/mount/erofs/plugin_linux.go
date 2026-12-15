@@ -60,6 +60,10 @@ func (h *erofsMountHandler) Mount(ctx context.Context, m mount.Mount, mp string,
 		return mount.ActiveMount{}, errdefs.ErrNotImplemented
 	}
 
+	if useFUSE() {
+		return mountFUSE(ctx, m, mp)
+	}
+
 	// dmverityDevices lists the dm-verity devices this call created, closed
 	// again if the mount fails.
 	var dmverityDevices []string

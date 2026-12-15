@@ -59,6 +59,9 @@ type erofsDiff struct {
 	useMkfs bool
 	// mkfsExtraOpts are extra options for mkfs.erofs, used with useMkfs
 	mkfsExtraOpts []string
+	// userOverlayXattrs marks opaque directories with user.overlay.opaque
+	// too, for overlayfs mounted with "userxattr"
+	userOverlayXattrs bool
 }
 
 // DifferOpt is an option for configuring the erofs differ
@@ -94,6 +97,16 @@ func WithMkfsOptions(opts []string) DifferOpt {
 		if len(opts) > 0 {
 			d.useMkfs = true
 		}
+	}
+}
+
+// WithUserOverlayXattrs marks opaque directories of converted layers with
+// user.overlay.opaque too, next to trusted.overlay.opaque, so that overlayfs
+// mounted with "userxattr" (in a user namespace) sees them. It applies only to
+// the built-in converter, not to mkfs.erofs or to native EROFS layers.
+func WithUserOverlayXattrs() DifferOpt {
+	return func(d *erofsDiff) {
+		d.userOverlayXattrs = true
 	}
 }
 
@@ -249,6 +262,10 @@ func (s erofsDiff) Apply(ctx context.Context, desc ocispec.Descriptor, mounts []
 	// Choose between tar index or tar conversion mode
 	// Generate deterministic UUID from layer digest
 	u := uuid.NewSHA1(uuid.NameSpaceURL, []byte("erofs:blobs/"+desc.Digest))
+	var convertOpts []erofsutils.ConvertOpt
+	if s.userOverlayXattrs {
+		convertOpts = append(convertOpts, erofsutils.WithUserOverlayXattrs())
+	}
 	if native {
 		f, err := os.Create(layerBlobPath)
 		if err != nil {
@@ -270,7 +287,7 @@ func (s erofsDiff) Apply(ctx context.Context, desc ocispec.Descriptor, mounts []
 	} else if s.enableTarIndex {
 		// Use the tar index method: a metadata image whose file data lives in
 		// a separate data device
-		err = erofsutils.ConvertTarErofsIndex(ctx, rc, layerBlobPath, erofsutils.DevicePath(layer, 0), u.String())
+		err = erofsutils.ConvertTarErofsIndex(ctx, rc, layerBlobPath, erofsutils.DevicePath(layer, 0), u.String(), convertOpts...)
 		if err != nil {
 			return emptyDesc, fmt.Errorf("failed to generate tar index: %w", err)
 		}
@@ -280,7 +297,7 @@ func (s erofsDiff) Apply(ctx context.Context, desc ocispec.Descriptor, mounts []
 		if s.useMkfs {
 			err = erofsutils.MkfsConvertTar(ctx, rc, layerBlobPath, u.String(), s.mkfsExtraOpts)
 		} else {
-			err = erofsutils.ConvertTarErofs(ctx, rc, layerBlobPath, u.String())
+			err = erofsutils.ConvertTarErofs(ctx, rc, layerBlobPath, u.String(), convertOpts...)
 		}
 		if err != nil {
 			return emptyDesc, fmt.Errorf("failed to convert tar to erofs: %w", err)

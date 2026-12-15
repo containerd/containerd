@@ -17,11 +17,13 @@
 package plugin
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/containerd/platforms"
 	"github.com/containerd/plugin"
 	"github.com/containerd/plugin/registry"
+	"github.com/moby/sys/userns"
 
 	"github.com/containerd/containerd/v2/core/metadata"
 	"github.com/containerd/containerd/v2/internal/dmverity"
@@ -67,6 +69,15 @@ func init() {
 		InitFn: func(ic *plugin.InitContext) (any, error) {
 			config := ic.Config.(*Config)
 			useMkfs := config.useMkfs()
+			// overlayfs is mounted with "userxattr" in a user namespace, and
+			// only sees opaque directories marked with user.overlay.opaque.
+			// mkfs.erofs only marks them with trusted.overlay.opaque, so the
+			// layers it builds would expose the contents that their opaque
+			// directories hide.
+			inUserNS := userns.RunningInUserNS()
+			if inUserNS && useMkfs {
+				return nil, errors.New("use_mkfs and mkfs_options are not supported in a user namespace: mkfs.erofs does not mark opaque directories with user.overlay.opaque")
+			}
 			if useMkfs {
 				tarModeSupported, err := erofsutils.MkfsSupportsTar()
 				if err != nil {
@@ -94,6 +105,10 @@ func init() {
 
 			if useMkfs {
 				opts = append(opts, erofs.WithMkfs(), erofs.WithMkfsOptions(config.MkfsOptions))
+			}
+
+			if inUserNS {
+				opts = append(opts, erofs.WithUserOverlayXattrs())
 			}
 
 			if config.EnableTarIndex {
