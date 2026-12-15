@@ -262,6 +262,22 @@ func TestRunPodSandboxCgroupnsOptions(t *testing.T) {
 	}
 }
 
+func TestRunPodSandboxTargetPIDNamespace(t *testing.T) {
+	c := newTestCRIService()
+	_, err := c.RunPodSandbox(context.Background(), &runtime.RunPodSandboxRequest{
+		Config: &runtime.PodSandboxConfig{
+			Metadata: &runtime.PodSandboxMetadata{Name: "name", Uid: "uid", Namespace: "ns"},
+			Linux: &runtime.LinuxPodSandboxConfig{
+				SecurityContext: &runtime.LinuxSandboxSecurityContext{
+					NamespaceOptions: &runtime.NamespaceOption{Pid: runtime.NamespaceMode_TARGET},
+				},
+			},
+		},
+	})
+	require.ErrorIs(t, err, errdefs.ErrInvalidArgument)
+	assert.ErrorContains(t, err, "unsupported PID namespace mode")
+}
+
 func TestRunPodSandboxNetworkIsolation(t *testing.T) {
 	for _, test := range []struct {
 		name        string
