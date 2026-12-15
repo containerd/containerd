@@ -74,15 +74,8 @@ func buildSandboxConfig(meta *sandboxstore.Metadata, mountLabel string, linux bo
 				{Type: string(runtimespec.NetworkNamespace), Scope: network},
 				{Type: string(runtimespec.UTSNamespace), Scope: network},
 				{Type: string(runtimespec.IPCNamespace), Scope: podScope(nsOpts.GetIpc())},
+				{Type: string(runtimespec.PIDNamespace), Scope: namespaceScope(nsOpts.GetPid())},
 			},
-		}
-		// TARGET shares the PID namespace of another container. It does not
-		// apply to a pod.
-		if pid := nsOpts.GetPid(); pid != runtime.NamespaceMode_TARGET {
-			lc.Namespaces = append(lc.Namespaces, &apitypes.LinuxNamespace{
-				Type:  string(runtimespec.PIDNamespace),
-				Scope: namespaceScope(pid),
-			})
 		}
 		if userns := nsOpts.GetUsernsOptions(); userns != nil && userns.GetMode() == runtime.NamespaceMode_POD {
 			lc.Namespaces = append(lc.Namespaces, &apitypes.LinuxNamespace{

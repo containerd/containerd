@@ -162,12 +162,11 @@ func TestBuildSandboxConfig(t *testing.T) {
 				},
 			},
 		},
-		"a user namespace of the node and a target pid namespace are not listed": {
+		"a user namespace of the node is not listed": {
 			config: &runtime.PodSandboxConfig{
 				Linux: &runtime.LinuxPodSandboxConfig{
 					SecurityContext: &runtime.LinuxSandboxSecurityContext{
 						NamespaceOptions: &runtime.NamespaceOption{
-							Pid:           runtime.NamespaceMode_TARGET,
 							UsernsOptions: &runtime.UserNamespace{Mode: runtime.NamespaceMode_NODE},
 						},
 					},
@@ -179,6 +178,7 @@ func TestBuildSandboxConfig(t *testing.T) {
 						sandboxNamespace("network", sandboxScope),
 						sandboxNamespace("uts", sandboxScope),
 						sandboxNamespace("ipc", sandboxScope),
+						sandboxNamespace("pid", sandboxScope),
 					},
 				},
 			},
