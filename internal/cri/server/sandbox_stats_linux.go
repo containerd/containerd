@@ -90,7 +90,7 @@ func (c *criService) podSandboxStats(
 	}
 	podSandboxStats.Linux.Memory = memoryStats
 
-	if sandbox.NetNSPath != "" {
+	if sandbox.NetNSPath != "" && !isNetworkIsolated(sandbox.Config) {
 		allStats, err := getAllContainerNetIO(ctx, sandbox.NetNSPath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to obtain network stats: %w", err)
