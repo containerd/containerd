@@ -265,13 +265,13 @@ func testOverlayOverlayMount(t *testing.T, newSnapshotter testsuite.SnapshotterF
 		lower,
 	}...)
 
-	if supportsIndex() {
-		expected = append(expected, "index=off")
-	}
 	if userxattr, err := overlayutils.NeedsUserXAttr(root); err != nil {
 		t.Fatal(err)
 	} else if userxattr {
 		expected = append(expected, "userxattr")
+	}
+	if supportsIndex() {
+		expected = append(expected, "index=off")
 	}
 
 	for i, v := range expected {
