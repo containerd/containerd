@@ -72,4 +72,15 @@ func TestContainerDrainExecIOAfterExit(t *testing.T) {
 	t.Log("Exec in container")
 	_, _, err = runtimeService.ExecSync(cn, []string{"sh", "-c", "sleep 2s &"}, 10*time.Second)
 	require.NoError(t, err, "should drain IO in time")
+
+	t.Log("Exec that times out while a child holds its IO")
+	start := time.Now()
+	_, _, err = runtimeService.ExecSync(cn, []string{"sh", "-c", "sleep 365d & sleep 365d"}, 2*time.Second)
+	elapsed := time.Since(start)
+	require.ErrorContains(t, err, "timed out")
+	t.Logf("timed-out exec returned after %s", elapsed)
+	// Waiting for the IO would take the drain timeout (10s in CI) plus the
+	// shim's IO wait on delete (10s).
+	assert.Less(t, elapsed, 5*time.Second,
+		"a timed-out exec should not wait for IO its children still hold")
 }
