@@ -38,15 +38,15 @@ func TestRestrictOOMScoreAdj(t *testing.T) {
 	current, err := getCurrentOOMScoreAdj()
 	require.NoError(t, err)
 
-	got, err := restrictOOMScoreAdj(current - 1)
+	got, err := RestrictOOMScoreAdj(current - 1)
 	require.NoError(t, err)
 	assert.Equal(t, got, current)
 
-	got, err = restrictOOMScoreAdj(current)
+	got, err = RestrictOOMScoreAdj(current)
 	require.NoError(t, err)
 	assert.Equal(t, got, current)
 
-	got, err = restrictOOMScoreAdj(current + 1)
+	got, err = RestrictOOMScoreAdj(current + 1)
 	require.NoError(t, err)
 	assert.Equal(t, got, current+1)
 }

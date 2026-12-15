@@ -450,7 +450,7 @@ func WithOOMScoreAdj(config *runtime.ContainerConfig, restrict bool) oci.SpecOpt
 		adj := int(resources.GetOomScoreAdj())
 		if restrict {
 			var err error
-			adj, err = restrictOOMScoreAdj(adj)
+			adj, err = RestrictOOMScoreAdj(adj)
 			if err != nil {
 				return err
 			}
@@ -468,7 +468,7 @@ func WithPodOOMScoreAdj(adj int, restrict bool) oci.SpecOpts {
 		}
 		if restrict {
 			var err error
-			adj, err = restrictOOMScoreAdj(adj)
+			adj, err = RestrictOOMScoreAdj(adj)
 			if err != nil {
 				return err
 			}
@@ -484,14 +484,16 @@ func getCurrentOOMScoreAdj() (int, error) {
 		return 0, fmt.Errorf("could not get the daemon oom_score_adj: %w", err)
 	}
 	s := strings.TrimSpace(string(b))
-	i, err := strconv.Atoi(s)
+	i, err := strconv.ParseInt(s, 10, 32)
 	if err != nil {
 		return 0, fmt.Errorf("could not get the daemon oom_score_adj: %w", err)
 	}
-	return i, nil
+	return int(i), nil
 }
 
-func restrictOOMScoreAdj(preferredOOMScoreAdj int) (int, error) {
+// RestrictOOMScoreAdj returns preferredOOMScoreAdj, or the oom_score_adj of
+// containerd when that is higher.
+func RestrictOOMScoreAdj(preferredOOMScoreAdj int) (int, error) {
 	currentOOMScoreAdj, err := getCurrentOOMScoreAdj()
 	if err != nil {
 		return preferredOOMScoreAdj, err
