@@ -26,6 +26,7 @@ import (
 	"github.com/moby/sys/userns"
 
 	"github.com/containerd/containerd/v2/core/metadata"
+	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/internal/dmverity"
 	"github.com/containerd/containerd/v2/internal/erofsutils"
 	"github.com/containerd/containerd/v2/plugins"
@@ -64,6 +65,7 @@ func init() {
 		ID:   "erofs",
 		Requires: []plugin.Type{
 			plugins.MetadataPlugin,
+			plugins.MountManagerPlugin,
 		},
 		Config: &Config{},
 		InitFn: func(ic *plugin.InitContext) (any, error) {
@@ -102,6 +104,12 @@ func init() {
 			cs := md.(*metadata.DB).ContentStore()
 
 			var opts []erofs.DifferOpt
+
+			if mm, err := ic.GetSingle(plugins.MountManagerPlugin); err == nil {
+				opts = append(opts, erofs.WithMountManager(mm.(mount.Manager)))
+			} else if !errors.Is(err, plugin.ErrPluginNotFound) {
+				return nil, err
+			}
 
 			if useMkfs {
 				opts = append(opts, erofs.WithMkfs(), erofs.WithMkfsOptions(config.MkfsOptions))

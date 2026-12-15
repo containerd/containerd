@@ -62,6 +62,8 @@ type erofsDiff struct {
 	// userOverlayXattrs marks opaque directories with user.overlay.opaque
 	// too, for overlayfs mounted with "userxattr"
 	userOverlayXattrs bool
+	// mount activates the lower mounts of Compare. May be nil.
+	mount mount.Manager
 }
 
 // DifferOpt is an option for configuring the erofs differ
@@ -107,6 +109,15 @@ func WithMkfsOptions(opts []string) DifferOpt {
 func WithUserOverlayXattrs() DifferOpt {
 	return func(d *erofsDiff) {
 		d.userOverlayXattrs = true
+	}
+}
+
+// WithMountManager sets the mount manager that activates the lower mounts of
+// Compare, which are EROFS layers that only the EROFS mount handler may be
+// able to mount, possibly stacked with mount templates.
+func WithMountManager(mm mount.Manager) DifferOpt {
+	return func(d *erofsDiff) {
+		d.mount = mm
 	}
 }
 
