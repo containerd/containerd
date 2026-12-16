@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/moby/sys/userns"
 	"github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -222,6 +223,9 @@ func TestDropCaps(t *testing.T) {
 
 func TestGetDevices(t *testing.T) {
 	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("/dev is not writable in a user namespace")
+	}
 
 	dir, err := os.MkdirTemp("/dev", t.Name()) //nolint:usetesting
 	if err != nil {
