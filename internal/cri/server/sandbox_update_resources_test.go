@@ -38,6 +38,14 @@ type fakeSandboxStore struct {
 	updateErr      error
 }
 
+func (f *fakeSandboxStore) Create(_ context.Context, sb sandbox.Sandbox) (sandbox.Sandbox, error) {
+	return sb, nil
+}
+
+func (f *fakeSandboxStore) Delete(context.Context, string) error {
+	return nil
+}
+
 func (f *fakeSandboxStore) Get(_ context.Context, id string) (sandbox.Sandbox, error) {
 	if f.getErr != nil {
 		return sandbox.Sandbox{}, f.getErr
@@ -55,8 +63,19 @@ func (f *fakeSandboxStore) Update(_ context.Context, sb sandbox.Sandbox, _ ...st
 
 type recordSandboxService struct {
 	fakeSandboxService
-	calledID  string
-	returnErr error
+	calledID   string
+	createOpts sandbox.CreateOptions
+	returnErr  error
+}
+
+func (s *recordSandboxService) CreateSandbox(_ context.Context, info sandbox.Sandbox, opts ...sandbox.CreateOpt) error {
+	s.calledID = info.ID
+	for _, opt := range opts {
+		if err := opt(&s.createOpts); err != nil {
+			return err
+		}
+	}
+	return s.returnErr
 }
 
 func (s *recordSandboxService) UpdateSandbox(_ context.Context, _ string, sandboxID string, _ sandbox.Sandbox, _ ...string) error {
