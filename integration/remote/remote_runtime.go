@@ -153,6 +153,10 @@ func (r *RuntimeService) PodSandboxStatus(podSandboxID string, _ ...grpc.CallOpt
 	return resp.GetStatus(), nil
 }
 
+func (r *RuntimeService) PodSandboxStatusVerbose(podSandboxID string) (*runtimeapi.PodSandboxStatusResponse, error) {
+	return r.runtimeService.PodSandboxStatus(context.Background(), podSandboxID, true)
+}
+
 func (r *RuntimeService) ListPodSandbox(filter *runtimeapi.PodSandboxFilter, _ ...grpc.CallOption) ([]*runtimeapi.PodSandbox, error) {
 	return r.runtimeService.ListPodSandbox(context.Background(), filter)
 }

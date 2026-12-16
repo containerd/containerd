@@ -200,6 +200,30 @@ When `RestoreSandbox` fails, the `shim` controller shuts the shim down, as it
 does when `StartSandbox` fails. A shim that returns `ErrNotImplemented` keeps
 running, and the client can call `SandboxController.Start`.
 
+### Recovery after a containerd restart
+
+The sandbox store is the inventory of the sandboxes and the source of truth
+about which ones exist. A record is created before the controller is asked to
+create the sandbox and deleted after the controller has shut it down.
+
+- A controller recovers its own backend state in its plugin initialization,
+  before it becomes available to the CRI plugin: `podsandbox` loads its pause
+  containers and the `shim` controller reconnects to its shims. Recovery never
+  creates or starts a sandbox. A sandbox that cannot be recovered is logged
+  and skipped. The controller becomes available without it.
+- The CRI plugin then replays the store. It logs and skips records with
+  missing or unreadable CRI metadata, leaving the records and their sandbox
+  directories intact. For each remaining record it queries the controller,
+  rebuilds its cache from the record and status, and watches ready and
+  unknown sandboxes with `Wait`.
+- `Status` is the controller's answer on liveness. It returns the state of a
+  sandbox the controller knows about, `SANDBOX_NOTREADY` with the exit time
+  once the sandbox stopped, and `github.com/containerd/errdefs.ErrNotFound`
+  when the controller does not have an instance for the id: never known, shut
+  down, or its shim died. The CRI plugin treats `ErrNotFound` as not ready.
+  Any other error leaves the sandbox in the unknown state and it keeps being
+  watched.
+
 ## Controller Implementations
 
 There are two `Controller` implementations today:

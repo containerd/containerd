@@ -79,18 +79,20 @@ func (c *criService) PodSandboxStatus(ctx context.Context, r *runtime.PodSandbox
 		return nil, err
 	}
 
-	status := toCRISandboxStatus(sandbox.Metadata, state, createdAt, ip, additionalIPs)
-	if status.GetCreatedAt() == 0 {
+	if createdAt.IsZero() {
+		createdAt = sandbox.Status.Get().CreatedAt
+	}
+	if createdAt.IsZero() || createdAt.UnixNano() == 0 {
 		// CRI doesn't allow CreatedAt == 0.
 		sandboxInfo, err := c.client.SandboxStore().Get(ctx, sandbox.ID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get sandbox %q from metadata store: %w", sandbox.ID, err)
 		}
-		status.CreatedAt = sandboxInfo.CreatedAt.UnixNano()
+		createdAt = sandboxInfo.CreatedAt
 	}
 
 	return &runtime.PodSandboxStatusResponse{
-		Status: status,
+		Status: toCRISandboxStatus(sandbox.Metadata, state, createdAt, ip, additionalIPs),
 		Info:   info,
 	}, nil
 }

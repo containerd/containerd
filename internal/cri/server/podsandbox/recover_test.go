@@ -27,10 +27,12 @@ import (
 	"github.com/containerd/typeurl/v2"
 	"github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/containerd/containerd/api/types"
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/containers"
+	coresandbox "github.com/containerd/containerd/v2/core/sandbox"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	crilabels "github.com/containerd/containerd/v2/internal/cri/labels"
 	"github.com/containerd/containerd/v2/internal/cri/store/sandbox"
@@ -213,11 +215,121 @@ func sandboxExtension(id string) map[string]typeurl.Any {
 	}
 }
 
+// recordStore is a sandbox store that holds the records of a test.
+type recordStore struct {
+	coresandbox.Store
+	records map[string]coresandbox.Sandbox
+	getErr  error
+}
+
+func (s *recordStore) Get(_ context.Context, id string) (coresandbox.Sandbox, error) {
+	if s.getErr != nil {
+		return coresandbox.Sandbox{}, s.getErr
+	}
+	record, ok := s.records[id]
+	if !ok {
+		return coresandbox.Sandbox{}, errdefs.ErrNotFound
+	}
+	return record, nil
+}
+
+func (s *recordStore) Update(_ context.Context, record coresandbox.Sandbox, _ ...string) (coresandbox.Sandbox, error) {
+	s.records[record.ID] = record
+	return record, nil
+}
+
+func newRecordClient(t *testing.T, store *recordStore) *containerd.Client {
+	client, err := containerd.New("", containerd.WithServices(containerd.WithSandboxStore(store)))
+	require.NoError(t, err)
+	return client
+}
+
+func runningSandboxContainer(id string) *fakeContainer {
+	return &fakeContainer{
+		c: containers.Container{
+			ID:         id,
+			Extensions: sandboxExtension(id),
+		},
+		t: fakeTask{
+			id:     id,
+			pid:    1,
+			status: containerd.Status{Status: containerd.Running},
+		},
+	}
+}
+
+func TestRecoverContainerAttachments(t *testing.T) {
+	controller := &Controller{
+		config: criconfig.Config{},
+		store:  NewStore(),
+	}
+	if controller.sandboxAttachments("id", nil) == nil {
+		t.Skip("the pause sandboxes of this platform have no attachments")
+	}
+	stored := &types.SandboxAttachments{}
+	store := &recordStore{records: map[string]coresandbox.Sandbox{
+		"old":    {ID: "old"},
+		"stored": {ID: "stored", Attachments: stored},
+	}}
+	controller.client = newRecordClient(t, store)
+
+	// A record written before the controller returned attachments gets them.
+	require.NoError(t, controller.recoverContainer(t.Context(), runningSandboxContainer("old")))
+	assert.Equal(t, controller.sandboxAttachments("old", nil), store.records["old"].Attachments)
+	assert.Equal(t, sandbox.StateReady, controller.store.Get("old").Status.Get().State)
+
+	// Stored attachments are kept.
+	require.NoError(t, controller.recoverContainer(t.Context(), runningSandboxContainer("stored")))
+	assert.Same(t, stored, store.records["stored"].Attachments)
+
+	// A sandbox whose attachments cannot be stored is not ready for new
+	// containers.
+	store.getErr = errors.New("store error")
+	require.NoError(t, controller.recoverContainer(t.Context(), runningSandboxContainer("failed")))
+	assert.Equal(t, sandbox.StateUnknown, controller.store.Get("failed").Status.Get().State)
+}
+
+func TestRecoverContainerProcessLabel(t *testing.T) {
+	const label = "system_u:system_r:container_t:s0:c1,c2"
+	controller := &Controller{
+		config: criconfig.Config{},
+		store:  NewStore(),
+	}
+	record := func(id, processLabel string) coresandbox.Sandbox {
+		r := coresandbox.Sandbox{ID: id}
+		require.NoError(t, r.AddExtension(sandbox.MetadataKey, &sandbox.Metadata{ID: id, ProcessLabel: processLabel}))
+		return r
+	}
+	store := &recordStore{records: map[string]coresandbox.Sandbox{
+		"old":    record("old", ""),
+		"stored": record("stored", "system_u:system_r:container_t:s0:c3,c4"),
+	}}
+	controller.client = newRecordClient(t, store)
+	recovered := func(id string) string {
+		cntr := runningSandboxContainer(id)
+		ext, err := typeurl.MarshalAny(&sandbox.Metadata{ID: id, ProcessLabel: label})
+		require.NoError(t, err)
+		cntr.c.Extensions = map[string]typeurl.Any{crilabels.SandboxMetadataExtension: ext}
+		require.NoError(t, controller.recoverContainer(t.Context(), cntr))
+		var stored sandbox.Metadata
+		r := store.records[id]
+		require.NoError(t, r.GetExtension(sandbox.MetadataKey, &stored))
+		return stored.ProcessLabel
+	}
+
+	// A record written by 2.0 through 2.4 gets the label of the pause
+	// container.
+	assert.Equal(t, label, recovered("old"))
+	// A stored label is kept.
+	assert.Equal(t, "system_u:system_r:container_t:s0:c3,c4", recovered("stored"))
+}
+
 func TestRecoverContainer(t *testing.T) {
 	controller := &Controller{
 		config: criconfig.Config{},
 		store:  NewStore(),
 	}
+	controller.client = newRecordClient(t, &recordStore{records: map[string]coresandbox.Sandbox{}})
 	containers := []struct {
 		container        fakeContainer
 		expectedState    sandbox.State
@@ -402,22 +514,23 @@ func TestRecoverContainer(t *testing.T) {
 
 	for _, c := range containers {
 		cont := c.container
-		sb, err := controller.RecoverContainer(context.Background(), &cont)
-		assert.NoError(t, err)
+		assert.NoError(t, controller.recoverContainer(context.Background(), &cont))
 
+		// The controller answers Status, Wait, Stop and Shutdown for the
+		// sandbox from its cache.
 		pSb := controller.store.Get(cont.ID())
 		assert.NotNil(t, pSb)
-		assert.Equal(t, c.expectedState, pSb.Status.Get().State, "%s state is not expected", cont.ID())
+		status := pSb.Status.Get()
+		assert.Equal(t, c.expectedState, status.State, "%s state is not expected", cont.ID())
+		if c.expectedPid > 0 {
+			assert.Equal(t, c.expectedPid, status.Pid, "%s sandbox pid is not expected", cont.ID())
+		}
+		assert.Equal(t, cont.c.Runtime.Name, pSb.Runtime.Name, "%s runtime is not expected", cont.ID())
 
 		if c.expectedExitCode > 0 {
 			cont.t.waitExitCh <- struct{}{}
 			exitStatus, _ := pSb.Wait(context.Background())
 			assert.Equal(t, c.expectedExitCode, exitStatus.ExitCode(), "%s state is not expected", cont.ID())
-		}
-		status := sb.Status.Get()
-		assert.Equal(t, c.expectedState, status.State, "%s sandbox state is not expected", cont.ID())
-		if c.expectedPid > 0 {
-			assert.Equal(t, c.expectedPid, status.Pid, "%s sandbox pid is not expected", cont.ID())
 		}
 	}
 

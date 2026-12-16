@@ -39,6 +39,7 @@ import (
 	"github.com/containerd/containerd/v2/integration/images"
 	"github.com/containerd/containerd/v2/integration/internal/daemon"
 	"github.com/containerd/containerd/v2/integration/remote"
+	podsandboxtypes "github.com/containerd/containerd/v2/internal/cri/server/podsandbox/types"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	shimbinary "github.com/containerd/containerd/v2/pkg/shim"
 	"github.com/containerd/ttrpc"
@@ -174,6 +175,17 @@ func shouldRecoverAllThePodsAfterUpgrade(t *testing.T, taskVersion int,
 	// TODO: Need to pass in task version
 	thirdPodShimPid := int(thirdPodCtx.shimPid(taskVersion))
 
+	resources := &criruntime.LinuxContainerResources{CpuShares: 512}
+	require.NoError(t, rSvc.UpdatePodSandboxResources(firstPodCtx.id, nil, resources))
+
+	before, err := rSvc.ListPodSandbox(nil)
+	require.NoError(t, err)
+	createdAt := make(map[string]int64, len(before))
+	for _, pod := range before {
+		require.Positive(t, pod.CreatedAt)
+		createdAt[pod.Id] = pod.CreatedAt
+	}
+
 	hookFunc := func(t *testing.T) {
 		// Kill the shim after stop previous containerd process
 		syscall.Kill(thirdPodShimPid, syscall.SIGKILL)
@@ -188,9 +200,18 @@ func shouldRecoverAllThePodsAfterUpgrade(t *testing.T, taskVersion int,
 
 		for _, pod := range pods {
 			t.Logf("Checking pod %s", pod.Id)
+			resp, err := rSvc.PodSandboxStatusVerbose(pod.Id)
+			require.NoError(t, err)
+			assert.Equal(t, createdAt[pod.Id], pod.CreatedAt)
+			assert.Equal(t, pod.CreatedAt, resp.Status.CreatedAt)
+			assert.Equal(t, pod.State, resp.Status.State)
 			switch pod.Id {
 			case firstPodCtx.id:
 				assert.Equal(t, criruntime.PodSandboxState_SANDBOX_READY, pod.State)
+
+				var info podsandboxtypes.SandboxInfo
+				require.NoError(t, json.Unmarshal([]byte(resp.Info["info"]), &info))
+				assert.Equal(t, resources.CpuShares, info.Resources.GetLinux().GetCpuShares())
 
 				cntrs, err := rSvc.ListContainers(&criruntime.ContainerFilter{
 					PodSandboxId: pod.Id,
