@@ -28,6 +28,7 @@ import (
 	// so we use continuity/testutil instead.
 	"github.com/containerd/continuity/testutil"
 	"github.com/containerd/continuity/testutil/loopback"
+	"github.com/moby/sys/userns"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -41,6 +42,9 @@ func checkLookup(t *testing.T, fsType, mntPoint, dir string) {
 
 func testLookup(t *testing.T, fsType string) {
 	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("loop devices cannot be set up in a user namespace")
+	}
 	mnt := t.TempDir()
 
 	loop, err := loopback.New(100 << 20) // 100 MB
