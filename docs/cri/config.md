@@ -159,6 +159,18 @@ spec:
 
 See also [the Kubernetes documentation](https://kubernetes.io/docs/concepts/containers/runtime-class/).
 
+### Sandbox annotations
+
+CRI sets the `annotations` field of the `CreateSandbox` request to:
+
+- The pod annotations that match the `pod_annotations` list of the runtime.
+- The CRI sandbox annotations: `io.kubernetes.cri.container-type` (`sandbox`), `io.kubernetes.cri.sandbox-id`,
+  `io.kubernetes.cri.sandbox-name`, `io.kubernetes.cri.sandbox-namespace`, `io.kubernetes.cri.sandbox-uid` and
+  `io.kubernetes.cri.sandbox-log-directory`. A CRI sandbox annotation replaces a pod annotation with the same key.
+
+The `options` field holds the pod sandbox configuration with every pod annotation. A sandbox implementation reads pod
+annotations from the `annotations` field to honor `pod_annotations`.
+
 ## Full configuration
 The explanation and default value of each configuration item are as follows:
 + In containerd 2.x
@@ -476,7 +488,8 @@ version = 2
       runtime_type = "io.containerd.runc.v2"
 
       # pod_annotations is a list of pod annotations passed to both pod
-      # sandbox as well as container OCI annotations. Pod_annotations also
+      # sandbox as well as container OCI annotations, and to the sandbox
+      # controller when the sandbox is created. Pod_annotations also
       # supports golang path match pattern - https://golang.org/pkg/path/#Match.
       # e.g. ["runc.com.*"], ["*.runc.com"], ["runc.com/*"].
       #
