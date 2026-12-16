@@ -400,7 +400,7 @@ func (c *CRIImageService) pullImageWithTransferService(
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to get image %q from containerd image store: %w", ref, err)
 	}
-	_, bytesPulled, _ := transferProgressReporter.reqReporter.status()
+	_, bytesPulled, _ := pullReporter.reqReporter.status()
 	return image, bytesPulled, nil
 }
 
@@ -797,6 +797,9 @@ func newPullProgressReporter(ref string, cancel context.CancelFunc, timeout time
 }
 
 func (reporter *pullProgressReporter) optionUpdateClient(client *http.Client) error {
+	if wrapped, ok := client.Transport.(*pullRequestReporterRoundTripper); ok && wrapped.reqReporter == &reporter.reqReporter {
+		return nil
+	}
 	client.Transport = &pullRequestReporterRoundTripper{
 		rt:          client.Transport,
 		reqReporter: &reporter.reqReporter,
@@ -898,18 +901,15 @@ type pullRequestReporter struct {
 	// totalBytesRead indicates that the total bytes has been read from
 	// remote registry.
 	totalBytesRead atomic.Uint64
-<<<<<<< ours
 	// lastProgressNano is the unix nanosecond timestamp of the most recent
 	// request start, response header arrival, or body byte read.
 	lastProgressNano atomic.Int64
+	// Transfer Service can keep a fully-read response open during commit.
+	finishOnEOF bool
 }
 
 func (reporter *pullRequestReporter) touch() {
 	reporter.lastProgressNano.Store(time.Now().UnixNano())
-=======
-	// Transfer Service can keep a fully-read response open during commit.
-	finishOnEOF bool
->>>>>>> theirs
 }
 
 func (reporter *pullRequestReporter) incRequest() {
@@ -1039,156 +1039,3 @@ func (cc *criCredentials) GetCredentials(ctx context.Context, ref string, host s
 		Secret:   secret,
 	}, nil
 }
-<<<<<<< ours
-
-type transferProgressReporter struct {
-	ref               string
-	pc                chan transfer.Progress
-	cancel            context.CancelFunc
-	timeout           time.Duration
-	reqReporter       pullRequestReporter
-	statuses          map[string]*transfer.Progress
-	lastSeenBytesRead uint64
-	lastSeenTimestamp time.Time
-}
-
-func newTransferProgressReporter(ref string, cancel context.CancelFunc, timeout time.Duration) *transferProgressReporter {
-	return &transferProgressReporter{
-		ref:      ref,
-		cancel:   cancel,
-		timeout:  timeout,
-		pc:       make(chan transfer.Progress),
-		statuses: make(map[string]*transfer.Progress),
-	}
-}
-
-func (reporter *transferProgressReporter) handleProgress(p transfer.Progress) {
-	// We only need to handle Progress Nodes that represent
-	// valid requests to a remote registry, so Progress nodes
-	// without 'Name', 'Desc' or 'Total' can be ignored
-	if p.Name == "" || p.Desc == nil || p.Total == 0 {
-		return
-	}
-
-	switch p.Event {
-	case "waiting":
-		// 'Waiting' events can be either when the layer is waiting to be
-		// downloaded and no progress has been made. Or when we have made
-		// some progress but `waiting` for more content to be downloaded.
-		if p.Progress == 0 {
-			return
-		}
-		fallthrough // Handle non-zero waiting progress same as downloading
-	case "downloading":
-		var curProgress int64
-		if node, ok := reporter.statuses[p.Name]; !ok {
-			curProgress = p.Progress
-			reporter.reqReporter.incRequest()
-		} else {
-			curProgress = p.Progress - node.Progress
-		}
-		reporter.statuses[p.Name] = &p
-		if curProgress > 0 {
-			reporter.IncBytesRead(curProgress)
-		}
-
-		// Download may be complete, but waiting for content
-		// to be written. In this case, we no longer consider it
-		// as an active requests.
-		if p.Progress == p.Total {
-			reporter.reqReporter.decRequest()
-			delete(reporter.statuses, p.Name)
-		}
-
-	case "complete", "extracting", "extracted", "already exists":
-		if node, exists := reporter.statuses[p.Name]; exists {
-			if curProgress := p.Progress - node.Progress; curProgress > 0 {
-				reporter.IncBytesRead(curProgress)
-			}
-			reporter.reqReporter.decRequest()
-			delete(reporter.statuses, p.Name)
-		}
-	default:
-		return
-	}
-}
-
-func (reporter *transferProgressReporter) IncBytesRead(bytes int64) {
-	reporter.reqReporter.incByteRead(uint64(bytes))
-}
-
-func (reporter *transferProgressReporter) start(ctx context.Context) {
-	if reporter.timeout == 0 {
-		log.G(ctx).Infof("no timeout and will not start pulling image %s reporter", reporter.ref)
-		return
-	}
-
-	go func() {
-		var (
-			reportInterval = defaultPullProgressReportInterval
-		)
-
-		reporter.lastSeenBytesRead = uint64(0)
-		reporter.lastSeenTimestamp = time.Now()
-
-		// check progress more frequently if timeout < default internal
-		if reporter.timeout < reportInterval {
-			reportInterval = reporter.timeout / 2
-		}
-
-		var ticker = time.NewTicker(reportInterval)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case p := <-reporter.pc:
-				reporter.handleProgress(p)
-			case <-ticker.C:
-				reporter.checkProgress(ctx, reportInterval)
-				continue
-			case <-ctx.Done():
-				activeReqs, bytesRead, _ := reporter.reqReporter.status()
-				log.G(ctx).Infof("stop pulling image %s: active requests=%v, bytes read=%v", reporter.ref, activeReqs, bytesRead)
-				return
-			}
-		}
-	}()
-}
-
-func (reporter *transferProgressReporter) checkProgress(ctx context.Context, reportInterval time.Duration) {
-	activeReqs, bytesRead, _ := reporter.reqReporter.status()
-
-	lastSeenBytesRead := reporter.lastSeenBytesRead
-	lastSeenTimestamp := reporter.lastSeenTimestamp
-
-	log.G(ctx).WithField("ref", reporter.ref).
-		WithField("activeReqs", activeReqs).
-		WithField("totalBytesRead", bytesRead).
-		WithField("lastSeenBytesRead", lastSeenBytesRead).
-		WithField("lastSeenTimestamp", lastSeenTimestamp.Format(time.RFC3339)).
-		WithField("reportInterval", reportInterval).
-		Debugf("progress for image pull")
-
-	if activeReqs == 0 || bytesRead > lastSeenBytesRead {
-		reporter.lastSeenBytesRead = bytesRead
-		reporter.lastSeenTimestamp = time.Now()
-		return
-	}
-
-	if time.Since(lastSeenTimestamp) > reporter.timeout {
-		log.G(ctx).Errorf("cancel pulling image %s because of no progress in %v", reporter.ref, reporter.timeout)
-		reporter.cancel()
-	}
-}
-
-func (reporter *transferProgressReporter) createProgressFunc(ctx context.Context) transfer.ProgressFunc {
-	return func(p transfer.Progress) {
-		select {
-		case reporter.pc <- p:
-		case <-ctx.Done():
-			return
-		}
-	}
-}
-=======
->>>>>>> theirs

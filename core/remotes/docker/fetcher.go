@@ -676,6 +676,7 @@ func (r dockerFetcher) open(ctx context.Context, req *request, mediatype string,
 	}
 
 	for _, value := range slices.Backward(encoding) {
+		var decoder io.ReadCloser
 		algorithm := strings.ToLower(value)
 		switch algorithm {
 		case "zstd":
@@ -685,23 +686,36 @@ func (r dockerFetcher) open(ctx context.Context, req *request, mediatype string,
 			if err != nil {
 				return nil, 0, err
 			}
-			body.ReadCloser = r.IOReadCloser()
+			decoder = r.IOReadCloser()
 		case "gzip":
 			r, err := gzip.NewReader(body.ReadCloser)
 			if err != nil {
 				return nil, 0, err
 			}
-			body.ReadCloser = r
+			decoder = r
 		case "deflate":
-			body.ReadCloser = flate.NewReader(body.ReadCloser)
+			decoder = flate.NewReader(body.ReadCloser)
 		case "identity", "":
 			// no content-encoding applied, use raw body
+			continue
 		default:
 			return nil, 0, errors.New("unsupported Content-Encoding algorithm: " + algorithm)
 		}
+		body.ReadCloser = &decodedBody{ReadCloser: decoder, source: body.ReadCloser}
 	}
 
 	return body, remaining, nil
+}
+
+// Closing a decoder does not close its input. The fetcher's read seeker
+// closes the decoded body at EOF, before the content writer commits.
+type decodedBody struct {
+	io.ReadCloser
+	source io.Closer
+}
+
+func (b *decodedBody) Close() error {
+	return errors.Join(b.ReadCloser.Close(), b.source.Close())
 }
 
 type fnOnClose struct {
