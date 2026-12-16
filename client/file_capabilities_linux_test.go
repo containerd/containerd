@@ -37,6 +37,7 @@ import (
 	"github.com/containerd/continuity/fs"
 	"github.com/containerd/continuity/sysx"
 	"github.com/containerd/log"
+	mobyuser "github.com/moby/sys/user"
 	"github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
@@ -116,6 +117,36 @@ func TestRemapFileCapabilities(t *testing.T) {
 	}
 }
 
+// requireMappedIDs skips the test when the host IDs of idMap are not mapped
+// in the current user namespace, e.g., when running in a user namespace
+// created with a small subordinate ID range.
+// Each range has to be covered by a single extent, as required for nesting
+// user namespaces.
+func requireMappedIDs(t *testing.T, idMap userns.IDMap) {
+	t.Helper()
+	check := func(kind string, current []mobyuser.IDMap, wanted []specs.LinuxIDMapping) {
+		t.Helper()
+		for _, w := range wanted {
+			covered := false
+			for _, c := range current {
+				if int64(w.HostID) >= c.ID && int64(w.HostID)+int64(w.Size) <= c.ID+c.Count {
+					covered = true
+					break
+				}
+			}
+			if !covered {
+				t.Skipf("%s range %d-%d is not mapped in the current user namespace", kind, w.HostID, int64(w.HostID)+int64(w.Size)-1)
+			}
+		}
+	}
+	uidMap, err := mobyuser.CurrentProcessUIDMap()
+	require.NoError(t, err)
+	gidMap, err := mobyuser.CurrentProcessGIDMap()
+	require.NoError(t, err)
+	check("UID", uidMap, idMap.UidMap)
+	check("GID", gidMap, idMap.GidMap)
+}
+
 func setTestCapability(t *testing.T, path string) {
 	t.Helper()
 	err := sysx.LSetxattr(path, fileCapabilityXattr, testCapability(capRevision2, 0), 0)
@@ -127,6 +158,7 @@ func setTestCapability(t *testing.T, path string) {
 
 func TestChownPreservesFileCapabilities(t *testing.T) {
 	testutil.RequiresRoot(t)
+	requireMappedIDs(t, testCapabilityMap())
 	supported, err := kernelversion.GreaterEqualThan(kernelversion.KernelVersion{Kernel: 4, Major: 14})
 	require.NoError(t, err)
 	root := t.TempDir()
@@ -184,6 +216,7 @@ func TestRemappedFileCapabilitiesExec(t *testing.T) {
 		return
 	}
 	testutil.RequiresRoot(t)
+	requireMappedIDs(t, testCapabilityMap())
 	root := t.TempDir()
 	require.NoError(t, os.Chmod(root, 0755))
 	// The testing package creates a parent directory with mode 0700.
@@ -214,6 +247,7 @@ func TestRemappedFileCapabilitiesExec(t *testing.T) {
 		{"no-new-privileges", 100000, true, 1 << unix.CAP_NET_ADMIN},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			requireMappedIDs(t, userns.IDMap{UidMap: []specs.LinuxIDMapping{{ContainerID: 0, HostID: uint32(tc.hostUID), Size: 65536}}})
 			cmd := exec.Command(path, "-test.run=^TestRemappedFileCapabilitiesExec$")
 			cmd.Env = append(os.Environ(), "CONTAINERD_FILECAP_HELPER=1")
 			cmd.SysProcAttr = &syscall.SysProcAttr{
@@ -257,6 +291,7 @@ func TestRemappedFileCapabilitiesExec(t *testing.T) {
 
 func TestChownDropsUnmappedFileCapabilities(t *testing.T) {
 	testutil.RequiresRoot(t)
+	requireMappedIDs(t, testCapabilityMap())
 	root := t.TempDir()
 	path := filepath.Join(root, "binary")
 	require.NoError(t, os.WriteFile(path, []byte("executable"), 0755))
@@ -278,6 +313,7 @@ func TestChownDropsUnmappedFileCapabilities(t *testing.T) {
 
 func TestFileCapabilityRemapWarnings(t *testing.T) {
 	testutil.RequiresRoot(t)
+	requireMappedIDs(t, testCapabilityMap())
 	supported, err := supportsNamespacedFileCapabilities()
 	require.NoError(t, err)
 	if !supported && os.Getenv("CONTAINERD_FILECAP_WARNING_HELPER") != "1" {
@@ -356,6 +392,7 @@ func TestFileCapabilityReadOverflow(t *testing.T) {
 	}
 
 	testutil.RequiresRoot(t)
+	requireMappedIDs(t, testCapabilityMap())
 	supported, err := supportsNamespacedFileCapabilities()
 	require.NoError(t, err)
 	if !supported {

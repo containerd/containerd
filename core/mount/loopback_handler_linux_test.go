@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/containerd/continuity/testutil"
+	"github.com/moby/sys/userns"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -32,6 +33,9 @@ import (
 // detached from its backing file.
 func TestLoopbackUnmountToleratesDetachedDevice(t *testing.T) {
 	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("loop devices cannot be set up in a user namespace")
+	}
 
 	td := t.TempDir()
 	backingFile := createTempFile(t)
@@ -62,6 +66,9 @@ func TestLoopbackUnmountToleratesDetachedDevice(t *testing.T) {
 // alone for a record which carries no source at all.
 func TestLoopbackMountedValidatesBackingFile(t *testing.T) {
 	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("loop devices cannot be set up in a user namespace")
+	}
 
 	td := t.TempDir()
 	mp := filepath.Join(td, "mp")
@@ -102,6 +109,9 @@ func TestLoopbackMountedValidatesBackingFile(t *testing.T) {
 // point fail with EEXIST.
 func TestLoopbackMountRepairsStaleSymlink(t *testing.T) {
 	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("loop devices cannot be set up in a user namespace")
+	}
 
 	td := t.TempDir()
 	mp := filepath.Join(td, "mp")

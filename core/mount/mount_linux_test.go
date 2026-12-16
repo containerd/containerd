@@ -222,8 +222,8 @@ func TestUnmountRecursive(t *testing.T) {
 
 func TestDoPrepareIDMappedOverlayCleanups(t *testing.T) {
 	testutil.RequiresRoot(t)
-	if !supportsIDMap(t.TempDir()) {
-		t.Skip("IDmapped mounts not supported on filesystem selected by t.TempDir()")
+	if err := supportsIDMap(t.TempDir()); err != nil {
+		t.Skipf("idmapped mounts are not supported: %v", err)
 	}
 
 	testCases := []struct {
@@ -328,6 +328,9 @@ func TestDoPrepareIDMappedOverlay(t *testing.T) {
 	if !ok {
 		t.Skip("GetUsernsFD requires kernel >= 5.12")
 	}
+	if err := supportsIDMap(t.TempDir()); err != nil {
+		t.Skipf("idmapped mounts are not supported: %v", err)
+	}
 
 	usernsFD, err := getUsernsFD(testUIDMaps, testGIDMaps)
 	require.NoError(t, err)
@@ -352,8 +355,8 @@ func TestDoPrepareIDMappedOverlay(t *testing.T) {
 	for _, tc := range tcases {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeLowerDirsDir := t.TempDir()
-			if !supportsIDMap(fakeLowerDirsDir) {
-				t.Skip("IDmapped mounts not supported on filesystem selected by t.TempDir()")
+			if err := supportsIDMap(fakeLowerDirsDir); err != nil {
+				t.Skipf("idmapped mounts are not supported: %v", err)
 			}
 
 			lowerDirs := []string{filepath.Join(fakeLowerDirsDir, "lower1"), filepath.Join(fakeLowerDirsDir, "lower2")}
@@ -510,10 +513,12 @@ func setupMounts(t *testing.T) (target string, mounts []Mount) {
 	return target, mounts
 }
 
-func supportsIDMap(path string) bool {
+// supportsIDMap returns nil if idmapped mounts are supported on path,
+// otherwise an error that tells which step failed.
+func supportsIDMap(path string) error {
 	treeFD, err := unix.OpenTree(-1, path, uint(unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC))
 	if err != nil {
-		return false
+		return fmt.Errorf("open_tree %q: %w", path, err)
 	}
 	defer unix.Close(treeFD)
 
@@ -521,14 +526,15 @@ func supportsIDMap(path string) bool {
 	// So we use just some random mapping, it doesn't really matter which one.
 	// For the helper command, we just need something that is alive while we
 	// test this, a sleep 5 will do it.
+	const hostID, size = 65536, 65536
 	cmd := exec.Command("sleep", "5")
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:  syscall.CLONE_NEWUSER,
-		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: 65536, Size: 65536}},
-		GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: 65536, Size: 65536}},
+		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: hostID, Size: size}},
+		GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: hostID, Size: size}},
 	}
 	if err := cmd.Start(); err != nil {
-		return false
+		return fmt.Errorf("failed to create a user namespace mapped to host IDs %d-%d: %w", hostID, hostID+size-1, err)
 	}
 	defer func() {
 		_ = cmd.Process.Kill()
@@ -538,7 +544,7 @@ func supportsIDMap(path string) bool {
 	usernsFD := fmt.Sprintf("/proc/%d/ns/user", cmd.Process.Pid)
 	var usernsFile *os.File
 	if usernsFile, err = os.Open(usernsFD); err != nil {
-		return false
+		return err
 	}
 	defer usernsFile.Close()
 
@@ -547,10 +553,10 @@ func supportsIDMap(path string) bool {
 		Userns_fd: uint64(usernsFile.Fd()),
 	}
 	if err := unix.MountSetattr(treeFD, "", unix.AT_EMPTY_PATH, &attr); err != nil {
-		return false
+		return fmt.Errorf("mount_setattr(MOUNT_ATTR_IDMAP) on %q: %w", path, err)
 	}
 
-	return true
+	return nil
 }
 
 func TestBuildIDMappedPaths(t *testing.T) {

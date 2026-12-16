@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/containerd/continuity/testutil"
+	"github.com/moby/sys/userns"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
@@ -59,6 +60,9 @@ func TestNonExistingLoop(t *testing.T) {
 
 func TestRoLoop(t *testing.T) {
 	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("loop devices cannot be set up in a user namespace")
+	}
 
 	backingFile := createTempFile(t)
 
@@ -75,6 +79,9 @@ func TestRoLoop(t *testing.T) {
 
 func TestRwLoop(t *testing.T) {
 	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("loop devices cannot be set up in a user namespace")
+	}
 
 	backingFile := createTempFile(t)
 
@@ -91,6 +98,9 @@ func TestRwLoop(t *testing.T) {
 
 func TestAttachDetachLoopDevice(t *testing.T) {
 	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("loop devices cannot be set up in a user namespace")
+	}
 
 	path := createTempFile(t)
 
@@ -103,6 +113,9 @@ func TestAttachDetachLoopDevice(t *testing.T) {
 
 func TestAutoclearTrueLoop(t *testing.T) {
 	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("loop devices cannot be set up in a user namespace")
+	}
 
 	backingFile := createTempFile(t)
 	bInfo, err := os.Stat(backingFile)
@@ -152,6 +165,9 @@ func TestAutoclearTrueLoop(t *testing.T) {
 
 func TestAutoclearFalseLoop(t *testing.T) {
 	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("loop devices cannot be set up in a user namespace")
+	}
 
 	dev := func() string {
 		backingFile := createTempFile(t)

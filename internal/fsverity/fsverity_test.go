@@ -21,6 +21,7 @@ package fsverity
 import (
 	"bufio"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -54,6 +55,10 @@ func TestEnable(t *testing.T) {
 
 	var expected bool
 	enabled, err := ext4IsVerity(device)
+	if errors.Is(err, os.ErrPermission) {
+		// e.g., in a user namespace
+		t.Skipf("cannot read the block device %s to detect fsverity support: %v", device, err)
+	}
 	if !enabled || err != nil {
 		t.Logf("fsverity not enabled on ext4 file system: %s", err.Error())
 		expected = false

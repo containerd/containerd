@@ -953,6 +953,51 @@ jobs:
             podman run --rm --privileged cri-in-userns
           fi
 
+  tests-unit-in-userns:
+    name: "Unit tests in UserNS"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: [project, linters, protos, man]
+    env:
+      GOTEST: gotestsum --
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-go
+      - run: script/setup/install-gotestsum
+      - run: script/setup/install-teststat
+      - name: Set up unprivileged user namespaces
+        run: |
+          set -eux
+          # Ubuntu 24.04 restricts unprivileged user namespaces via AppArmor by default
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # newuidmap and newgidmap are needed by `unshare --map-auto`
+          sudo apt-get update
+          sudo apt-get install -y uidmap
+          # Some tests (e.g., client file capability tests) use IDs up to 365535
+          for f in /etc/subuid /etc/subgid; do
+            sudo sed -i "/^$(id -un):/d" "$f"
+            echo "$(id -un):100000:1000000" | sudo tee -a "$f"
+          done
+      - name: Tests
+        env:
+          GOTESTSUM_JUNITFILE: "${{ github.workspace }}/userns-root-test-junit.xml"
+          GOTESTSUM_JSONFILE: "${{ github.workspace }}/userns-root-test-gotest.json"
+        run: make userns-root-test
+      - run: if [ -f *-gotest.json ]; then echo '# Root Test in UserNS' >> $GITHUB_STEP_SUMMARY; teststat -markdown *-gotest.json >> $GITHUB_STEP_SUMMARY; fi
+        if: always()
+      - run: script/test/test2annotation.sh *-gotest.json
+        if: always()
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: TestResults UserNS
+          path: |
+            *-junit.xml
+            *-gotest.json
+
   tests-mac-os:
     name: MacOS unit tests
     runs-on: macos-latest
@@ -1001,7 +1046,7 @@ jobs:
     name: Report required job statuses
     runs-on: ubuntu-24.04
     # List job dependencies which are required to pass status checks in order to be merged via merge queue.
-    needs: [linters, project, protos, man, crossbuild, binaries, integration-linux, integration-windows, integration-runsc, tests-cri-in-userns, tests-mac-os, node-e2e]
+    needs: [linters, project, protos, man, crossbuild, binaries, integration-linux, integration-windows, integration-runsc, tests-cri-in-userns, tests-unit-in-userns, tests-mac-os, node-e2e]
     if: ${{ always() }}
     steps:
       - run: exit 1
