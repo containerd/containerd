@@ -257,6 +257,12 @@ func (c *criService) execInternal(ctx context.Context, container containerd.Cont
 				log.G(ctx).WithError(err).Warnf("failed to drain exec process %q io", execID)
 			}
 			deleteProcess()
+			// Delete may return before cleaning up local IO if the task is gone.
+			execIO.Cancel()
+			if err := execIO.Close(); err != nil {
+				log.G(ctx).WithError(err).Warnf("failed to close exec process %q io", execID)
+			}
+			execIO.Wait()
 		}()
 
 		return nil, fmt.Errorf("timeout %v exceeded: %w", opts.timeout, execCtx.Err())
