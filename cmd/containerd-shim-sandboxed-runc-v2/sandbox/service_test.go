@@ -31,7 +31,6 @@ import (
 	gorunc "github.com/containerd/go-runc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	"github.com/containerd/containerd/v2/pkg/shutdown"
 	"github.com/containerd/containerd/v2/pkg/sys/reaper"
@@ -129,14 +128,14 @@ func TestSandboxStatusBeforeStart(t *testing.T) {
 	// A created sandbox is not ready until it is started.
 	status, err := s.SandboxStatus(ctx, &api.SandboxStatusRequest{SandboxID: testID})
 	require.NoError(t, err)
-	assert.Equal(t, runtime.PodSandboxState_SANDBOX_NOTREADY.String(), status.GetState())
+	assert.Equal(t, stateNotReady, status.GetState())
 	assert.Nil(t, status.GetExitedAt())
 
 	_, err = s.StartSandbox(ctx, &api.StartSandboxRequest{SandboxID: testID})
 	require.NoError(t, err)
 	status, err = s.SandboxStatus(ctx, &api.SandboxStatusRequest{SandboxID: testID})
 	require.NoError(t, err)
-	assert.Equal(t, runtime.PodSandboxState_SANDBOX_READY.String(), status.GetState())
+	assert.Equal(t, stateReady, status.GetState())
 }
 
 func TestShutdownSandboxOther(t *testing.T) {
