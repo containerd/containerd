@@ -351,9 +351,6 @@ func (c *CRIImageService) pullImageWithTransferService(
 	rctx, rcancel := context.WithCancel(ctx)
 	defer rcancel()
 	pullReporter := newPullProgressReporter(ref, rcancel, imagePullProgressTimeout)
-	// The transfer service can commit a blob while its response body is still
-	// open. Stop tracking the download as soon as the reader reaches EOF.
-	pullReporter.reqReporter.finishOnEOF = true
 
 	// Set image store opts
 	unpackPlatform := platforms.DefaultSpec()
@@ -920,9 +917,6 @@ type countingReadCloser struct {
 func (r *countingReadCloser) Read(p []byte) (int, error) {
 	n, err := r.rc.Read(p)
 	r.reqReporter.incByteRead(uint64(n))
-	if r.reqReporter.finishOnEOF && err == io.EOF {
-		r.once.Do(r.reqReporter.decRequest)
-	}
 	return n, err
 }
 
@@ -945,8 +939,6 @@ type pullRequestReporter struct {
 	// lastProgressNano is the unix nanosecond timestamp of the most recent
 	// request start, response header arrival, or body byte read.
 	lastProgressNano atomic.Int64
-	// Transfer Service can keep a fully-read response open during commit.
-	finishOnEOF bool
 }
 
 func (reporter *pullRequestReporter) touch() {

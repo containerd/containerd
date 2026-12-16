@@ -766,7 +766,6 @@ func TestTransferRegistryStallOnDescriptorURL(t *testing.T) {
 	defer cancel()
 	const ref = "registry.example/test:latest"
 	reporter := newPullProgressReporter(ref, cancel, 100*time.Millisecond)
-	reporter.reqReporter.finishOnEOF = true
 	reg, err := registry.NewOCIRegistry(ctx, ref, registry.WithHTTPClientUpdate(reporter.optionUpdateClient))
 	require.NoError(t, err)
 	reporter.start(ctx)
@@ -851,20 +850,6 @@ func TestTransferContentProgressCountsOffsetsOnce(t *testing.T) {
 	require.EqualValues(t, 10, progress.bytesPulled())
 }
 
-func TestTransferRegistryRequestFinishesAtEOF(t *testing.T) {
-	reporter := &pullRequestReporter{finishOnEOF: true}
-	reporter.incRequest()
-	body := &countingReadCloser{rc: io.NopCloser(strings.NewReader("layer")), reqReporter: reporter}
-	_, err := io.ReadAll(body)
-	require.NoError(t, err)
-	active, received, _ := reporter.status()
-	require.Zero(t, active, "the read completed even though the body is still open")
-	require.EqualValues(t, 5, received)
-	require.NoError(t, body.Close())
-	active, _, _ = reporter.status()
-	require.Zero(t, active, "closing must not decrement twice")
-}
-
 func TestTransferRegistryStallBeforeFirstByte(t *testing.T) {
 	for _, sendHeaders := range []bool{false, true} {
 		name := "before headers"
@@ -890,7 +875,6 @@ func TestTransferRegistryStallBeforeFirstByte(t *testing.T) {
 			defer cancel()
 			ref := strings.TrimPrefix(server.URL, "http://") + "/test:latest"
 			reporter := newPullProgressReporter(ref, cancel, 100*time.Millisecond)
-			reporter.reqReporter.finishOnEOF = true
 			reg, err := registry.NewOCIRegistry(ctx, ref,
 				registry.WithDefaultScheme("http"),
 				registry.WithHTTPClientUpdate(reporter.optionUpdateClient),
