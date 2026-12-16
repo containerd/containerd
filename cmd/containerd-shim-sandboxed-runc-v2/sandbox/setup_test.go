@@ -33,6 +33,7 @@ import (
 
 	gorunc "github.com/containerd/go-runc"
 	"github.com/moby/sys/mountinfo"
+	"github.com/moby/sys/userns"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -177,6 +178,9 @@ var setupSeq atomic.Int32
 // root, runc and, for a shared-PID pod, the installed init binary.
 func newPod(t *testing.T, cfg *Config) (context.Context, string) {
 	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("runc cannot create cgroups and its state directory in a user namespace")
+	}
 	if _, err := exec.LookPath("runc"); err != nil {
 		t.Skip("runc is not installed")
 	}
@@ -307,6 +311,9 @@ func TestSetupNamespacesSymlink(t *testing.T) {
 // that uses the host network.
 func TestSetupNamespacesUserNS(t *testing.T) {
 	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("runc cannot create cgroups and its state directory in a user namespace")
+	}
 	umask := unix.Umask(0o077)
 	t.Cleanup(func() { unix.Umask(umask) })
 	const hostID = 100000
