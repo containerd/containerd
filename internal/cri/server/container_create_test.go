@@ -20,10 +20,12 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	goruntime "runtime"
 	"testing"
 
+	apitypes "github.com/containerd/containerd/api/types"
 	ostesting "github.com/containerd/containerd/v2/pkg/os/testing"
 	"github.com/containerd/platforms"
 
@@ -561,6 +563,12 @@ func TestLinuxContainerMounts(t *testing.T) {
 			Length:      1,
 		},
 	}
+	attachments := &apitypes.SandboxAttachments{Mounts: []*apitypes.Mount{
+		{Type: "bind", Source: path.Join(testRootDir, sandboxesDir, testSandboxID, "hostname"), Target: "/etc/hostname"},
+		{Type: "bind", Source: path.Join(testRootDir, sandboxesDir, testSandboxID, "hosts"), Target: "/etc/hosts"},
+		{Type: "bind", Source: path.Join(testRootDir, sandboxesDir, testSandboxID, "resolv.conf"), Target: resolvConfPath},
+		{Type: "bind", Source: path.Join(testStateDir, sandboxesDir, testSandboxID, "shm"), Target: "/dev/shm"},
+	}}
 
 	for _, test := range []struct {
 		desc            string
@@ -577,25 +585,25 @@ func TestLinuxContainerMounts(t *testing.T) {
 			expectedMounts: []*runtime.Mount{
 				{
 					ContainerPath:  "/etc/hostname",
-					HostPath:       filepath.Join(testRootDir, sandboxesDir, testSandboxID, "hostname"),
+					HostPath:       path.Join(testRootDir, sandboxesDir, testSandboxID, "hostname"),
 					Readonly:       true,
 					SelinuxRelabel: true,
 				},
 				{
 					ContainerPath:  "/etc/hosts",
-					HostPath:       filepath.Join(testRootDir, sandboxesDir, testSandboxID, "hosts"),
+					HostPath:       path.Join(testRootDir, sandboxesDir, testSandboxID, "hosts"),
 					Readonly:       true,
 					SelinuxRelabel: true,
 				},
 				{
 					ContainerPath:  resolvConfPath,
-					HostPath:       filepath.Join(testRootDir, sandboxesDir, testSandboxID, "resolv.conf"),
+					HostPath:       path.Join(testRootDir, sandboxesDir, testSandboxID, "resolv.conf"),
 					Readonly:       true,
 					SelinuxRelabel: true,
 				},
 				{
 					ContainerPath:  "/dev/shm",
-					HostPath:       filepath.Join(testStateDir, sandboxesDir, testSandboxID, "shm"),
+					HostPath:       path.Join(testStateDir, sandboxesDir, testSandboxID, "shm"),
 					Readonly:       false,
 					SelinuxRelabel: true,
 				},
@@ -607,25 +615,25 @@ func TestLinuxContainerMounts(t *testing.T) {
 			expectedMounts: []*runtime.Mount{
 				{
 					ContainerPath:  "/etc/hostname",
-					HostPath:       filepath.Join(testRootDir, sandboxesDir, testSandboxID, "hostname"),
+					HostPath:       path.Join(testRootDir, sandboxesDir, testSandboxID, "hostname"),
 					Readonly:       false,
 					SelinuxRelabel: true,
 				},
 				{
 					ContainerPath:  "/etc/hosts",
-					HostPath:       filepath.Join(testRootDir, sandboxesDir, testSandboxID, "hosts"),
+					HostPath:       path.Join(testRootDir, sandboxesDir, testSandboxID, "hosts"),
 					Readonly:       false,
 					SelinuxRelabel: true,
 				},
 				{
 					ContainerPath:  resolvConfPath,
-					HostPath:       filepath.Join(testRootDir, sandboxesDir, testSandboxID, "resolv.conf"),
+					HostPath:       path.Join(testRootDir, sandboxesDir, testSandboxID, "resolv.conf"),
 					Readonly:       false,
 					SelinuxRelabel: true,
 				},
 				{
 					ContainerPath:  "/dev/shm",
-					HostPath:       filepath.Join(testStateDir, sandboxesDir, testSandboxID, "shm"),
+					HostPath:       path.Join(testStateDir, sandboxesDir, testSandboxID, "shm"),
 					Readonly:       false,
 					SelinuxRelabel: true,
 				},
@@ -645,7 +653,7 @@ func TestLinuxContainerMounts(t *testing.T) {
 			expectedMounts: []*runtime.Mount{
 				{
 					ContainerPath:  "/etc/hostname",
-					HostPath:       filepath.Join(testRootDir, sandboxesDir, testSandboxID, "hostname"),
+					HostPath:       path.Join(testRootDir, sandboxesDir, testSandboxID, "hostname"),
 					Readonly:       false,
 					SelinuxRelabel: true,
 					UidMappings:    idmap,
@@ -653,7 +661,7 @@ func TestLinuxContainerMounts(t *testing.T) {
 				},
 				{
 					ContainerPath:  "/etc/hosts",
-					HostPath:       filepath.Join(testRootDir, sandboxesDir, testSandboxID, "hosts"),
+					HostPath:       path.Join(testRootDir, sandboxesDir, testSandboxID, "hosts"),
 					Readonly:       false,
 					SelinuxRelabel: true,
 					UidMappings:    idmap,
@@ -661,7 +669,7 @@ func TestLinuxContainerMounts(t *testing.T) {
 				},
 				{
 					ContainerPath:  resolvConfPath,
-					HostPath:       filepath.Join(testRootDir, sandboxesDir, testSandboxID, "resolv.conf"),
+					HostPath:       path.Join(testRootDir, sandboxesDir, testSandboxID, "resolv.conf"),
 					Readonly:       false,
 					SelinuxRelabel: true,
 					UidMappings:    idmap,
@@ -669,7 +677,7 @@ func TestLinuxContainerMounts(t *testing.T) {
 				},
 				{
 					ContainerPath:  "/dev/shm",
-					HostPath:       filepath.Join(testStateDir, sandboxesDir, testSandboxID, "shm"),
+					HostPath:       path.Join(testStateDir, sandboxesDir, testSandboxID, "shm"),
 					Readonly:       false,
 					SelinuxRelabel: true,
 				},
@@ -683,19 +691,19 @@ func TestLinuxContainerMounts(t *testing.T) {
 			expectedMounts: []*runtime.Mount{
 				{
 					ContainerPath:  "/etc/hostname",
-					HostPath:       filepath.Join(testRootDir, sandboxesDir, testSandboxID, "hostname"),
+					HostPath:       path.Join(testRootDir, sandboxesDir, testSandboxID, "hostname"),
 					Readonly:       false,
 					SelinuxRelabel: true,
 				},
 				{
 					ContainerPath:  "/etc/hosts",
-					HostPath:       filepath.Join(testRootDir, sandboxesDir, testSandboxID, "hosts"),
+					HostPath:       path.Join(testRootDir, sandboxesDir, testSandboxID, "hosts"),
 					Readonly:       false,
 					SelinuxRelabel: true,
 				},
 				{
 					ContainerPath:  resolvConfPath,
-					HostPath:       filepath.Join(testRootDir, sandboxesDir, testSandboxID, "resolv.conf"),
+					HostPath:       path.Join(testRootDir, sandboxesDir, testSandboxID, "resolv.conf"),
 					Readonly:       false,
 					SelinuxRelabel: true,
 				},
@@ -731,15 +739,15 @@ func TestLinuxContainerMounts(t *testing.T) {
 		},
 		{
 			desc: "should skip sandbox mounts if the old sandbox doesn't have sandbox file",
-			statFn: func(path string) (os.FileInfo, error) {
-				sandboxRootDir := filepath.Join(testRootDir, sandboxesDir, testSandboxID)
-				sandboxStateDir := filepath.Join(testStateDir, sandboxesDir, testSandboxID)
-				switch path {
-				case filepath.Join(sandboxRootDir, "hostname"), filepath.Join(sandboxRootDir, "hosts"),
-					filepath.Join(sandboxRootDir, "resolv.conf"), filepath.Join(sandboxStateDir, "shm"):
+			statFn: func(name string) (os.FileInfo, error) {
+				sandboxRootDir := path.Join(testRootDir, sandboxesDir, testSandboxID)
+				sandboxStateDir := path.Join(testStateDir, sandboxesDir, testSandboxID)
+				switch name {
+				case path.Join(sandboxRootDir, "hostname"), path.Join(sandboxRootDir, "hosts"),
+					path.Join(sandboxRootDir, "resolv.conf"), path.Join(sandboxStateDir, "shm"):
 					return nil, errors.New("random error")
 				default:
-					t.Fatalf("expected sandbox files, got: %s", path)
+					t.Fatalf("expected sandbox files, got: %s", name)
 				}
 				return nil, nil
 			},
@@ -760,7 +768,7 @@ func TestLinuxContainerMounts(t *testing.T) {
 			}
 			c := newTestCRIService()
 			c.os.(*ostesting.FakeOS).StatFn = test.statFn
-			mounts := c.linuxContainerMounts(testSandboxID, config, nil)
+			mounts := c.linuxContainerMounts(config, attachments)
 			assert.Equal(t, test.expectedMounts, mounts, test.desc)
 		})
 	}
