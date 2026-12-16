@@ -45,7 +45,6 @@ import (
 	containerdimages "github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/remotes/docker"
 	"github.com/containerd/containerd/v2/core/remotes/docker/config"
-	"github.com/containerd/containerd/v2/core/transfer"
 	transferimage "github.com/containerd/containerd/v2/core/transfer/image"
 	"github.com/containerd/containerd/v2/core/transfer/registry"
 	"github.com/containerd/containerd/v2/internal/cri/annotations"
@@ -350,7 +349,10 @@ func (c *CRIImageService) pullImageWithTransferService(
 	log.G(ctx).Debugf("PullImage %q with snapshotter %s using transfer service", ref, snapshotter)
 	rctx, rcancel := context.WithCancel(ctx)
 	defer rcancel()
-	transferProgressReporter := newTransferProgressReporter(ref, rcancel, imagePullProgressTimeout)
+	pullReporter := newPullProgressReporter(ref, rcancel, imagePullProgressTimeout)
+	// The transfer service can commit a blob while its response body is still
+	// open. Stop tracking the download as soon as the reader reaches EOF.
+	pullReporter.reqReporter.finishOnEOF = true
 
 	// Set image store opts
 	unpackPlatform := platforms.DefaultSpec()
@@ -372,6 +374,7 @@ func (c *CRIImageService) pullImageWithTransferService(
 		registry.WithCredentials(ch),
 		registry.WithHeaders(c.config.Registry.Headers),
 		registry.WithHostDir(c.config.Registry.ConfigPath),
+		registry.WithHTTPClientUpdate(pullReporter.optionUpdateClient),
 	}
 
 	reg, err := registry.NewOCIRegistry(ctx, ref, opts...)
@@ -379,9 +382,9 @@ func (c *CRIImageService) pullImageWithTransferService(
 		return nil, 0, fmt.Errorf("failed to create OCI registry: %w", err)
 	}
 
-	transferProgressReporter.start(rctx)
+	pullReporter.start(rctx)
 	log.G(ctx).Debugf("Calling cri transfer service")
-	err = c.transferrer.Transfer(rctx, reg, is, transfer.WithProgress(transferProgressReporter.createProgressFunc(rctx)))
+	err = c.transferrer.Transfer(rctx, reg, is)
 	rcancel()
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to pull and unpack image %q: %w", ref, err)
@@ -873,6 +876,9 @@ type countingReadCloser struct {
 func (r *countingReadCloser) Read(p []byte) (int, error) {
 	n, err := r.rc.Read(p)
 	r.reqReporter.incByteRead(uint64(n))
+	if r.reqReporter.finishOnEOF && err == io.EOF {
+		r.once.Do(r.reqReporter.decRequest)
+	}
 	return n, err
 }
 
@@ -892,6 +898,7 @@ type pullRequestReporter struct {
 	// totalBytesRead indicates that the total bytes has been read from
 	// remote registry.
 	totalBytesRead atomic.Uint64
+<<<<<<< ours
 	// lastProgressNano is the unix nanosecond timestamp of the most recent
 	// request start, response header arrival, or body byte read.
 	lastProgressNano atomic.Int64
@@ -899,6 +906,10 @@ type pullRequestReporter struct {
 
 func (reporter *pullRequestReporter) touch() {
 	reporter.lastProgressNano.Store(time.Now().UnixNano())
+=======
+	// Transfer Service can keep a fully-read response open during commit.
+	finishOnEOF bool
+>>>>>>> theirs
 }
 
 func (reporter *pullRequestReporter) incRequest() {
@@ -1028,6 +1039,7 @@ func (cc *criCredentials) GetCredentials(ctx context.Context, ref string, host s
 		Secret:   secret,
 	}, nil
 }
+<<<<<<< ours
 
 type transferProgressReporter struct {
 	ref               string
@@ -1178,3 +1190,5 @@ func (reporter *transferProgressReporter) createProgressFunc(ctx context.Context
 		}
 	}
 }
+=======
+>>>>>>> theirs

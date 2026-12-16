@@ -21,22 +21,37 @@ import (
 	"encoding/base64"
 	"io"
 	"net/http"
+<<<<<<< ours
 	"strings"
 	"sync"
+=======
+	"net/http/httptest"
+	"strings"
+>>>>>>> theirs
 	"testing"
 	"testing/synctest"
 	"time"
 
+<<<<<<< ours
 	"github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
+=======
+	"github.com/opencontainers/go-digest"
+>>>>>>> theirs
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
+<<<<<<< ours
 	containerd "github.com/containerd/containerd/v2/client"
 	ctrdimages "github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/transfer"
 	transferimage "github.com/containerd/containerd/v2/core/transfer/image"
+=======
+	"github.com/containerd/platforms"
+
+	"github.com/containerd/containerd/v2/core/transfer/registry"
+>>>>>>> theirs
 	"github.com/containerd/containerd/v2/internal/cri/annotations"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	"github.com/containerd/containerd/v2/internal/cri/labels"
@@ -726,6 +741,7 @@ func TestImageGetLabels(t *testing.T) {
 	}
 }
 
+<<<<<<< ours
 func TestTransferProgressReporter(t *testing.T) {
 
 	tests := []struct {
@@ -845,51 +861,38 @@ func TestTransferProgressReporter(t *testing.T) {
 					originalCancel()
 					close(cancelCalled)
 				}
+=======
+func TestTransferRegistryRequestFinishesAtEOF(t *testing.T) {
+	reporter := &pullRequestReporter{finishOnEOF: true}
+	reporter.incRequest()
+	body := &countingReadCloser{rc: io.NopCloser(strings.NewReader("layer")), reqReporter: reporter}
+	_, err := io.ReadAll(body)
+	require.NoError(t, err)
+	active, received := reporter.status()
+	require.Zero(t, active, "the read completed even though the body is still open")
+	require.EqualValues(t, 5, received)
+	require.NoError(t, body.Close())
+	active, _ = reporter.status()
+	require.Zero(t, active, "closing must not decrement twice")
+}
+>>>>>>> theirs
 
-				return cancelCalled
-			},
-			progress: []transfer.Progress{
-				{
-					Name: "layer1",
-					Desc: &ocispec.Descriptor{
-						MediaType: "application/vnd.oci.image.layer.v1.tar+gzip",
-						Digest:    "sha256:abcdef",
-						Size:      1000,
-					},
-					Total:    1000,
-					Progress: 500,
-					Event:    "downloading",
-				},
-				{
-					Name: "layer1",
-					Desc: &ocispec.Descriptor{
-						MediaType: "application/vnd.oci.image.layer.v1.tar+gzip",
-						Digest:    "sha256:abcdef",
-						Size:      1000,
-					},
-					Total:    1000,
-					Progress: 500,
-					Event:    "downloading",
-				},
-				{
-					Name: "layer1",
-					Desc: &ocispec.Descriptor{
-						MediaType: "application/vnd.oci.image.layer.v1.tar+gzip",
-						Digest:    "sha256:abcdef",
-						Size:      1000,
-					},
-					Total:    1000,
-					Progress: 500,
-					Event:    "downloading",
-				},
-			},
-			check: func(t *testing.T, r *transferProgressReporter, cancelCalled <-chan struct{}) {
-				select {
-				case <-cancelCalled:
-					// Expected behavior: cancel was called
-				case <-time.After(150 * time.Millisecond):
-					t.Error("Cancel function was not called within the expected timeframe")
+func TestTransferRegistryStallBeforeFirstByte(t *testing.T) {
+	for _, sendHeaders := range []bool{false, true} {
+		name := "before headers"
+		if sendHeaders {
+			name = "after headers"
+		}
+		t.Run(name, func(t *testing.T) {
+			started := make(chan string, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				started <- r.Method
+				if sendHeaders {
+					w.Header().Set("Content-Length", "10")
+					w.WriteHeader(http.StatusOK)
+					w.(http.Flusher).Flush()
 				}
+<<<<<<< ours
 			},
 		},
 		{
@@ -936,35 +939,51 @@ func TestTransferProgressReporter(t *testing.T) {
 			},
 		},
 	}
+=======
+				<-r.Context().Done()
+			}))
+			defer server.Close()
+>>>>>>> theirs
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			parent, finish := context.WithTimeout(context.Background(), 5*time.Second)
+			defer finish()
+			ctx, cancel := context.WithCancel(parent)
 			defer cancel()
-
-			reporter := &transferProgressReporter{
-				reqReporter: pullRequestReporter{},
-				pc:          make(chan transfer.Progress),
-				statuses:    make(map[string]*transfer.Progress),
-				ref:         "test-image:latest",
-				timeout:     30 * time.Second,
-				cancel:      cancel,
+			ref := strings.TrimPrefix(server.URL, "http://") + "/test:latest"
+			reporter := newPullProgressReporter(ref, cancel, 100*time.Millisecond)
+			reporter.reqReporter.finishOnEOF = true
+			reg, err := registry.NewOCIRegistry(ctx, ref,
+				registry.WithDefaultScheme("http"),
+				registry.WithHTTPClientUpdate(reporter.optionUpdateClient),
+			)
+			require.NoError(t, err)
+			reporter.start(ctx)
+			if sendHeaders {
+				fetcher, err := reg.Fetcher(ctx, ref)
+				require.NoError(t, err)
+				body, err := fetcher.Fetch(ctx, ocispec.Descriptor{
+					Digest: digest.FromString("test layer"),
+					Size:   10,
+				})
+				require.NoError(t, err)
+				defer body.Close()
+				_, err = io.ReadAll(body)
+				require.ErrorIs(t, err, context.Canceled)
+			} else {
+				_, _, err := reg.Resolve(ctx)
+				require.ErrorIs(t, err, context.Canceled)
 			}
 
-			var cancelCalled chan struct{}
-			if tt.setup != nil {
-				cancelCalled = tt.setup(reporter)
-			}
-
-			go reporter.start(ctx)
-
-			for _, progress := range tt.progress {
-				reporter.pc <- progress
-				time.Sleep(50 * time.Millisecond) // Allow some time for processing
-			}
-
-			if tt.check != nil {
-				tt.check(t, reporter, cancelCalled)
+			require.NoError(t, parent.Err(), "the progress reporter must cancel before the outer deadline")
+			select {
+			case method := <-started:
+				if sendHeaders {
+					require.Equal(t, http.MethodGet, method)
+				} else {
+					require.Equal(t, http.MethodHead, method)
+				}
+			default:
+				t.Fatal("registry did not receive the request")
 			}
 		})
 	}

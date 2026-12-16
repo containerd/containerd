@@ -52,6 +52,7 @@ type registryOpts struct {
 	httpDebug     bool
 	httpTrace     bool
 	localStream   io.WriteCloser
+	updateClient  func(*http.Client) error
 }
 
 // Opt sets registry-related configurations.
@@ -77,6 +78,15 @@ func WithCredentials(creds CredentialHelper) Opt {
 func WithHostDir(hostDir string) Opt {
 	return func(o *registryOpts) error {
 		o.hostDir = hostDir
+		return nil
+	}
+}
+
+// WithHTTPClientUpdate configures HTTP clients created by the local registry resolver.
+// The update is only applied to in-process transfers.
+func WithHTTPClientUpdate(update func(*http.Client) error) Opt {
+	return func(o *registryOpts) error {
+		o.updateClient = update
 		return nil
 	}
 }
@@ -148,6 +158,9 @@ func NewOCIRegistry(ctx context.Context, ref string, opts ...Opt) (*OCIRegistry,
 		}
 		if ropts.httpTrace {
 			httpdbg.DumpTraces(ctx, client)
+		}
+		if ropts.updateClient != nil {
+			return ropts.updateClient(client)
 		}
 		return nil
 	}
