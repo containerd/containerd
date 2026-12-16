@@ -288,9 +288,12 @@ func (r dockerFetcher) Fetch(ctx context.Context, desc ocispec.Descriptor) (io.R
 					continue
 				}
 
-				// Try this first, parse it
+				client := r.descriptorURLClient
+				if client == nil {
+					client = http.DefaultClient
+				}
 				host := RegistryHost{
-					Client:       http.DefaultClient,
+					Client:       client,
 					Host:         u.Host,
 					Scheme:       u.Scheme,
 					Path:         u.Path,

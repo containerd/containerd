@@ -751,6 +751,106 @@ func TestPullProgressReporterUpdatesClientOnce(t *testing.T) {
 	require.EqualValues(t, 5, received)
 }
 
+func TestTransferRegistryStallOnDescriptorURL(t *testing.T) {
+	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "10")
+		_, _ = io.WriteString(w, "part")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer external.Close()
+
+	parent, finish := context.WithTimeout(t.Context(), 5*time.Second)
+	defer finish()
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	const ref = "registry.example/test:latest"
+	reporter := newPullProgressReporter(ref, cancel, 100*time.Millisecond)
+	reporter.reqReporter.finishOnEOF = true
+	reg, err := registry.NewOCIRegistry(ctx, ref, registry.WithHTTPClientUpdate(reporter.optionUpdateClient))
+	require.NoError(t, err)
+	reporter.start(ctx)
+
+	fetcher, err := reg.Fetcher(ctx, ref)
+	require.NoError(t, err)
+	body, err := fetcher.Fetch(ctx, ocispec.Descriptor{
+		Digest: digest.FromString("test layer"),
+		Size:   10,
+		URLs:   []string{external.URL + "/layer"},
+	})
+	require.NoError(t, err)
+	defer body.Close()
+	data, err := io.ReadAll(body)
+	require.Equal(t, "part", string(data))
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, parent.Err(), "the progress reporter must cancel before the outer deadline")
+}
+
+func TestTransferCachedPullWithBearerToken(t *testing.T) {
+	tokenFetched := make(chan struct{}, 1)
+	const token = "cached-pull-token"
+	manifest := digest.FromString("test manifest")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, "{\"token\":\""+token+"\"}")
+			select {
+			case tokenFetched <- struct{}{}:
+			default:
+			}
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.Header().Set("WWW-Authenticate", "Bearer realm=\"http://"+r.Host+"/token\",service=\"test\"")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Docker-Content-Digest", manifest.String())
+		w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+		w.Header().Set("Content-Length", "13")
+	}))
+	defer server.Close()
+
+	ref := strings.TrimPrefix(server.URL, "http://") + "/test:latest"
+	client := &pullTestClient{getImage: func(context.Context, string) (containerd.Image, error) {
+		return containerd.NewImage(&containerd.Client{}, ctrdimages.Image{Name: ref}), nil
+	}}
+	transferrer := &pullTestTransferrer{transfer: func(ctx context.Context, source, _ any, opts ...transfer.Opt) error {
+		_, desc, err := source.(*registry.OCIRegistry).Resolve(ctx)
+		if err != nil {
+			return err
+		}
+		var config transfer.Config
+		for _, opt := range opts {
+			opt(&config)
+		}
+		require.NotNil(t, config.Progress)
+		config.Progress(transfer.Progress{Event: "already exists", Name: "manifest", Desc: &desc, Progress: desc.Size, Total: desc.Size})
+		return nil
+	}}
+	service := &CRIImageService{client: client, transferrer: transferrer}
+	credentials := func(string) (string, string, error) { return "", "", nil }
+	_, bytes, err := service.pullImageWithTransferService(t.Context(), ref, credentials, "native", nil, nil, time.Second)
+	require.NoError(t, err)
+	require.Len(t, tokenFetched, 1)
+	require.Zero(t, bytes, "authentication must not count as downloaded image content")
+}
+
+func TestTransferContentProgressCountsOffsetsOnce(t *testing.T) {
+	progress := transferContentProgress{offsets: make(map[string]int64)}
+	desc := ocispec.Descriptor{Size: 10}
+	for _, event := range []transfer.Progress{
+		{Event: "waiting", Name: "cached", Desc: &desc, Total: 10},
+		{Event: "already exists", Name: "cached", Desc: &desc, Progress: 10, Total: 10},
+		{Event: "downloading", Name: "layer", Desc: &desc, Progress: 4, Total: 10},
+		{Event: "complete", Name: "layer", Desc: &desc, Progress: 10, Total: 10},
+		{Event: "extracted", Name: "layer", Desc: &desc, Progress: 10, Total: 10},
+	} {
+		progress.record(event)
+	}
+	require.EqualValues(t, 10, progress.bytesPulled())
+}
+
 func TestTransferRegistryRequestFinishesAtEOF(t *testing.T) {
 	reporter := &pullRequestReporter{finishOnEOF: true}
 	reporter.incRequest()

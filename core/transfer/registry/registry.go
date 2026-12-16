@@ -82,7 +82,8 @@ func WithHostDir(hostDir string) Opt {
 	}
 }
 
-// WithHTTPClientUpdate configures HTTP clients created by the local registry resolver.
+// WithHTTPClientUpdate configures the registry and descriptor URL HTTP clients
+// created by the local registry resolver.
 // The update is only applied to in-process transfers.
 func WithHTTPClientUpdate(update func(*http.Client) error) Opt {
 	return func(o *registryOpts) error {
@@ -165,9 +166,19 @@ func NewOCIRegistry(ctx context.Context, ref string, opts ...Opt) (*OCIRegistry,
 		return nil
 	}
 
+	var descriptorURLClient *http.Client
+	if ropts.updateClient != nil {
+		client := *http.DefaultClient
+		if err := ropts.updateClient(&client); err != nil {
+			return nil, err
+		}
+		descriptorURLClient = &client
+	}
+
 	resolver := docker.NewResolver(docker.ResolverOptions{
-		Hosts:   config.ConfigureHosts(ctx, hostOptions),
-		Headers: ropts.headers,
+		Hosts:               config.ConfigureHosts(ctx, hostOptions),
+		Headers:             ropts.headers,
+		DescriptorURLClient: descriptorURLClient,
 	})
 
 	return &OCIRegistry{

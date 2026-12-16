@@ -45,6 +45,7 @@ import (
 	containerdimages "github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/remotes/docker"
 	"github.com/containerd/containerd/v2/core/remotes/docker/config"
+	"github.com/containerd/containerd/v2/core/transfer"
 	transferimage "github.com/containerd/containerd/v2/core/transfer/image"
 	"github.com/containerd/containerd/v2/core/transfer/registry"
 	"github.com/containerd/containerd/v2/internal/cri/annotations"
@@ -382,9 +383,10 @@ func (c *CRIImageService) pullImageWithTransferService(
 		return nil, 0, fmt.Errorf("failed to create OCI registry: %w", err)
 	}
 
+	contentProgress := transferContentProgress{offsets: make(map[string]int64)}
 	pullReporter.start(rctx)
 	log.G(ctx).Debugf("Calling cri transfer service")
-	err = c.transferrer.Transfer(rctx, reg, is)
+	err = c.transferrer.Transfer(rctx, reg, is, transfer.WithProgress(contentProgress.record))
 	rcancel()
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to pull and unpack image %q: %w", ref, err)
@@ -400,8 +402,7 @@ func (c *CRIImageService) pullImageWithTransferService(
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to get image %q from containerd image store: %w", ref, err)
 	}
-	_, bytesPulled, _ := pullReporter.reqReporter.status()
-	return image, bytesPulled, nil
+	return image, contentProgress.bytesPulled(), nil
 }
 
 // ParseAuth parses AuthConfig and returns username and password/secret required by containerd.
@@ -779,6 +780,42 @@ const (
 	defaultPullProgressReportInterval = 10 * time.Second
 )
 
+// transferContentProgress counts content writes for throughput metrics. HTTP
+// request progress also includes authentication and image resolution traffic.
+type transferContentProgress struct {
+	mu      sync.Mutex
+	offsets map[string]int64
+	bytes   uint64
+}
+
+func (p *transferContentProgress) record(event transfer.Progress) {
+	if event.Name == "" || event.Desc == nil || event.Total <= 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	previous, started := p.offsets[event.Name]
+	switch event.Event {
+	case "downloading":
+		if event.Progress > previous {
+			p.bytes += uint64(event.Progress - previous)
+			p.offsets[event.Name] = event.Progress
+		}
+	case "complete", "extracted":
+		// A completion alone does not prove this pull downloaded the blob.
+		if started && event.Progress > previous {
+			p.bytes += uint64(event.Progress - previous)
+			p.offsets[event.Name] = event.Progress
+		}
+	}
+}
+
+func (p *transferContentProgress) bytesPulled() uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.bytes
+}
+
 // pullProgressReporter is used to check single PullImage progress.
 type pullProgressReporter struct {
 	ref         string
@@ -800,8 +837,12 @@ func (reporter *pullProgressReporter) optionUpdateClient(client *http.Client) er
 	if wrapped, ok := client.Transport.(*pullRequestReporterRoundTripper); ok && wrapped.reqReporter == &reporter.reqReporter {
 		return nil
 	}
+	transport := client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
 	client.Transport = &pullRequestReporterRoundTripper{
-		rt:          client.Transport,
+		rt:          transport,
 		reqReporter: &reporter.reqReporter,
 	}
 	return nil
