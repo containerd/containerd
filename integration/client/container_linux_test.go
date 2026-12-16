@@ -19,6 +19,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -36,6 +37,7 @@ import (
 	"github.com/containerd/cgroups/v3/cgroup1"
 	cgroupsv2 "github.com/containerd/cgroups/v3/cgroup2"
 	"github.com/containerd/containerd/api/types/runc/options"
+	"github.com/containerd/continuity/sysx"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
 	"github.com/stretchr/testify/assert"
@@ -43,12 +45,15 @@ import (
 	. "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/containers"
 	coreimages "github.com/containerd/containerd/v2/core/images"
+	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/runtime/restart"
 	"github.com/containerd/containerd/v2/integration/failpoint"
 	"github.com/containerd/containerd/v2/integration/images"
 	"github.com/containerd/containerd/v2/pkg/archive"
+	"github.com/containerd/containerd/v2/pkg/archive/tartest"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/fifosync"
+	"github.com/containerd/containerd/v2/pkg/kernelversion"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/containerd/containerd/v2/pkg/shim"
 	"github.com/containerd/containerd/v2/pkg/sys"
@@ -1281,6 +1286,74 @@ func TestUserNamespaces(t *testing.T) {
 			testUserNamespaces(t, test.uidmaps, test.gidmaps, test.testCmd, test.roRootFS, test.exitCode)
 		})
 	}
+}
+
+func TestRemappedSnapshotFileCapabilities(t *testing.T) {
+	client, err := newClient(t, address)
+	require.NoError(t, err)
+	defer client.Close()
+	supported, err := kernelversion.GreaterEqualThan(kernelversion.KernelVersion{Kernel: 4, Major: 14})
+	require.NoError(t, err)
+	if !supported {
+		t.Skip("namespaced file capabilities require Linux 4.14")
+	}
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	// A single root-owned executable with a revision 2 cap_net_bind_service=ep.
+	const xattr = "security.capability"
+	caps := make([]byte, 20)
+	binary.LittleEndian.PutUint32(caps, 0x02000001)
+	binary.LittleEndian.PutUint32(caps[4:], 1<<unix.CAP_NET_BIND_SERVICE)
+	tc := tartest.TarContext{Xattrs: map[string]string{xattr: string(caps)}}
+	stream := tartest.TarFromWriterTo(tc.File("probe", nil, 0755))
+	defer stream.Close()
+	layer, err := io.ReadAll(stream)
+	require.NoError(t, err)
+	diffID := digest.FromBytes(layer)
+	config, err := json.Marshal(ocispec.Image{
+		Platform: platforms.DefaultSpec(),
+		RootFS:   ocispec.RootFS{Type: "layers", DiffIDs: []digest.Digest{diffID}},
+	})
+	require.NoError(t, err)
+	manifest, dgst, _ := createManifest(config, [][]byte{layer})
+	target := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: dgst, Size: int64(len(manifest))}
+	ref := testutil.ServeImage(t, "filecaps", "latest", target, map[digest.Digest][]byte{
+		dgst:                     manifest,
+		digest.FromBytes(config): config,
+		diffID:                   layer,
+	})
+	image, err := client.Pull(ctx, ref, WithPullSnapshotter(testSnapshotter), WithPullUnpack)
+	require.NoError(t, err)
+	defer client.ImageService().Delete(ctx, ref)
+
+	const hostRoot = 100000
+	id := t.Name()
+	container, err := client.NewContainer(ctx, id, WithSnapshotter(testSnapshotter),
+		WithRemappedSnapshot(id, image, hostRoot, hostRoot))
+	require.NoError(t, err)
+	defer container.Delete(ctx, WithSnapshotCleanup)
+
+	mounts, err := client.SnapshotService(testSnapshotter).Mounts(ctx, id)
+	require.NoError(t, err)
+	require.NoError(t, mount.WithReadonlyTempMount(ctx, mounts, func(root string) error {
+		path := filepath.Join(root, "probe")
+		var st unix.Stat_t
+		if err := unix.Lstat(path, &st); err != nil {
+			return err
+		}
+		assert.Equal(t, uint32(hostRoot), st.Uid)
+		assert.Equal(t, uint32(hostRoot), st.Gid)
+		got, err := sysx.LGetxattr(path, xattr)
+		if err != nil {
+			return err
+		}
+		// Revision 3 preserves the original masks and records the mapped root UID.
+		want := binary.LittleEndian.AppendUint32(caps, hostRoot)
+		binary.LittleEndian.PutUint32(want, 0x03000001)
+		assert.Equal(t, want, got)
+		return nil
+	}))
 }
 
 func checkUserNS(t *testing.T) {

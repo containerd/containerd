@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 
+	apitypes "github.com/containerd/containerd/api/types"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/moby/sys/userns"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -212,7 +213,7 @@ func (c *Controller) sandboxContainerSpec(id string, config *runtime.PodSandboxC
 		specOpts = append(specOpts, customopts.WithAnnotation(pKey, pValue))
 	}
 
-	specOpts = append(specOpts, annotations.DefaultCRIAnnotations(id, "", c.getSandboxImageName(), config, true)...)
+	specOpts = append(specOpts, oci.WithAnnotations(annotations.DefaultCRIAnnotations(id, "", c.getSandboxImageName(), config, true)))
 
 	return c.runtimeSpec(id, specOpts...)
 }
@@ -322,6 +323,21 @@ func (c *Controller) setupSandboxFiles(id string, config *runtime.PodSandboxConf
 	}
 
 	return nil
+}
+
+// sandboxAttachments returns the files that setupSandboxFiles creates as the
+// mounts for each container of the pod. A pod in the IPC namespace of the
+// node does not have a /dev/shm of its own.
+func (c *Controller) sandboxAttachments(id string, config *runtime.PodSandboxConfig) *apitypes.SandboxAttachments {
+	mounts := []*apitypes.Mount{
+		{Type: "bind", Source: c.getSandboxHostname(id), Target: etcHostname},
+		{Type: "bind", Source: c.getSandboxHosts(id), Target: etcHosts},
+		{Type: "bind", Source: c.getResolvPath(id), Target: resolvConfPath},
+	}
+	if config.GetLinux().GetSecurityContext().GetNamespaceOptions().GetIpc() != runtime.NamespaceMode_NODE {
+		mounts = append(mounts, &apitypes.Mount{Type: "bind", Source: c.getSandboxDevShm(id), Target: devShm})
+	}
+	return &apitypes.SandboxAttachments{Mounts: mounts}
 }
 
 // parseDNSOptions parse DNS options into resolv.conf format content,

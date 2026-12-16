@@ -102,8 +102,6 @@ message BootstrapResult {
   string protocol = 3;
 
   // Optional: Capabilities supported by this shim instance.
-  // Reserved for future use to allow optional capability negotiation
-  // between the daemon and shim.
   repeated Capability capabilities = 4;
 
   // Optional: Additional metadata from shim
@@ -138,4 +136,13 @@ enum LogLevel {
 // containerd and shims.
 enum Capability {
   CAPABILITY_UNSPECIFIED = 0;
+  // CAPABILITY_SANDBOX_CONFIG is set by a shim that reads Sandbox.config. It
+  // signals containerd that the shim respects the fields provided via
+  // SandboxConfig, which will be required in the future.
+  CAPABILITY_SANDBOX_CONFIG = 1;
+  // CAPABILITY_RUNC_SANDBOX_CONFIG is an optional capability set by a shim
+  // that supports runc-style sandboxes, which use the namespaces of the host
+  // kernel. It tells containerd to provide RuncSandboxConfig to the shim in
+  // Sandbox.extensions. This capability implies CAPABILITY_SANDBOX_CONFIG.
+  CAPABILITY_RUNC_SANDBOX_CONFIG = 2;
 }

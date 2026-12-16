@@ -84,9 +84,17 @@ message CreateSandboxRequest {
   string sandbox_id = 1;
   string bundle_path = 2;
   repeated containerd.types.Mount rootfs = 3;
+  // TODO: mark as deprecated in favor of sandbox.config once it is wired on
+  // the containerd side.
   google.protobuf.Any options = 4;
+  // TODO: mark as deprecated in favor of sandbox.config.netns_path once it
+  // is wired on the containerd side.
   string netns_path = 5;
   map<string, string> annotations = 6;
+  // Sandbox is the sandbox metadata object as stored by containerd, including
+  // its config and extensions. Its sandbox_id is the same as sandbox_id of
+  // the request.
+  containerd.types.Sandbox sandbox = 7;
 }
 
 message CreateSandboxResponse {}
@@ -98,7 +106,12 @@ message StartSandboxRequest {
 message StartSandboxResponse {
   uint32 pid = 1;
   google.protobuf.Timestamp created_at = 2;
+  // TODO: mark as deprecated in favor of attachments once it is wired on the
+  // containerd side.
   google.protobuf.Any spec = 3;
+  // Attachments are the sandbox-level mounts and namespaces. The caller, such
+  // as CRI, uses them for each container of the sandbox.
+  containerd.types.SandboxAttachments attachments = 4;
 }
 
 message PlatformRequest {
@@ -153,6 +166,7 @@ message SandboxStatusResponse {
   map<string, string> info = 4;
   google.protobuf.Timestamp created_at = 5;
   google.protobuf.Timestamp exited_at = 6;
+  // TODO: mark as deprecated. containerd does not use it.
   google.protobuf.Any extra = 7;
 }
 
@@ -215,7 +229,14 @@ message RestoreSandboxRequest {
 message RestoreSandboxResponse {
   uint32 pid = 1;
   google.protobuf.Timestamp created_at = 2;
+  // TODO: mark as deprecated in favor of attachments once it is wired on the
+  // containerd side.
   google.protobuf.Any spec = 3;
   // Extensions are optional feature data, keyed by a unique name.
+  //
+  // TODO: mark as deprecated. No runtime sets it and no caller reads it.
   map<string, google.protobuf.Any> extensions = 4;
+  // Attachments are the sandbox-level mounts and namespaces. The caller, such
+  // as CRI, uses them for each container of the sandbox.
+  containerd.types.SandboxAttachments attachments = 5;
 }

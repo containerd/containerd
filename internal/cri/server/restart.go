@@ -147,9 +147,19 @@ func (c *criService) recover(ctx context.Context) error {
 			}
 		}
 
+		attachments, err := sandboxAttachments(sbx, status.Pid)
+		if err != nil {
+			log.G(ctx).WithError(err).WithField("sandbox", sbx.ID).Error("failed to recover sandbox attachments")
+			// Containers cannot join a sandbox without its attachments.
+			if state == sandboxstore.StateReady {
+				state = sandboxstore.StateUnknown
+			}
+		}
+
 		sb := sandboxstore.NewSandbox(metadata, sandboxstore.Status{State: state})
 		sb.Sandboxer = sbx.Sandboxer
 		sb.Endpoint = endpoint
+		sb.Attachments = attachments
 
 		// Load network namespace.
 		sb.NetNS = getNetNS(&metadata)

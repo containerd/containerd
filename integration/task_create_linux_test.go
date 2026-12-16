@@ -20,7 +20,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
@@ -34,6 +33,7 @@ import (
 
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/integration/images"
+	"github.com/containerd/containerd/v2/integration/internal/daemon"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/oci"
@@ -58,21 +58,17 @@ func TestConcurrentTaskCreatePreservesSuccessfulTask(t *testing.T) {
 	gatePath := filepath.Join(workDir, "bootstrap-gate.fifo")
 	require.NoError(t, unix.Mkfifo(gatePath, 0600))
 
-	require.NoError(t, os.WriteFile(filepath.Join(workDir, "config.toml"), []byte("version = 3\n"), 0o600))
+	ctrd := daemon.Run(t, daemon.Config{
+		Dir:        workDir,
+		Binary:     *containerdBin,
+		ConfigTOML: []byte("version = 3\n"),
+	}, daemon.CRIReady)
 
-	ctrd := newCtrdProc(t, *containerdBin, workDir, nil)
-	require.NoError(t, ctrd.isReady())
-
-	client, err := containerd.New(ctrd.grpcAddress())
+	client, err := containerd.New(ctrd.Address())
 	require.NoError(t, err)
 
 	t.Cleanup(func() {
-		if t.Failed() {
-			dumpFileContent(t, ctrd.logPath())
-		}
 		assert.NoError(t, client.Close())
-		assert.NoError(t, ctrd.kill(syscall.SIGTERM))
-		assert.NoError(t, ctrd.wait(5*time.Minute))
 	})
 
 	ctx, cancel := context.WithTimeout(namespaces.WithNamespace(context.Background(), ns), timeout)

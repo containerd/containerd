@@ -509,9 +509,8 @@ func (a *API) EvictContainer(ctx context.Context, e *api.ContainerEviction) erro
 
 type criPodSandbox struct {
 	*sstore.Sandbox
-	spec   *runtimespec.Spec
-	labels map[string]string
-	pid    uint32
+	spec *runtimespec.Spec
+	pid  uint32
 }
 
 func (a *API) nriPodSandbox(pod *sstore.Sandbox) *criPodSandbox {
@@ -534,8 +533,8 @@ func (a *API) nriPodSandbox(pod *sstore.Sandbox) *criPodSandbox {
 		return criPod
 	}
 
-	criPod.labels = sandboxInfo.Labels
-
+	// TODO: read the namespaces from sandboxInfo.Attachments for a sandbox
+	// that returns attachments and no spec.
 	if sandboxInfo.Spec != nil {
 		if err := typeurl.UnmarshalTo(sandboxInfo.Spec, criPod.spec); err != nil {
 			log.L.WithError(err).Errorf("failed to unmarshal sandbox spec for pod %s", pod.ID)
@@ -600,9 +599,6 @@ func (p *criPodSandbox) GetLabels() map[string]string {
 	if labels == nil {
 		labels = make(map[string]string)
 	}
-
-	// Append sandbox labels
-	maps.Copy(labels, p.labels)
 
 	return labels
 }

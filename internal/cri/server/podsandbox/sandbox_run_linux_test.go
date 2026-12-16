@@ -34,6 +34,7 @@ import (
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 	v1 "k8s.io/cri-api/pkg/apis/runtime/v1"
 
+	apitypes "github.com/containerd/containerd/api/types"
 	"github.com/containerd/containerd/v2/internal/cri/annotations"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	"github.com/containerd/containerd/v2/internal/cri/opts"
@@ -561,6 +562,28 @@ func TestSandboxContainerSpecPodProcessLabel(t *testing.T) {
 
 	assert.Equal(t, podProcessLabel, spec.Process.SelinuxLabel)
 	assert.Equal(t, podMountLabel, spec.Linux.MountLabel)
+}
+
+func TestSandboxAttachments(t *testing.T) {
+	const testID = "test-id"
+	c := newControllerService()
+	bind := func(source, target string) *apitypes.Mount {
+		return &apitypes.Mount{Type: "bind", Source: source, Target: target}
+	}
+	files := []*apitypes.Mount{
+		bind(filepath.Join(testRootDir, sandboxesDir, testID, "hostname"), "/etc/hostname"),
+		bind(filepath.Join(testRootDir, sandboxesDir, testID, "hosts"), "/etc/hosts"),
+		bind(filepath.Join(testRootDir, sandboxesDir, testID, "resolv.conf"), "/etc/resolv.conf"),
+	}
+	shm := bind(filepath.Join(testStateDir, sandboxesDir, testID, "shm"), "/dev/shm")
+	assert.Equal(t, append(files[:3:3], shm), c.sandboxAttachments(testID, &runtime.PodSandboxConfig{}).GetMounts())
+
+	hostIPC := &runtime.PodSandboxConfig{Linux: &runtime.LinuxPodSandboxConfig{
+		SecurityContext: &runtime.LinuxSandboxSecurityContext{
+			NamespaceOptions: &runtime.NamespaceOption{Ipc: runtime.NamespaceMode_NODE},
+		},
+	}}
+	assert.Equal(t, files, c.sandboxAttachments(testID, hostIPC).GetMounts())
 }
 
 func TestSetupSandboxFiles(t *testing.T) {

@@ -171,6 +171,9 @@ func (c *Controller) RecoverContainer(ctx context.Context, cntr containerd.Conta
 
 	sandbox = sandboxstore.NewSandbox(*meta, s)
 	sandbox.Sandboxer = string(config.ModePodSandbox)
+	// The files are at fixed paths, also for a sandbox created before an
+	// upgrade of containerd.
+	sandbox.Attachments = c.sandboxAttachments(meta.ID, meta.Config)
 
 	// Load network namespace.
 	sandbox.NetNS = getNetNS(meta)

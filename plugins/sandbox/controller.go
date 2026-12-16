@@ -185,6 +185,7 @@ func (c *controllerLocal) Create(ctx context.Context, info sandbox.Sandbox, opts
 		Options:     typeurl.MarshalProto(coptions.Options),
 		NetnsPath:   coptions.NetNSPath,
 		Annotations: coptions.Annotations,
+		Sandbox:     sandbox.ToProto(&info),
 	}); err != nil {
 		c.cleanupShim(ctx, sandboxID, svc)
 		return fmt.Errorf("failed to create sandbox %s: %w", sandboxID, errgrpc.ToNative(err))
@@ -217,6 +218,8 @@ func (c *controllerLocal) Start(ctx context.Context, sandboxID string) (sandbox.
 		Version:   uint32(version),
 		CreatedAt: resp.GetCreatedAt().AsTime(),
 		Spec:      resp.GetSpec(),
+
+		Attachments: resp.GetAttachments(),
 	}, nil
 }
 
@@ -445,6 +448,8 @@ func (c *controllerLocal) Restore(ctx context.Context, sandboxID string, opts sa
 			Version:   uint32(version),
 			CreatedAt: resp.GetCreatedAt().AsTime(),
 			Spec:      resp.GetSpec(),
+
+			Attachments: resp.GetAttachments(),
 		},
 		Extensions: sandbox.ExtensionsFromProto(resp.GetExtensions()),
 	}, nil

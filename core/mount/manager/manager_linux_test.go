@@ -30,6 +30,7 @@ import (
 
 	"github.com/containerd/continuity/fs/fstest"
 	"github.com/containerd/log/logtest"
+	"github.com/moby/sys/userns"
 
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
@@ -38,6 +39,9 @@ import (
 
 func TestLoopbackMount(t *testing.T) {
 	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("loop devices cannot be set up in a user namespace")
+	}
 	ctx := logtest.WithT(context.Background(), t)
 	ctx = namespaces.WithNamespace(ctx, "test")
 	td := t.TempDir()
@@ -106,6 +110,9 @@ func TestLoopbackMount(t *testing.T) {
 
 func TestLoopbackOverlay(t *testing.T) {
 	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("loop devices cannot be set up in a user namespace")
+	}
 	ctx := logtest.WithT(context.Background(), t)
 	ctx = namespaces.WithNamespace(ctx, "test")
 	td := t.TempDir()

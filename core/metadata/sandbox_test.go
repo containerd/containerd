@@ -19,11 +19,15 @@ package metadata
 import (
 	"testing"
 
+	apitypes "github.com/containerd/containerd/api/types"
 	api "github.com/containerd/containerd/v2/core/sandbox"
 	"github.com/containerd/containerd/v2/pkg/protobuf/types"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/typeurl/v2"
 	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestSandboxCreate(t *testing.T) {
@@ -300,4 +304,120 @@ func TestSandboxNilInterfaceRoundTrip(t *testing.T) {
 	if out.Runtime.Options != nil {
 		t.Errorf("Runtime.Options: want nil interface, got %T(%v)", out.Runtime.Options, out.Runtime.Options)
 	}
+}
+
+func TestSandboxConfig(t *testing.T) {
+	ctx, db := testDB(t)
+	store := NewSandboxStore(db)
+
+	config := &apitypes.SandboxConfig{Hostname: "pod", NetnsPath: "/var/run/netns/cni-1"}
+	in := api.Sandbox{ID: "1", Runtime: api.RuntimeOpts{Name: "test"}, Config: config}
+	_, err := store.Create(ctx, in)
+	require.NoError(t, err)
+
+	out, err := store.Get(ctx, "1")
+	require.NoError(t, err)
+	assert.True(t, proto.Equal(config, out.Config), "expected %v, got %v", config, out.Config)
+
+	// An update that does not name the config keeps it.
+	in.Config = nil
+	out, err = store.Update(ctx, in, "labels")
+	require.NoError(t, err)
+	assert.True(t, proto.Equal(config, out.Config), "expected %v, got %v", config, out.Config)
+	out, err = store.Update(ctx, in)
+	require.NoError(t, err)
+	assert.True(t, proto.Equal(config, out.Config), "expected %v, got %v", config, out.Config)
+
+	// An update of the whole sandbox replaces the config.
+	config = &apitypes.SandboxConfig{Hostname: "pod2"}
+	in.Config = config
+	out, err = store.Update(ctx, in)
+	require.NoError(t, err)
+	assert.True(t, proto.Equal(config, out.Config), "expected %v, got %v", config, out.Config)
+
+	// A config without fields is kept as a config.
+	empty := &apitypes.SandboxConfig{}
+	in.Config = empty
+	_, err = store.Update(ctx, in)
+	require.NoError(t, err)
+	out, err = store.Get(ctx, "1")
+	require.NoError(t, err)
+	assert.True(t, proto.Equal(empty, out.Config), "expected %v, got %v", empty, out.Config)
+
+	in.Config = config
+	_, err = store.Update(ctx, in, "config")
+	require.NoError(t, err)
+	in.Config = empty
+	_, err = store.Update(ctx, in, "config")
+	require.NoError(t, err)
+	out, err = store.Get(ctx, "1")
+	require.NoError(t, err)
+	assert.True(t, proto.Equal(empty, out.Config), "expected %v, got %v", empty, out.Config)
+
+	// A nil config removes it.
+	in.Config = nil
+	_, err = store.Update(ctx, in, "config")
+	require.NoError(t, err)
+	out, err = store.Get(ctx, "1")
+	require.NoError(t, err)
+	assert.Nil(t, out.Config)
+}
+
+func TestSandboxAttachments(t *testing.T) {
+	ctx, db := testDB(t)
+	store := NewSandboxStore(db)
+
+	in := api.Sandbox{ID: "1", Runtime: api.RuntimeOpts{Name: "test"}}
+	_, err := store.Create(ctx, in)
+	require.NoError(t, err)
+
+	attachments := &apitypes.SandboxAttachments{
+		Mounts: []*apitypes.Mount{{Type: "bind", Source: "/run/sb/hosts", Target: "/etc/hosts"}},
+		LinuxNamespaces: []*apitypes.LinuxNamespace{
+			{Type: "ipc", Scope: apitypes.LinuxNamespace_SCOPE_SANDBOX, Path: "/run/sb/ns/ipc"},
+		},
+	}
+	in.Attachments = attachments
+	_, err = store.Update(ctx, in, "attachments")
+	require.NoError(t, err)
+	out, err := store.Get(ctx, "1")
+	require.NoError(t, err)
+	assert.True(t, proto.Equal(attachments, out.Attachments), "expected %v, got %v", attachments, out.Attachments)
+
+	// An update that does not name the attachments keeps them.
+	in.Attachments = nil
+	out, err = store.Update(ctx, in, "labels")
+	require.NoError(t, err)
+	assert.True(t, proto.Equal(attachments, out.Attachments), "expected %v, got %v", attachments, out.Attachments)
+	out, err = store.Update(ctx, in)
+	require.NoError(t, err)
+	assert.True(t, proto.Equal(attachments, out.Attachments), "expected %v, got %v", attachments, out.Attachments)
+
+	// Attachments without fields are kept as attachments: the runtime
+	// reported that there are none.
+	empty := &apitypes.SandboxAttachments{}
+	in.Attachments = empty
+	_, err = store.Update(ctx, in)
+	require.NoError(t, err)
+	out, err = store.Get(ctx, "1")
+	require.NoError(t, err)
+	assert.True(t, proto.Equal(empty, out.Attachments), "expected %v, got %v", empty, out.Attachments)
+
+	in.Attachments = attachments
+	_, err = store.Update(ctx, in, "attachments")
+	require.NoError(t, err)
+	in.Attachments = empty
+	_, err = store.Update(ctx, in, "attachments")
+	require.NoError(t, err)
+	out, err = store.Get(ctx, "1")
+	require.NoError(t, err)
+	assert.True(t, proto.Equal(empty, out.Attachments), "expected %v, got %v", empty, out.Attachments)
+
+	// Nil attachments remove them.
+	in.Attachments = nil
+	_, err = store.Update(ctx, in, "attachments")
+	require.NoError(t, err)
+	out, err = store.Get(ctx, "1")
+	require.NoError(t, err)
+	assert.Nil(t, out.Attachments)
 }

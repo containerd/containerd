@@ -354,6 +354,59 @@ imports = ["data1.toml", "data2.toml"]
 	}, out.Imports)
 }
 
+// https://github.com/containerd/containerd/issues/14696
+func TestLoadConfigWithDefaultImports(t *testing.T) {
+	tempDir := t.TempDir()
+	confDir := filepath.Join(tempDir, "conf.d")
+	require.NoError(t, os.Mkdir(confDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(confDir, "10-default.toml"), []byte(`root = "/from/default"`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "explicit.toml"), []byte(`root = "/from/explicit"`), 0o600))
+	defaultImports := []string{filepath.Join(confDir, "*.toml")}
+
+	for _, tc := range []struct {
+		name    string
+		config  string // empty means no config file
+		root    string
+		imports []string
+	}{
+		{
+			name:    "no config file",
+			root:    "/from/default",
+			imports: defaultImports,
+		},
+		{
+			name:    "config without imports",
+			config:  `root = "/from/config"`,
+			root:    "/from/default",
+			imports: defaultImports,
+		},
+		{
+			name:    "config with imports",
+			config:  `imports = ["explicit.toml"]`,
+			root:    "/from/explicit",
+			imports: []string{"explicit.toml"},
+		},
+		{
+			name:   "config with empty imports",
+			config: "root = \"/from/config\"\nimports = []",
+			root:   "/from/config",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var path string
+			if tc.config != "" {
+				path = filepath.Join(tempDir, "config.toml")
+				require.NoError(t, os.WriteFile(path, []byte(tc.config), 0o600))
+			}
+
+			out := Config{Version: version.ConfigVersion, Imports: defaultImports}
+			require.NoError(t, LoadConfig(t.Context(), path, &out))
+			assert.Equal(t, tc.root, out.Root)
+			assert.Equal(t, tc.imports, out.Imports)
+		})
+	}
+}
+
 func TestLoadConfigWithImportsWithHigerVersion(t *testing.T) {
 	data1 := `
 version = 2

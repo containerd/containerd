@@ -195,6 +195,11 @@ Imported files will overwrite simple fields like `int` or
 `string` (if not empty) and will append `array` and `map` fields.
 Imported files are also versioned, and the version can't be higher than
 the main config.
+If the main config does not set `imports`, it defaults to
+`["/etc/containerd/conf.d/*.toml"]` (on Windows,
+`%ProgramFiles%\containerd\conf.d\*.toml`), and these files are loaded even when
+the main config file does not exist. Set `imports = []` to load no additional
+files.
 
 **stream_processors**
 

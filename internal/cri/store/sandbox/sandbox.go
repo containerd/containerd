@@ -19,6 +19,7 @@ package sandbox
 import (
 	"sync"
 
+	apitypes "github.com/containerd/containerd/api/types"
 	"github.com/containerd/containerd/v2/internal/cri/store"
 	"github.com/containerd/containerd/v2/internal/cri/store/label"
 	"github.com/containerd/containerd/v2/internal/cri/store/stats"
@@ -46,6 +47,9 @@ type Sandbox struct {
 	Stats *stats.ContainerStats
 	// Endpoint is the sandbox endpoint, for task or streaming api connection
 	Endpoint Endpoint
+	// Attachments are the sandbox-level mounts and namespaces reported by the
+	// sandbox controller on start. They do not change afterwards.
+	Attachments *apitypes.SandboxAttachments
 }
 
 type Endpoint struct {

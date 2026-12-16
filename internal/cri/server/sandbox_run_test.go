@@ -18,14 +18,21 @@ package server
 
 import (
 	"context"
+	"maps"
 	"net"
+	goruntime "runtime"
 	"testing"
 
+	"github.com/containerd/errdefs"
 	"github.com/containerd/go-cni"
+	"github.com/containerd/typeurl/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
+	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/leases"
+	"github.com/containerd/containerd/v2/internal/cri/annotations"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 )
 
@@ -251,6 +258,166 @@ func TestRunPodSandboxCgroupnsOptions(t *testing.T) {
 				},
 			})
 			assert.ErrorContains(t, err, "cgroup namespace options must not be set for sandbox")
+		})
+	}
+}
+
+func TestRunPodSandboxNetworkIsolation(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		podNetwork  runtime.PodNetwork
+		hostNetwork bool
+	}{
+		{
+			name:       "isolated pod network",
+			podNetwork: runtime.PodNetwork_POD_NETWORK_ISOLATED,
+		},
+		{
+			name:       "default pod network",
+			podNetwork: runtime.PodNetwork_POD_NETWORK_DEFAULT,
+		},
+		{
+			name:        "isolated host network",
+			podNetwork:  runtime.PodNetwork_POD_NETWORK_ISOLATED,
+			hostNetwork: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			networkMode := runtime.NamespaceMode_POD
+			if test.hostNetwork {
+				networkMode = runtime.NamespaceMode_NODE
+			}
+			c := newTestCRIService()
+			resp, err := c.RunPodSandbox(context.Background(), &runtime.RunPodSandboxRequest{
+				Config: &runtime.PodSandboxConfig{
+					Metadata:   &runtime.PodSandboxMetadata{Name: "name", Uid: "uid", Namespace: "ns"},
+					PodNetwork: test.podNetwork,
+					Linux: &runtime.LinuxPodSandboxConfig{
+						SecurityContext: &runtime.LinuxSandboxSecurityContext{
+							NamespaceOptions: &runtime.NamespaceOption{
+								Network: networkMode,
+								// Stop at the next validation instead of allocating sandbox resources.
+								CgroupnsOptions: &runtime.CgroupNamespace{Mode: runtime.NamespaceMode_POD},
+							},
+						},
+					},
+					Windows: &runtime.WindowsPodSandboxConfig{
+						SecurityContext: &runtime.WindowsSandboxSecurityContext{
+							HostProcess: test.hostNetwork,
+						},
+					},
+				},
+			})
+			require.Nil(t, resp)
+			// Darwin treats all sandboxes as host-network sandboxes.
+			if goruntime.GOOS != "linux" && goruntime.GOOS != "darwin" &&
+				test.podNetwork == runtime.PodNetwork_POD_NETWORK_ISOLATED && !test.hostNetwork {
+				require.ErrorIs(t, err, errdefs.ErrNotImplemented)
+				assert.ErrorContains(t, err, "network-isolated pod sandboxes are not supported on "+goruntime.GOOS)
+			} else {
+				assert.ErrorContains(t, err, "cgroup namespace options must not be set for sandbox")
+			}
+		})
+	}
+}
+
+type fakeLeasesManager struct {
+	leases.Manager
+}
+
+func (f *fakeLeasesManager) Create(context.Context, ...leases.Opt) (leases.Lease, error) {
+	return leases.Lease{ID: "test-lease"}, nil
+}
+
+func (f *fakeLeasesManager) Delete(context.Context, leases.Lease, ...leases.DeleteOpt) error {
+	return nil
+}
+
+func TestSandboxAnnotations(t *testing.T) {
+	client, err := containerd.New("", containerd.WithServices(
+		containerd.WithLeasesService(&fakeLeasesManager{}),
+		containerd.WithSandboxStore(&fakeSandboxStore{}),
+	))
+	require.NoError(t, err)
+	defer client.Close()
+
+	config := &runtime.PodSandboxConfig{
+		Metadata: &runtime.PodSandboxMetadata{
+			Name:      "test-name",
+			Uid:       "test-uid",
+			Namespace: "test-ns",
+		},
+		LogDirectory: "/var/log/pods/test",
+		Annotations: map[string]string{
+			"dev.example.allowed":        "a",
+			"io.other.not-allowed":       "b",
+			annotations.SandboxID:        "spoofed-id",
+			annotations.SandboxImageName: "spoofed-image",
+			annotations.ContainerType:    annotations.ContainerTypeContainer,
+		},
+		// Use host networking to avoid setting up a network namespace.
+		Linux: &runtime.LinuxPodSandboxConfig{
+			SecurityContext: &runtime.LinuxSandboxSecurityContext{
+				NamespaceOptions: &runtime.NamespaceOption{Network: runtime.NamespaceMode_NODE},
+			},
+		},
+		Windows: &runtime.WindowsPodSandboxConfig{
+			SecurityContext: &runtime.WindowsSandboxSecurityContext{HostProcess: true},
+		},
+	}
+	original := maps.Clone(config.Annotations)
+	criAnnotations := map[string]string{
+		annotations.ContainerType:    annotations.ContainerTypeSandbox,
+		annotations.SandboxNamespace: "test-ns",
+		annotations.SandboxUID:       "test-uid",
+		annotations.SandboxName:      "test-name",
+		annotations.SandboxLogDir:    "/var/log/pods/test",
+	}
+
+	for _, test := range []struct {
+		desc           string
+		podAnnotations []string
+		wantPod        map[string]string
+	}{
+		{
+			desc: "only CRI annotations are passed without pod_annotations",
+		},
+		{
+			desc:           "pod annotations matching pod_annotations are passed",
+			podAnnotations: []string{"dev.example.*"},
+			wantPod:        map[string]string{"dev.example.allowed": "a"},
+		},
+		{
+			desc:           "pod annotations cannot replace CRI annotations",
+			podAnnotations: []string{"*"},
+			wantPod: map[string]string{
+				"dev.example.allowed":  "a",
+				"io.other.not-allowed": "b",
+			},
+		},
+	} {
+		t.Run(test.desc, func(t *testing.T) {
+			// Stop at CreateSandbox, before pulling the pause image or starting the sandbox.
+			service := &recordSandboxService{returnErr: errdefs.ErrNotImplemented}
+			c := newTestCRIService()
+			c.client = client
+			c.sandboxService = service
+			c.config.Runtimes = map[string]criconfig.Runtime{
+				"test": {Type: "runc", Sandboxer: "shim", PodAnnotations: test.podAnnotations},
+			}
+			_, err := c.RunPodSandbox(t.Context(), &runtime.RunPodSandboxRequest{Config: config, RuntimeHandler: "test"})
+			require.ErrorIs(t, err, errdefs.ErrNotImplemented)
+			require.NotEmpty(t, service.calledID)
+
+			expected := maps.Clone(criAnnotations)
+			expected[annotations.SandboxID] = service.calledID
+			maps.Copy(expected, test.wantPod)
+			assert.Equal(t, expected, service.createOpts.Annotations)
+
+			var podConfig runtime.PodSandboxConfig
+			require.NotNil(t, service.createOpts.Options)
+			require.NoError(t, typeurl.UnmarshalTo(service.createOpts.Options, &podConfig))
+			assert.Equal(t, original, podConfig.Annotations)
 		})
 	}
 }

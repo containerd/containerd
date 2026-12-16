@@ -22,7 +22,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os"
 
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/pkg/oci"
@@ -63,19 +62,12 @@ func LoadDefaultProfile(name string) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(os.Getenv("XDG_RUNTIME_DIR"), p.Name)
-	if err != nil {
+	var buf bytes.Buffer
+	if err := generate(p, &buf); err != nil {
 		return err
 	}
-	defer f.Close()
-	path := f.Name()
-	defer os.Remove(path)
-
-	if err := generate(p, f); err != nil {
-		return err
-	}
-	if err := load(path); err != nil {
-		return fmt.Errorf("load apparmor profile %s: %w", path, err)
+	if err := load(&buf); err != nil {
+		return fmt.Errorf("load apparmor profile %s: %w", name, err)
 	}
 	return nil
 }

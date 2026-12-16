@@ -72,3 +72,12 @@ func TestConfigCommandMissingFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigCommandEmptyExplicitPath(t *testing.T) {
+	for _, subcommand := range []string{"dump", "migrate"} {
+		t.Run(subcommand, func(t *testing.T) {
+			err := App().Run(t.Context(), []string{"containerd", "--config", "", "config", subcommand})
+			require.ErrorContains(t, err, "config path must not be empty")
+		})
+	}
+}
