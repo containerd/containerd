@@ -80,12 +80,12 @@ func (s *scanner) next() rune {
 
 	r, w := utf8.DecodeRuneInString(s.input[s.ppos:])
 	s.ppos += w
-	if r == utf8.RuneError {
-		if w > 0 {
-			s.error("rune error")
-			return tokenIllegal
-		}
+	if w == 0 {
 		return tokenEOF
+	}
+	if r == utf8.RuneError && w == 1 {
+		s.error("rune error")
+		return tokenIllegal
 	}
 
 	if r == 0 {

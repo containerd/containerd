@@ -318,6 +318,22 @@ func TestFilters(t *testing.T) {
 	}
 }
 
+func TestFilterReplacementCharacter(t *testing.T) {
+	const value = "abc\uFFFDxyz"
+	obj := AdapterFunc(func([]string) (string, bool) { return value, true })
+	for _, query := range []string{`labels.note=="` + value + `"`, `labels.note=="abc\uFFFDxyz"`} {
+		f, err := Parse(query)
+		if err != nil {
+			t.Errorf("Parse(%q): %v", query, err)
+		} else if !f.Match(obj) {
+			t.Errorf("%q did not match %q", query, value)
+		}
+	}
+	if _, err := Parse("labels.note==\"abc\xffxyz\""); err == nil {
+		t.Error("expected invalid UTF-8 to be rejected")
+	}
+}
+
 func TestOperatorStrings(t *testing.T) {
 	for _, testcase := range []struct {
 		op       operator
