@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
 	"github.com/containerd/typeurl/v2"
@@ -39,6 +40,7 @@ import (
 	apitypes "github.com/containerd/containerd/api/types"
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/containers"
+	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/internal/cri/annotations"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
@@ -139,6 +141,9 @@ func (c *criService) CreateContainer(ctx context.Context, r *runtime.CreateConta
 	containerdImage, err := c.toContainerdImage(ctx, image)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get image from containerd %q: %w", image.ID, err)
+	}
+	if configDesc, cfgErr := containerdImage.Config(ctx); cfgErr == nil && !images.IsConfigType(configDesc.MediaType) {
+		return nil, fmt.Errorf("image %q has unsupported container config media type %q; non-container artifacts must be mounted as image volumes: %w", config.GetImage().GetImage(), configDesc.MediaType, errdefs.ErrInvalidArgument)
 	}
 
 	span.SetAttributes(

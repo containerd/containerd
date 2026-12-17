@@ -151,3 +151,32 @@ func TestGetSupportedPlatform(t *testing.T) {
 	}
 
 }
+
+func TestGetSupportedPlatformsConfigTypes(t *testing.T) {
+	const configType = "application/vnd.example.config.v1+json"
+	supportedPlatforms := []unpack.Platform{
+		{Platform: platforms.DefaultStrict(), SnapshotterKey: defaults.DefaultSnapshotter},
+		{Platform: platforms.DefaultStrict(), SnapshotterKey: defaults.DefaultSnapshotter, ConfigType: configType},
+		{Platform: platforms.DefaultStrict(), SnapshotterKey: "other"},
+	}
+
+	// Every platform of the matched snapshotter is returned in the configured
+	// order, the unpacker chooses between them by config type.
+	sps := getSupportedPlatforms(t.Context(), transfer.UnpackConfiguration{Platform: platforms.DefaultSpec()}, supportedPlatforms)
+	if len(sps) != 2 || sps[0].ConfigType != "" || sps[1].ConfigType != configType {
+		t.Fatalf("Expect the two platforms of the default snapshotter, but got %+v", sps)
+	}
+	for _, sp := range sps {
+		if sp.SnapshotterKey != defaults.DefaultSnapshotter {
+			t.Fatalf("Expect SnapshotterKey %v, but got %v", defaults.DefaultSnapshotter, sp.SnapshotterKey)
+		}
+	}
+
+	sps = getSupportedPlatforms(t.Context(), transfer.UnpackConfiguration{
+		Platform:    platforms.DefaultSpec(),
+		Snapshotter: "missing",
+	}, supportedPlatforms)
+	if len(sps) != 0 {
+		t.Fatalf("Expect no match, but got %+v", sps)
+	}
+}

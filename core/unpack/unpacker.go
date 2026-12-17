@@ -275,14 +275,14 @@ func (u *Unpacker) Unpack(h images.Handler) images.Handler {
 
 			lock.Lock()
 			for _, nl := range nonLayers {
-				if images.IsConfigType(nl.MediaType) || configTypes[nl.MediaType] {
+				if isUnpackConfigType(nl.MediaType, configTypes) {
 					queuedLayers[nl.Digest] = append(queuedLayers[nl.Digest], manifestLayers)
 				}
 			}
 			lock.Unlock()
 
 			children = nonLayers
-		} else if images.IsConfigType(desc.MediaType) || configTypes[desc.MediaType] {
+		} else if isUnpackConfigType(desc.MediaType, configTypes) {
 			lock.Lock()
 			queued := queuedLayers[desc.Digest]
 			delete(queuedLayers, desc.Digest)
@@ -344,6 +344,10 @@ type unpackConfig struct {
 	RootFS ocispec.RootFS `json:"rootfs"`
 }
 
+func isUnpackConfigType(mediaType string, custom map[string]bool) bool {
+	return images.IsConfigType(mediaType) || images.IsModelPackConfigType(mediaType) || custom[mediaType]
+}
+
 type unpackStatus struct {
 	err     error
 	desc    ocispec.Descriptor
@@ -375,17 +379,33 @@ func (u *Unpacker) unpack(
 	ctx, layerSpan := tracing.StartSpan(ctx, tracing.Name(unpackSpanPrefix, "unpack"))
 	defer layerSpan.End()
 	unpackStart := time.Now()
-	p, err := content.ReadBlob(ctx, u.content, config)
-	if err != nil {
-		return err
-	}
+	var (
+		diffIDs     []digest.Digest
+		rootfsType  string
+		imgPlatform ocispec.Platform
+		anyPlatform bool
+		err         error
+	)
+	if images.IsModelPackConfigType(config.MediaType) {
+		diffIDs, err = images.RootFS(ctx, u.content, config)
+		if err != nil {
+			return fmt.Errorf("resolve model config rootfs: %w", err)
+		}
+		anyPlatform = true
+	} else {
+		p, err := content.ReadBlob(ctx, u.content, config)
+		if err != nil {
+			return err
+		}
 
-	var i unpackConfig
-	if err := json.Unmarshal(p, &i); err != nil {
-		return fmt.Errorf("unmarshal image config: %w", err)
+		var i unpackConfig
+		if err := json.Unmarshal(p, &i); err != nil {
+			return fmt.Errorf("unmarshal image config: %w", err)
+		}
+		diffIDs = i.RootFS.DiffIDs
+		rootfsType = i.RootFS.Type
+		imgPlatform = platforms.Normalize(i.Platform)
 	}
-
-	diffIDs := i.RootFS.DiffIDs
 	if len(layers) != len(diffIDs) {
 		return fmt.Errorf("number of layers and diffIDs don't match: %d != %d", len(layers), len(diffIDs))
 	}
@@ -393,18 +413,23 @@ func (u *Unpacker) unpack(
 	// TODO: Support multiple unpacks rather than just first match
 	var unpack *Platform
 
-	imgPlatform := platforms.Normalize(i.Platform)
 	for _, up := range u.platforms {
 		if up.ConfigType != "" && up.ConfigType != config.MediaType {
 			continue
 		}
 		// "layers" is only supported rootfs value for OCI images
-		if (up.ConfigType == "" || images.IsConfigType(up.ConfigType)) && i.RootFS.Type != "" && i.RootFS.Type != "layers" {
+		if (up.ConfigType == "" || images.IsConfigType(up.ConfigType)) && rootfsType != "" && rootfsType != "layers" {
 			continue
 		}
-		if up.Platform.Match(imgPlatform) {
-			unpack = up
-			break
+		if anyPlatform || up.Platform.Match(imgPlatform) {
+			// A platform configured for this config type is preferred
+			// over the first one which accepts any config type.
+			if unpack == nil || up.ConfigType != "" {
+				unpack = up
+			}
+			if up.ConfigType != "" {
+				break
+			}
 		}
 	}
 

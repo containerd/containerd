@@ -28,6 +28,7 @@ import (
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
+	modelspec "github.com/modelpack/model-spec/specs-go/v1"
 	digest "github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
@@ -179,7 +180,7 @@ func Manifest(ctx context.Context, provider content.Provider, image ocispec.Desc
 					return nil, nil
 				}
 
-				if desc.Platform == nil {
+				if desc.Platform == nil && !IsModelPackConfigType(manifest.Config.MediaType) {
 					imagePlatform, err := ConfigPlatform(ctx, provider, manifest.Config)
 					if err != nil {
 						return nil, err
@@ -187,7 +188,6 @@ func Manifest(ctx context.Context, provider content.Provider, image ocispec.Desc
 					if !platform.Match(imagePlatform) {
 						return nil, nil
 					}
-
 				}
 			}
 
@@ -407,7 +407,8 @@ func validateMediaType(b []byte, mt string) error {
 	return nil
 }
 
-// RootFS returns the unpacked diffids that make up and images rootfs.
+// RootFS returns the unpacked diffids that make up an image's rootfs
+// (or a ModelPack artifact's modelfs).
 //
 // These are used to verify that a set of layers unpacked to the expected
 // values.
@@ -417,15 +418,32 @@ func RootFS(ctx context.Context, provider content.Provider, configDesc ocispec.D
 		return nil, err
 	}
 
-	var config ocispec.Image
-	if err := json.Unmarshal(p, &config); err != nil {
-		return nil, err
+	switch configDesc.MediaType {
+	case modelspec.MediaTypeModelConfig:
+		var modelConfig modelspec.Model
+		if err := json.Unmarshal(p, &modelConfig); err != nil {
+			return nil, err
+		}
+		if modelConfig.ModelFS.Type != "" && modelConfig.ModelFS.Type != "layers" {
+			return nil, fmt.Errorf("unsupported modelfs type %q: %w", modelConfig.ModelFS.Type, errdefs.ErrInvalidArgument)
+		}
+		return modelConfig.ModelFS.DiffIDs, nil
+	default:
+		var config ocispec.Image
+		if err := json.Unmarshal(p, &config); err != nil {
+			return nil, err
+		}
+		return config.RootFS.DiffIDs, nil
 	}
-	return config.RootFS.DiffIDs, nil
 }
 
 // ConfigPlatform returns a normalized platform from an image manifest config.
 func ConfigPlatform(ctx context.Context, provider content.Provider, configDesc ocispec.Descriptor) (ocispec.Platform, error) {
+	switch configDesc.MediaType {
+	case modelspec.MediaTypeModelConfig:
+		return platforms.DefaultSpec(), nil
+	}
+
 	p, err := content.ReadBlob(ctx, provider, configDesc)
 	if err != nil {
 		return ocispec.Platform{}, err
