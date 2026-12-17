@@ -47,9 +47,6 @@ tar -C temp-go/ -xzf go1.27.5.linux-amd64.tar.gz
 mv temp-go/go/* /root/.go/
 cd $SRC/containerd
 
-printf "package client\nimport _ \"github.com/AdamKorcz/go-118-fuzz-build/testing\"\n" > client/registerfuzzdep.go
-go mod tidy
-
 cd "$(dirname "${BASH_SOURCE[0]}")"
 cd ../../
 
@@ -62,7 +59,9 @@ export CXXFLAGS="$CXXFLAGS -lresolv"
 # Change path of socket since OSS-fuzz does not grant access to /run
 sed -i 's/\/run\/containerd/\/tmp\/containerd/g' $SRC/containerd/defaults/defaults_unix.go
 
-compile_fuzzers '^func Fuzz.*testing\.F' compile_native_go_fuzzer vendor
+# compile_native_go_fuzzer_v2 renames _test.go files, which hides suffixes such
+# as _windows from Go. Those files need an explicit //go:build line.
+compile_fuzzers '^func Fuzz.*testing\.F' compile_native_go_fuzzer_v2 vendor
 compile_fuzzers '^func Fuzz.*data' compile_go_fuzzer '(vendor|Integ)'
 
 # The below fuzzers require more setup than the fuzzers above.
@@ -92,7 +91,7 @@ sed -i 's/\/run\/containerd-test/\/tmp\/containerd-test/g' $SRC/containerd/integ
 
 cd integration/client
 
-compile_fuzzers '^func FuzzInteg.*testing\.F' compile_native_go_fuzzer vendor
+compile_fuzzers '^func FuzzInteg.*testing\.F' compile_native_go_fuzzer_v2 vendor
 
 cp $SRC/containerd/contrib/fuzz/*.options $OUT/
 cp $SRC/containerd/contrib/fuzz/*.dict $OUT/

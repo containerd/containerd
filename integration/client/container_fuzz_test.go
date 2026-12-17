@@ -19,7 +19,6 @@ package client
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -39,7 +38,6 @@ const (
 	downloadLink   = "https://github.com/containerd/containerd/releases/download/v2.0.1/containerd-2.0.1-linux-amd64.tar.gz"
 	downloadPath   = "/tmp/containerd-2.0.1-linux-amd64.tar.gz"
 	downloadBinDir = "/tmp/containerd-binaries"
-	fuzzBinDir     = "/out/containerd-binaries"
 )
 
 var (
@@ -81,6 +79,12 @@ func downloadFile(filepath string, url string) (err error) {
 	return nil
 }
 
+// prependPath adds dir to the front of $PATH for the rest of the process.
+// T.Setenv can't do that, since it only lasts for one fuzz iteration.
+func prependPath(dir string) error {
+	return os.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+}
+
 // initInSteps() performs initialization in several steps
 // The reason for spreading the initialization out in
 // multiple steps is that each fuzz iteration can maximum
@@ -111,9 +115,9 @@ func initInSteps(t *testing.T) bool {
 	}
 	// Add binaries to $PATH:
 	if !haveChangedDownloadPATH {
-		oldPathEnv := os.Getenv("PATH")
-		newPathEnv := fmt.Sprintf("%s:%s", filepath.Join(downloadBinDir, "bin"), oldPathEnv)
-		t.Setenv("PATH", newPathEnv)
+		if err := prependPath(filepath.Join(downloadBinDir, "bin")); err != nil {
+			t.Fatalf("failed to update PATH: %v", err)
+		}
 		haveChangedDownloadPATH = true
 		return true
 	}
@@ -209,8 +213,9 @@ func deleteSocket() error {
 
 // updatePathEnv() creates an empty directory in which
 // the fuzzer will create the containerd socket.
-// updatePathEnv() furthermore adds "/out/containerd-binaries"
-// to $PATH, since the binaries are available there.
+// updatePathEnv() furthermore adds the containerd-binaries
+// directory next to the fuzzer to $PATH, since the binaries
+// are available there.
 func updatePathEnv() error {
 	// Create test dir for socket
 	err := os.MkdirAll(defaultState, 0777)
@@ -218,8 +223,14 @@ func updatePathEnv() error {
 		return err
 	}
 
+	// The fuzzer may run from a directory other than the one it was built in.
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+
 	oldPathEnv := os.Getenv("PATH")
-	newPathEnv := oldPathEnv + ":" + fuzzBinDir
+	newPathEnv := oldPathEnv + ":" + filepath.Join(filepath.Dir(exe), "containerd-binaries")
 
 	if ghWorkspace := os.Getenv("GITHUB_WORKSPACE"); ghWorkspace != "" {
 		// In `oss_fuzz_build.sh`, we build and install containerd binaries to
