@@ -5,7 +5,7 @@
 # lived test environment.
 Set-MpPreference -DisableRealtimeMonitoring:$true
 
-$PACKAGES= @{ mingw = "10.2.0"; git = ""; golang = "1.27.5"; make = ""; nssm = "" }
+$PACKAGES= @{ mingw = "15.2.0"; git = ""; golang = "1.27.5"; make = ""; nssm = "" }
 
 Write-Host "Downloading chocolatey package"
 curl.exe -L "https://packages.chocolatey.org/chocolatey.0.10.15.nupkg" -o 'c:\choco.zip'
@@ -31,7 +31,7 @@ foreach ($package in $PACKAGES.Keys) {
 Write-Host "Set up environment."
 
 $userGoBin = "${env:HOME}\go\bin"
-$path = ";c:\Program Files\Git\bin;c:\Program Files\Go\bin;${userGoBin};c:\containerd\bin"
+$path = ";c:\ProgramData\mingw64\mingw64\bin;c:\Program Files\Git\bin;c:\Program Files\Go\bin;${userGoBin};c:\containerd\bin"
 $env:PATH+=$path
 
 Write-Host $env:PATH
