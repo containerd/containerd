@@ -469,7 +469,10 @@ jobs:
       # Build the shim with tracing enabled, so that the integration suite
       # covers trace context propagation to runc and the OCI hooks.
       BUILDTAGS: shim_tracing
-      RUST_SHIM_VERSION: "0.2.0"
+      # 0.2.0 can lose the output of short-lived processes with a terminal.
+      # This commit has the fix. Go back to crates.io and --locked once it is
+      # released.
+      RUST_SHIM_REV: a3996bd800148553ae9440212fed5ce6dd33cab2
       RUST_TOOLCHAIN: "1.91"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -541,7 +544,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/rust-shim/bin
-          key: rust-shim-${{ matrix.os }}-${{ env.RUST_SHIM_VERSION }}-rust-${{ env.RUST_TOOLCHAIN }}
+          key: rust-shim-${{ matrix.os }}-${{ env.RUST_SHIM_REV }}-rust-${{ env.RUST_TOOLCHAIN }}
 
       - name: Install the Rust toolchain
         if: matrix.runtime == 'io.containerd.runc.v2-rs' && steps.rust-shim.outputs.cache-hit != 'true'
@@ -553,7 +556,7 @@ jobs:
         if: matrix.runtime == 'io.containerd.runc.v2-rs'
         run: |
           if [ "${{ steps.rust-shim.outputs.cache-hit }}" != "true" ]; then
-            cargo install containerd-runc-shim --version "$RUST_SHIM_VERSION" --locked --root "$RUNNER_TEMP/rust-shim"
+            cargo install containerd-runc-shim --git https://github.com/containerd/rust-extensions --rev "$RUST_SHIM_REV" --root "$RUNNER_TEMP/rust-shim"
           fi
           sudo install -D "$RUNNER_TEMP/rust-shim/bin/containerd-shim-runc-v2-rs" /usr/local/bin/
 
