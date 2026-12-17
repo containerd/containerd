@@ -167,7 +167,10 @@ func (s *Store) Get(id string) (Container, error) {
 func (s *Store) List() []Container {
 	s.lock.RLock()
 	defer s.lock.RUnlock()
-	var containers []Container
+	if len(s.containers) == 0 {
+		return nil
+	}
+	containers := make([]Container, 0, len(s.containers))
 	for _, c := range s.containers {
 		containers = append(containers, c)
 	}
