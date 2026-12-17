@@ -50,6 +50,11 @@ type Image interface {
 	// Unpack unpacks the image's content into a snapshot
 	Unpack(context.Context, string, ...UnpackOpt) error
 	// RootFS returns the unpacked diffids that make up images rootfs.
+	//
+	// Deprecated: The ChainID of RootFS only names the unpacked snapshot of an
+	// image whose layers all have an entry in rootfs.diff_ids and are all
+	// stacked, such as an image of tar layers. Use [images.Image.RootFSID] on
+	// Metadata to find the snapshot of any image.
 	RootFS(ctx context.Context) ([]digest.Digest, error)
 	// Size returns the total size of the image's packed resources.
 	Size(ctx context.Context) (int64, error)
@@ -138,6 +143,7 @@ type image struct {
 	i        images.Image
 	platform platforms.MatchComparer
 	diffIDs  []digest.Digest
+	rootID   digest.Digest
 
 	mu sync.Mutex
 }
@@ -166,12 +172,42 @@ func (i *image) RootFS(ctx context.Context) ([]digest.Digest, error) {
 	}
 
 	provider := i.client.ContentStore()
-	diffIDs, err := i.i.RootFS(ctx, provider, i.platform)
+	desc, err := i.i.Config(ctx, provider, i.platform)
+	if err != nil {
+		return nil, err
+	}
+	diffIDs, err := images.RootFS(ctx, provider, desc)
 	if err != nil {
 		return nil, err
 	}
 	i.diffIDs = diffIDs
 	return diffIDs, nil
+}
+
+// rootFSID returns the identifier of the image's unpacked root filesystem,
+// which names the snapshot that holds it.
+func (i *image) rootFSID(ctx context.Context) (digest.Digest, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.rootID != "" {
+		return i.rootID, nil
+	}
+
+	id, err := i.i.RootFSID(ctx, i.client.ContentStore(), i.platform)
+	if err != nil {
+		return "", err
+	}
+	i.rootID = id
+	return id, nil
+}
+
+// imageRootFSID returns the identifier of the unpacked root filesystem of i.
+func imageRootFSID(ctx context.Context, i Image) (digest.Digest, error) {
+	if img, ok := i.(*image); ok {
+		return img.rootFSID(ctx)
+	}
+	m := i.Metadata()
+	return m.RootFSID(ctx, i.ContentStore(), i.Platform())
 }
 
 func (i *image) Size(ctx context.Context) (int64, error) {
@@ -211,12 +247,12 @@ func (i *image) IsUnpacked(ctx context.Context, snapshotterName string) (bool, e
 		return false, err
 	}
 
-	diffs, err := i.RootFS(ctx)
+	chain, err := i.rootFSID(ctx)
 	if err != nil {
 		return false, err
 	}
 
-	if _, err := sn.Stat(ctx, identity.ChainID(diffs).String()); err != nil {
+	if _, err := sn.Stat(ctx, chain.String()); err != nil {
 		if errdefs.IsNotFound(err) {
 			return false, nil
 		}
