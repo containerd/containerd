@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	hcsshimannotations "github.com/Microsoft/hcsshim/pkg/annotations"
 	"github.com/containerd/log"
 	"github.com/containerd/nri"
 	v1 "github.com/containerd/nri/types/v1"
@@ -42,10 +43,24 @@ import (
 	"github.com/containerd/containerd/v2/pkg/deprecation"
 	"github.com/containerd/errdefs"
 	dockerref "github.com/distribution/reference"
+	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 )
 
 type CleanupErr struct {
 	error
+}
+
+func setWindowsReadyOnCreateAnnotation(spec *runtimespec.Spec, metadata sandboxstore.Metadata) {
+	if spec.Windows == nil {
+		return
+	}
+	delete(spec.Annotations, hcsshimannotations.WCOWReadyOnCreate)
+	if metadata.WindowsReadyOnCreate && metadata.NetNSPath != "" {
+		if spec.Annotations == nil {
+			spec.Annotations = make(map[string]string)
+		}
+		spec.Annotations[hcsshimannotations.WCOWReadyOnCreate] = "true"
+	}
 }
 
 // Start creates resources required for the sandbox and starts the sandbox.  If an error occurs, Start attempts to tear
@@ -136,6 +151,7 @@ func (c *Controller) Start(ctx context.Context, id string) (cin sandbox.Controll
 	if err != nil {
 		return cin, fmt.Errorf("failed to generate sandbox container spec: %w", err)
 	}
+	setWindowsReadyOnCreateAnnotation(spec, metadata)
 
 	logger := log.G(ctx)
 	if logger.Logger.IsLevelEnabled(log.DebugLevel) {
