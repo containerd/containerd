@@ -44,12 +44,13 @@ func init() {
 }
 
 type Store struct {
-	imageName     string
-	imageLabels   map[string]string
-	platforms     []ocispec.Platform
-	allMetadata   bool
-	labelMap      func(ocispec.Descriptor) []string
-	manifestLimit int
+	imageName             string
+	imageLabels           map[string]string
+	platforms             []ocispec.Platform
+	allMetadata           bool
+	labelMap              func(ocispec.Descriptor) []string
+	manifestLimit         int
+	discardUnpackedLayers bool
 
 	// extraReferences are used to store or lookup multiple references
 	extraReferences []Reference
@@ -113,6 +114,14 @@ func WithManifestLimit(limit int) StoreOpt {
 
 func WithAllMetadata(s *Store) {
 	s.allMetadata = true
+}
+
+// WithDiscardUnpackedLayers allows the garbage collector to remove layers
+// from the content store after they have been unpacked.
+func WithDiscardUnpackedLayers() StoreOpt {
+	return func(s *Store) {
+		s.discardUnpackedLayers = true
+	}
 }
 
 // WithNamedPrefix uses a named prefix to references images which only have a tag name
@@ -197,7 +206,12 @@ func (is *Store) ImageFilter(h images.HandlerFunc, cs content.Store) images.Hand
 	} else {
 		p = platforms.Ordered(is.platforms...)
 	}
-	h = images.SetChildrenMappedLabels(cs, h, is.labelMap)
+	labelMap := is.labelMap
+	if is.discardUnpackedLayers {
+		// Allow GC to clean layers up from the content store after unpacking
+		labelMap = images.ChildGCLabelsFilterLayers
+	}
+	h = images.SetChildrenMappedLabels(cs, h, labelMap)
 	if is.allMetadata {
 		// Filter manifests by platforms but allow to handle manifest
 		// and configuration for not-target platforms
@@ -391,13 +405,14 @@ func (is *Store) UnpackPlatforms() []transfer.UnpackConfiguration {
 
 func (is *Store) MarshalAny(context.Context, streaming.StreamCreator) (typeurl.Any, error) {
 	s := &transfertypes.ImageStore{
-		Name:            is.imageName,
-		Labels:          is.imageLabels,
-		ManifestLimit:   uint32(is.manifestLimit),
-		AllMetadata:     is.allMetadata,
-		Platforms:       types.OCIPlatformToProto(is.platforms),
-		ExtraReferences: referencesToProto(is.extraReferences),
-		Unpacks:         unpackToProto(is.unpacks),
+		Name:                  is.imageName,
+		Labels:                is.imageLabels,
+		ManifestLimit:         uint32(is.manifestLimit),
+		AllMetadata:           is.allMetadata,
+		DiscardUnpackedLayers: is.discardUnpackedLayers,
+		Platforms:             types.OCIPlatformToProto(is.platforms),
+		ExtraReferences:       referencesToProto(is.extraReferences),
+		Unpacks:               unpackToProto(is.unpacks),
 	}
 	return typeurl.MarshalAny(s)
 }
@@ -412,6 +427,7 @@ func (is *Store) UnmarshalAny(ctx context.Context, sm streaming.StreamGetter, a 
 	is.imageLabels = s.Labels
 	is.manifestLimit = int(s.ManifestLimit)
 	is.allMetadata = s.AllMetadata
+	is.discardUnpackedLayers = s.DiscardUnpackedLayers
 	is.platforms = types.OCIPlatformFromProto(s.Platforms)
 	is.extraReferences = referencesFromProto(s.ExtraReferences)
 	is.unpacks = unpackFromProto(s.Unpacks)

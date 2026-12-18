@@ -53132,7 +53132,7 @@ file: {
         owner: "googleapis"
         repository: "googleapis"
       }
-      commit: "c17df5b2beca46928cc87d5656bd5343"
+      commit: "8ac61b9e502343289c8c42b17aa5b245"
     }
     is_syntax_unspecified: false
   }
@@ -74737,6 +74737,13 @@ file: {
       json_name: "extraReferences"
     }
     field: {
+      name: "discard_unpacked_layers"
+      number: 7
+      label: LABEL_OPTIONAL
+      type: TYPE_BOOL
+      json_name: "discardUnpackedLayers"
+    }
+    field: {
       name: "unpacks"
       number: 10
       label: LABEL_REPEATED
@@ -74828,7 +74835,7 @@ file: {
     location: {
       span: 16
       span: 0
-      span: 81
+      span: 85
       span: 1
     }
     location: {
@@ -74869,7 +74876,7 @@ file: {
       path: 0
       span: 24
       span: 0
-      span: 42
+      span: 46
       span: 1
     }
     location: {
@@ -75144,28 +75151,18 @@ file: {
       path: 6
       span: 41
       span: 2
-      span: 44
-      leading_detached_comments: " Unpack Configuration, multiple allowed\n"
+      span: 35
+      leading_comments: " discard_unpacked_layers allows the garbage collector to remove layer\n content from the content store after it has been unpacked.\n"
     }
     location: {
       path: 4
       path: 0
       path: 2
       path: 6
-      path: 4
+      path: 5
       span: 41
       span: 2
-      span: 10
-    }
-    location: {
-      path: 4
-      path: 0
-      path: 2
-      path: 6
-      path: 6
-      span: 41
-      span: 11
-      span: 30
+      span: 6
     }
     location: {
       path: 4
@@ -75174,8 +75171,8 @@ file: {
       path: 6
       path: 1
       span: 41
-      span: 31
-      span: 38
+      span: 7
+      span: 30
     }
     location: {
       path: 4
@@ -75184,22 +75181,72 @@ file: {
       path: 6
       path: 3
       span: 41
+      span: 33
+      span: 34
+    }
+    location: {
+      path: 4
+      path: 0
+      path: 2
+      path: 7
+      span: 45
+      span: 2
+      span: 44
+      leading_detached_comments: " Unpack Configuration, multiple allowed\n"
+    }
+    location: {
+      path: 4
+      path: 0
+      path: 2
+      path: 7
+      path: 4
+      span: 45
+      span: 2
+      span: 10
+    }
+    location: {
+      path: 4
+      path: 0
+      path: 2
+      path: 7
+      path: 6
+      span: 45
+      span: 11
+      span: 30
+    }
+    location: {
+      path: 4
+      path: 0
+      path: 2
+      path: 7
+      path: 1
+      span: 45
+      span: 31
+      span: 38
+    }
+    location: {
+      path: 4
+      path: 0
+      path: 2
+      path: 7
+      path: 3
+      span: 45
       span: 41
       span: 43
     }
     location: {
       path: 4
       path: 1
-      span: 44
+      span: 48
       span: 0
-      span: 51
+      span: 55
       span: 1
     }
     location: {
       path: 4
       path: 1
       path: 1
-      span: 44
+      span: 48
       span: 8
       span: 27
     }
@@ -75208,7 +75255,7 @@ file: {
       path: 1
       path: 2
       path: 0
-      span: 47
+      span: 51
       span: 2
       span: 30
       leading_comments: " platform is the platform to unpack for, used for resolving manifest and snapshotter\n if not provided\n"
@@ -75219,7 +75266,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 47
+      span: 51
       span: 2
       span: 16
     }
@@ -75229,7 +75276,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 47
+      span: 51
       span: 17
       span: 25
     }
@@ -75239,7 +75286,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 47
+      span: 51
       span: 28
       span: 29
     }
@@ -75248,7 +75295,7 @@ file: {
       path: 1
       path: 2
       path: 1
-      span: 50
+      span: 54
       span: 2
       span: 25
       leading_comments: " snapshotter to unpack to, if not provided default for platform shoudl be used\n"
@@ -75259,7 +75306,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 50
+      span: 54
       span: 2
       span: 8
     }
@@ -75269,7 +75316,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 50
+      span: 54
       span: 9
       span: 20
     }
@@ -75279,16 +75326,16 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 50
+      span: 54
       span: 23
       span: 24
     }
     location: {
       path: 4
       path: 2
-      span: 54
+      span: 58
       span: 0
-      span: 81
+      span: 85
       span: 1
       leading_comments: " ImageReference is used to create or find a reference for an image\n"
     }
@@ -75296,7 +75343,7 @@ file: {
       path: 4
       path: 2
       path: 1
-      span: 54
+      span: 58
       span: 8
       span: 22
     }
@@ -75305,7 +75352,7 @@ file: {
       path: 2
       path: 2
       path: 0
-      span: 55
+      span: 59
       span: 2
       span: 18
     }
@@ -75315,7 +75362,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 55
+      span: 59
       span: 2
       span: 8
     }
@@ -75325,7 +75372,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 55
+      span: 59
       span: 9
       span: 13
     }
@@ -75335,7 +75382,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 55
+      span: 59
       span: 16
       span: 17
     }
@@ -75344,7 +75391,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 61
+      span: 65
       span: 2
       span: 21
       leading_comments: " is_prefix determines whether the Name should be considered\n a prefix (without tag or digest).\n For lookup, this may allow matching multiple tags.\n For store, this must have a tag or digest added.\n"
@@ -75355,7 +75402,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 61
+      span: 65
       span: 2
       span: 6
     }
@@ -75365,7 +75412,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 61
+      span: 65
       span: 7
       span: 16
     }
@@ -75375,7 +75422,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 61
+      span: 65
       span: 19
       span: 20
     }
@@ -75384,7 +75431,7 @@ file: {
       path: 2
       path: 2
       path: 2
-      span: 66
+      span: 70
       span: 2
       span: 27
       leading_comments: " allow_overwrite allows overwriting or ignoring the name if\n another reference is provided (such as through an annotation).\n Only used if IsPrefix is true.\n"
@@ -75395,7 +75442,7 @@ file: {
       path: 2
       path: 2
       path: 5
-      span: 66
+      span: 70
       span: 2
       span: 6
     }
@@ -75405,7 +75452,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 66
+      span: 70
       span: 7
       span: 22
     }
@@ -75415,7 +75462,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 66
+      span: 70
       span: 25
       span: 26
     }
@@ -75424,7 +75471,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 72
+      span: 76
       span: 2
       span: 22
       leading_comments: " add_digest adds the manifest digest to the reference.\n For lookup, this allows matching tags with any digest.\n For store, this allows adding the digest to the name.\n Only used if IsPrefix is true.\n"
@@ -75435,7 +75482,7 @@ file: {
       path: 2
       path: 3
       path: 5
-      span: 72
+      span: 76
       span: 2
       span: 6
     }
@@ -75445,7 +75492,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 72
+      span: 76
       span: 7
       span: 17
     }
@@ -75455,7 +75502,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 72
+      span: 76
       span: 20
       span: 21
     }
@@ -75464,7 +75511,7 @@ file: {
       path: 2
       path: 2
       path: 4
-      span: 80
+      span: 84
       span: 2
       span: 29
       leading_comments: " skip_named_digest only considers digest references which do not\n have a non-digested named reference.\n For lookup, this will deduplicate digest references when there is a named match.\n For store, this only adds this digest reference when there is no matching full\n name reference from the prefix.\n Only used if IsPrefix is true.\n"
@@ -75475,7 +75522,7 @@ file: {
       path: 2
       path: 4
       path: 5
-      span: 80
+      span: 84
       span: 2
       span: 6
     }
@@ -75485,7 +75532,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 80
+      span: 84
       span: 7
       span: 24
     }
@@ -75495,7 +75542,7 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 80
+      span: 84
       span: 27
       span: 28
     }

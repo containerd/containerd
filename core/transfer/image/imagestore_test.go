@@ -19,12 +19,15 @@ package image
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/containerd/containerd/v2/core/images"
+	"github.com/containerd/containerd/v2/core/images/imagetest"
 	"github.com/containerd/errdefs"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -421,6 +424,119 @@ func TestLookup(t *testing.T) {
 				if imageNames[i] != testCase.Expected[i] {
 					t.Fatalf("unexpected images:\n\t%v\nexpected:\n\t%v", imageNames, testCase.Expected)
 				}
+			}
+		})
+	}
+}
+
+func TestStoreDiscardUnpackedLayers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []StoreOpt
+		want bool
+	}{
+		{
+			name: "disabled",
+		},
+		{
+			name: "enabled",
+			opts: []StoreOpt{WithDiscardUnpackedLayers()},
+			want: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewStore("registry.io/test:latest", tc.opts...)
+			a, err := s.MarshalAny(context.Background(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var got Store
+			if err := got.UnmarshalAny(context.Background(), nil, a); err != nil {
+				t.Fatal(err)
+			}
+			if got.discardUnpackedLayers != tc.want {
+				t.Fatalf("discardUnpackedLayers = %v, want %v", got.discardUnpackedLayers, tc.want)
+			}
+		})
+	}
+}
+
+// TestImageFilterDiscardUnpackedLayers verifies the GC label map selected by
+// ImageFilter. By default all children of an image are referenced so they are
+// retained by the garbage collector. With discard unpacked layers enabled, layer
+// references are omitted so layers may be collected after unpacking, while
+// config and manifest references remain.
+func TestImageFilterDiscardUnpackedLayers(t *testing.T) {
+	const (
+		configRefPrefix   = "containerd.io/gc.ref.content.config"
+		manifestRefPrefix = "containerd.io/gc.ref.content.m."
+		layerRefPrefix    = "containerd.io/gc.ref.content.l."
+	)
+
+	for _, tc := range []struct {
+		name          string
+		opts          []StoreOpt
+		wantLayerRefs bool
+	}{
+		{
+			name:          "default retains layer references",
+			wantLayerRefs: true,
+		},
+		{
+			name: "discard unpacked layers omits layer references",
+			opts: []StoreOpt{WithDiscardUnpackedLayers()},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			cs := imagetest.NewContentStore(ctx, t)
+
+			config := cs.JSONObject(ocispec.MediaTypeImageConfig, ocispec.Image{})
+			layer := cs.RandomBlob(ocispec.MediaTypeImageLayer, 32)
+			manifest := cs.Manifest(config, layer)
+			index := cs.Index(manifest)
+
+			filter := NewStore("registry.io/test:latest", tc.opts...).ImageFilter(images.ChildrenHandler(cs.Store), cs.Store)
+			if err := images.Dispatch(ctx, filter, nil, index.Descriptor); err != nil {
+				t.Fatal(err)
+			}
+
+			// The index references its manifest. This must be retained in both
+			// modes so the image can still be resolved by digest.
+			indexInfo, err := cs.Info(ctx, index.Descriptor.Digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := indexInfo.Labels[manifestRefPrefix+"0"]; got != manifest.Descriptor.Digest.String() {
+				t.Fatalf("index manifest reference = %q, want %q", got, manifest.Descriptor.Digest)
+			}
+
+			// The manifest references its config. This must also be retained in
+			// both modes.
+			manifestInfo, err := cs.Info(ctx, manifest.Descriptor.Digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := manifestInfo.Labels[configRefPrefix]; got != config.Descriptor.Digest.String() {
+				t.Fatalf("manifest config reference = %q, want %q", got, config.Descriptor.Digest)
+			}
+
+			var layerRefs []string
+			for key, value := range manifestInfo.Labels {
+				if strings.HasPrefix(key, layerRefPrefix) {
+					layerRefs = append(layerRefs, key+"="+value)
+				}
+			}
+			sort.Strings(layerRefs)
+
+			if tc.wantLayerRefs {
+				want := []string{layerRefPrefix + "0=" + layer.Descriptor.Digest.String()}
+				if !slices.Equal(layerRefs, want) {
+					t.Fatalf("manifest layer references = %v, want %v", layerRefs, want)
+				}
+			} else if len(layerRefs) != 0 {
+				t.Fatalf("manifest has unexpected layer references: %v", layerRefs)
 			}
 		})
 	}

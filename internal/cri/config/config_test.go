@@ -403,11 +403,11 @@ func TestCheckLocalImagePullConfigs(t *testing.T) {
 			expectLocalPull: true,
 		},
 		{
-			name: "DiscardUnpackedLayers triggers local pull",
+			name: "DiscardUnpackedLayers doesn't trigger local pull",
 			imageConfigFn: func(ic *ImageConfig) {
 				ic.DiscardUnpackedLayers = true
 			},
-			expectLocalPull: true,
+			expectLocalPull: false,
 		},
 		{
 			name: "Registry.Mirrors triggers local pull",
