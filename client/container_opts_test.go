@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/containerd/containerd/api/types/runc/options"
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/opencontainers/go-digest"
@@ -76,4 +77,13 @@ func TestWithImageConfigLabels(t *testing.T) {
 	// labels in the namespaces reserved for containerd and the CRI plugin
 	// are not copied from the image config
 	assert.Equal(t, map[string]string{"foo": "bar"}, c.Labels)
+}
+
+func TestWithCheckpointTaskMarshalError(t *testing.T) {
+	// A Unix path may contain bytes that a protobuf string cannot encode.
+	opts := &options.CheckpointOptions{ImagePath: "/tmp/checkpoint-\xff"}
+	index := &ocispec.Index{}
+	err := WithCheckpointTask(t.Context(), &Client{}, &containers.Container{ID: "test"}, index, opts)
+	require.Error(t, err)
+	assert.Empty(t, index.Manifests)
 }
