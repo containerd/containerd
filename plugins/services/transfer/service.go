@@ -30,11 +30,13 @@ import (
 	"github.com/containerd/typeurl/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/containerd/containerd/v2/core/streaming"
 	"github.com/containerd/containerd/v2/core/transfer"
+	"github.com/containerd/containerd/v2/core/transfer/archive"
 	tplugins "github.com/containerd/containerd/v2/core/transfer/plugins"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	ptypes "github.com/containerd/containerd/v2/pkg/protobuf/types"
@@ -134,6 +136,11 @@ func (s *service) Transfer(ctx context.Context, req *transferapi.TransferRequest
 
 	for _, t := range s.transferrers {
 		if err := t.Transfer(ctx, src, dst, transferOpts...); err == nil {
+			if _, ok := dst.(*archive.ImageExportStream); ok {
+				if err := grpc.SetTrailer(ctx, metadata.Pairs(archive.ExportCompletionTrailer, "true")); err != nil {
+					return nil, err
+				}
+			}
 			return empty, nil
 		} else if !errdefs.IsNotImplemented(err) {
 			return nil, errgrpc.ToGRPC(err)
