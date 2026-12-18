@@ -95,6 +95,42 @@ version = 2
 
 See [here](https://github.com/containerd/containerd/blob/main/docs/snapshotters) for other supported snapshotters.
 
+#### Snapshotter cache usage
+
+The `ImageFsInfo` CRI call reports the usage of the image filesystem as the sum
+of the usage of all snapshots. Some snapshotters, in particular lazy-pulling
+ones, also keep data on the image filesystem outside of snapshot directories
+(for example a chunk or blob cache). That data is not part of any snapshot, so
+it is not reported by default. kubelet detects disk pressure and sizes image
+garbage collection from the filesystem's capacity and available bytes, not
+from this figure; the reported usage feeds the node summary and image
+filesystem metrics, where the cache bytes are missing today.
+
+A snapshotter can report that data by implementing the optional
+`snapshots.CacheUsager` interface. When `include_snapshotter_cache_usage` is
+enabled, the reported size and inode count are added to the `ImageFsInfo` entry
+of that snapshotter:
+```toml
+version = 3
+[plugins.'io.containerd.cri.v1.images']
+  include_snapshotter_cache_usage = true
+```
+
+The option changes reporting only. Nothing in containerd releases these
+caches: the optional `snapshots.Pruner` interface lets a snapshotter offer a
+way to do so, but no containerd component calls it yet, and kubelet reclaims
+image filesystem space by removing unused images, which does not touch them.
+The option is disabled by default because it changes what `UsedBytes` means
+(snapshots only today, snapshots plus cache when enabled) for consumers that
+compare it with image sizes, and because the extra bytes cannot be reclaimed
+through kubelet yet. Enable it where the more complete figure is wanted and
+the snapshotter's cache is bounded or reclaimed by other means.
+
+Only snapshotters running inside the containerd process can report cache
+usage at the moment. Proxy snapshotters (stargz, SOCI, Nydus) are reached
+over the snapshots gRPC service, which has no cache usage call yet, so
+enabling the option has no effect for them until that call exists.
+
 ### Runtime classes
 
 The following example registers custom runtimes into containerd:
@@ -254,6 +290,7 @@ version = 3
     image_pull_progress_timeout = '5m0s'
     image_pull_with_sync_fs = false
     stats_collect_period = 10
+    include_snapshotter_cache_usage = false
     use_local_image_pull = false
 
     [plugins.'io.containerd.cri.v1.images'.pinned_images]

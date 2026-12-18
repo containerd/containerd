@@ -158,6 +158,7 @@ func NewService(config criconfig.ImageConfig, options *CRIImageServiceOptions) (
 		svc.snapshotStore,
 		options.Snapshotters,
 		time.Duration(svc.config.StatsCollectPeriod)*time.Second,
+		svc.config.IncludeSnapshotterCacheUsage,
 	)
 	snapshotsSyncer.start()
 

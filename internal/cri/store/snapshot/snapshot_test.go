@@ -106,3 +106,21 @@ func TestSnapshotStore(t *testing.T) {
 	assert.Equal(Snapshot{}, sn)
 	assert.Equal(errdefs.ErrNotFound, err)
 }
+
+func TestSnapshotStoreCacheUsage(t *testing.T) {
+	assert := assertlib.New(t)
+	s := NewStore()
+	assert.Empty(s.ListCacheUsage())
+
+	usage := CacheUsage{Size: 4096, Inodes: 7, Timestamp: 1}
+	s.SetCacheUsage("lazy", usage)
+	usages := s.ListCacheUsage()
+	assert.Equal(map[string]CacheUsage{"lazy": usage}, usages)
+
+	// The returned map is a copy.
+	delete(usages, "lazy")
+	assert.Len(s.ListCacheUsage(), 1)
+
+	s.DeleteCacheUsage("lazy")
+	assert.Empty(s.ListCacheUsage())
+}
