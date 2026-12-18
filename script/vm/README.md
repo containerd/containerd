@@ -11,7 +11,7 @@ and can be used with other VM environments too.
 ```bash
 # Boot a plain VM. template:almalinux-8, -9, and -10 are tested too.
 # --plain keeps the guest pristine (no guest agent, no mounts, no port forwards).
-limactl start --plain --name=default --cpus=2 --memory=4 --disk=60 template:fedora-44
+limactl start --plain --name=default --cpus=2 --memory=4 --disk=60 template:fedora
 
 # Copy the source tree into the guest.
 limactl cp -r . default:containerd
