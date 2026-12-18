@@ -36,6 +36,7 @@ import (
 	"github.com/containerd/containerd/v2/pkg/progress"
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
+	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/urfave/cli/v3"
@@ -461,11 +462,17 @@ func prefixes(index, length int) (prefix string, childPrefix string) {
 }
 
 func displayName(name string) string {
-	parts := strings.Split(name, "-")
-	for i := range parts {
-		parts[i] = shortenName(parts[i])
+	// Progress names from MakeRefKey use the form "<prefix>-<digest>"
+	// (e.g. "manifest-sha256:abc…"). Only split when the remainder is a
+	// valid digest, so image references containing dashes (e.g.
+	// "quay.io/calico/kube-controllers:v3.30.6" or
+	// "registry.example/foo-sha256:latest") are left untouched.
+	if prefix, rest, ok := strings.Cut(name, "-"); ok {
+		if _, err := digest.Parse(rest); err == nil {
+			return prefix + " " + shortenName(rest)
+		}
 	}
-	return strings.Join(parts, " ")
+	return shortenName(name)
 }
 
 func shortenName(name string) string {
