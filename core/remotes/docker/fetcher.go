@@ -216,13 +216,6 @@ type dockerFetcher struct {
 	*dockerBase
 }
 
-func stripSensitiveHeadersForExternalURLs(h http.Header) {
-	h.Del("Authorization")
-	h.Del("Proxy-Authorization")
-	h.Del("Cookie")
-	h.Del("Cookie2")
-}
-
 func effectivePort(u *url.URL) string {
 	if port := u.Port(); port != "" {
 		return port
@@ -290,6 +283,10 @@ func matchingRegistryHost(u *url.URL, refHost string, hosts []RegistryHost, excl
 	return RegistryHost{}, false
 }
 
+func sameOrigin(a, b *url.URL) bool {
+	return equalASCIIFold(a.Scheme, b.Scheme) && equalASCIIFold(a.Hostname(), b.Hostname()) && effectivePort(a) == effectivePort(b)
+}
+
 func (r dockerFetcher) Fetch(ctx context.Context, desc ocispec.Descriptor) (io.ReadCloser, error) {
 	ctx = log.WithLogger(ctx, log.G(ctx).WithField("digest", desc.Digest))
 	if desc.Size < 0 {
@@ -347,7 +344,7 @@ func (r dockerFetcher) Fetch(ctx context.Context, desc ocispec.Descriptor) (io.R
 				}
 				req := r.request(host, http.MethodGet)
 				if !sameOrigin {
-					stripSensitiveHeadersForExternalURLs(req.header)
+					req.stripExternalHeaders(req.header)
 				}
 				req.path = u.EscapedPath()
 				if u.RawQuery != "" {
@@ -440,11 +437,7 @@ func (r dockerFetcher) createGetReq(ctx context.Context, host RegistryHost, last
 		return nil, 0, err
 	}
 
-	if mediatype == "" {
-		headReq.header.Set("Accept", "*/*")
-	} else {
-		headReq.header.Set("Accept", strings.Join([]string{mediatype, `*/*`}, ", "))
-	}
+	headReq.setMediaType(mediatype)
 
 	headResp, err := headReq.doWithRetries(ctx, lastHost)
 	if err != nil {
@@ -564,7 +557,7 @@ func (r dockerFetcher) open(ctx context.Context, req *request, mediatype string,
 		WithField("offset", offset).
 		Debug("fetching layer")
 	req.setMediaType(mediatype)
-	req.header.Set("Accept-Encoding", "zstd;q=1.0, gzip;q=0.8, deflate;q=0.5")
+	req.setHeader("Accept-Encoding", "zstd;q=1.0, gzip;q=0.8, deflate;q=0.5")
 	if parallelism > 1 || offset > 0 {
 		req.setOffset(offset)
 	}

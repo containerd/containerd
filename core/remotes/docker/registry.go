@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -94,6 +95,27 @@ func (h RegistryHost) isProxy(refhost string) bool {
 // RegistryHosts fetches the registry hosts for a given namespace,
 // provided by the host component of an distribution image reference.
 type RegistryHosts func(string) ([]RegistryHost, error)
+
+func cacheRegistryHosts(hosts RegistryHosts) RegistryHosts {
+	var (
+		mu        sync.Mutex
+		namespace string
+		cached    []RegistryHost
+		loaded    bool
+	)
+	return func(host string) ([]RegistryHost, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if loaded && host == namespace {
+			return cached, nil
+		}
+		result, err := hosts(host)
+		if !loaded && err == nil {
+			namespace, cached, loaded = host, result, true
+		}
+		return result, err
+	}
+}
 
 // Registries joins multiple registry configuration functions, using the same
 // order as provided within the arguments. When an empty registry configuration

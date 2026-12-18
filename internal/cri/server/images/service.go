@@ -26,6 +26,7 @@ import (
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/images"
+	registrydocker "github.com/containerd/containerd/v2/core/remotes/docker"
 	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/core/transfer"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
@@ -95,6 +96,7 @@ type CRIImageService struct {
 	// transferPolicyMode is the destination policy mode exported by the
 	// transfer plugin for transfer-service pulls.
 	transferPolicyMode netpolicy.Mode
+	authCache          *registrydocker.AuthCache
 	// unpackDuplicationSuppressor is used to make sure that there is only
 	// one in-flight fetch request or unpack handler for a given descriptor's
 	// or chain ID.
@@ -156,6 +158,7 @@ func NewService(config criconfig.ImageConfig, options *CRIImageServiceOptions) (
 		snapshotStore:               snapshotstore.NewStore(),
 		transferrer:                 options.Transferrer,
 		transferPolicyMode:          options.TransferDestinationPolicyMode,
+		authCache:                   registrydocker.NewAuthCache(),
 		unpackDuplicationSuppressor: kmutex.New(),
 		downloadLimiter:             downloadLimiter,
 	}

@@ -64,6 +64,41 @@ func TestRequestFieldsOmitCredentialHeaders(t *testing.T) {
 	assert.Equal(t, headers, req.Header)
 }
 
+func TestStripExternalHeaders(t *testing.T) {
+	resolver := NewResolver(ResolverOptions{Headers: http.Header{
+		"x-resolver-header": {"example"},
+		"Accept":            {"application/json"},
+		"Range":             {"bytes=0-"},
+	}}).(*dockerResolver)
+	base, err := resolver.resolveDockerBase("registry.example/test:latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := base.request(RegistryHost{Header: http.Header{"X-Host-Header": {"example"}}}, http.MethodGet)
+	h := http.Header{
+		"X-Resolver-Header": {"example"},
+		"x-host-header":     {"example"},
+		"Accept":            {"application/json"},
+		"Cookie2":           {"example"},
+		"range":             {"bytes=0-"},
+		"Range":             {"bytes=0-"},
+	}
+	req.stripExternalHeaders(h)
+	assert.Empty(t, h)
+
+	req.setOffset(42)
+	req.setMediaType(ocispec.MediaTypeImageManifest)
+	clone := req.clone()
+	clone.setOffset(84)
+	for r, offset := range map[*request]string{req: "bytes=42-", clone: "bytes=84-"} {
+		h := r.header.Clone()
+		r.stripExternalHeaders(h)
+		assert.Equal(t, offset, h.Get("Range"))
+		assert.Equal(t, ocispec.MediaTypeImageManifest+", */*", h.Get("Accept"))
+		assert.Empty(t, h.Get("X-Host-Header"))
+	}
+}
+
 func TestResponseFieldsOmitCookieHeaders(t *testing.T) {
 	resp := &http.Response{
 		Status: "200 OK",
