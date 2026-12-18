@@ -32,6 +32,7 @@ import (
 
 	"github.com/containerd/containerd/v2/pkg/archive/tartest"
 	"github.com/containerd/continuity/tarconv"
+	"github.com/containerd/errdefs"
 	goerofs "github.com/erofs/go-erofs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,8 +56,8 @@ func TestFSMountsLast(t *testing.T) {
 	}
 
 	mounts := []mount.Mount{
-		{Type: "bind", Source: dir1, Target: "/mnt/dir1"},
-		{Type: "bind", Source: dir2, Target: "/mnt/dir2"},
+		{Type: "bind", Source: dir1},
+		{Type: "bind", Source: dir2},
 	}
 
 	// Should pick the last one (dir2)
@@ -71,6 +72,39 @@ func TestFSMountsLast(t *testing.T) {
 	}
 	if _, err := fs.Open("f1"); err == nil {
 		t.Error("expected NOT to find f1 (should only have dir2)")
+	}
+}
+
+func TestFSMountsChildTarget(t *testing.T) {
+	tmp := t.TempDir()
+	root := filepath.Join(tmp, "root")
+	child := filepath.Join(tmp, "child")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "etc"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "etc", "passwd"), []byte("root\n"), 0644))
+	require.NoError(t, os.Mkdir(child, 0755))
+
+	// Only "" and "/" are the root; anything else falls back, even if it might
+	// resolve to the root (e.g. "/link/.." through a symlink).
+	for _, target := range []string{"/data", "/link/..", "/."} {
+		v, err := fsview.FSMounts([]mount.Mount{
+			{Type: "bind", Source: root},
+			{Type: "bind", Source: child, Target: target, Options: []string{"rbind", "ro"}},
+		})
+		assert.Nil(t, v, target)
+		require.ErrorIs(t, err, errdefs.ErrNotImplemented, target)
+	}
+
+	// A last mount targeting "/" is still the root.
+	for _, target := range []string{"", "/"} {
+		v, err := fsview.FSMounts([]mount.Mount{
+			{Type: "bind", Source: child},
+			{Type: "bind", Source: root, Target: target},
+		})
+		require.NoError(t, err)
+		data, err := fs.ReadFile(v, "etc/passwd")
+		v.Close()
+		require.NoError(t, err)
+		assert.Equal(t, "root\n", string(data))
 	}
 }
 
