@@ -23,6 +23,7 @@ import (
 	"sync"
 
 	api "github.com/containerd/containerd/api/services/content/v1"
+	"github.com/containerd/errdefs"
 	"github.com/containerd/errdefs/pkg/errgrpc"
 	"github.com/containerd/log"
 	digest "github.com/opencontainers/go-digest"
@@ -445,6 +446,18 @@ func (s *service) Write(session api.Content_WriteServer) (err error) {
 
 func (s *service) Abort(ctx context.Context, req *api.AbortRequest) (*ptypes.Empty, error) {
 	if err := s.store.Abort(ctx, req.Ref); err != nil {
+		return nil, errgrpc.ToGRPC(err)
+	}
+
+	return empty, nil
+}
+
+func (s *service) Cleanup(ctx context.Context, req *api.CleanupRequest) (*ptypes.Empty, error) {
+	c, ok := s.store.(content.Cleaner)
+	if !ok {
+		return nil, errgrpc.ToGRPC(fmt.Errorf("content store does not support cleanup: %w", errdefs.ErrNotImplemented))
+	}
+	if err := c.Cleanup(ctx); err != nil {
 		return nil, errgrpc.ToGRPC(err)
 	}
 

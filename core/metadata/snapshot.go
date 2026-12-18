@@ -18,6 +18,7 @@ package metadata
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -864,12 +865,10 @@ func (s *snapshotter) garbageCollect(ctx context.Context) (d time.Duration, err 
 	t1 := time.Now()
 	defer func() {
 		s.l.Unlock()
-		if err == nil {
-			if c, ok := s.Snapshotter.(snapshots.Cleaner); ok {
-				err = c.Cleanup(ctx)
-				if errdefs.IsNotImplemented(err) {
-					err = nil
-				}
+		// A failed sweep may already have removed snapshots.
+		if c, ok := s.Snapshotter.(snapshots.Cleaner); ok {
+			if cerr := c.Cleanup(ctx); cerr != nil && !errdefs.IsNotImplemented(cerr) {
+				err = errors.Join(err, cerr)
 			}
 		}
 		if err == nil {

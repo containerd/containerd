@@ -48,6 +48,9 @@ service Content {
   rpc List(ListContentRequest) returns (stream ListContentResponse);
 
   // Delete will delete the referenced object.
+  //
+  // The store may return before the object's resources are released, and
+  // release them in Cleanup.
   rpc Delete(DeleteContentRequest) returns (google.protobuf.Empty);
 
   // Read allows one to read an object based on the offset into the content.
@@ -87,6 +90,32 @@ service Content {
   // Abort cancels the ongoing write named in the request. Any resources
   // associated with the write will be collected.
   rpc Abort(AbortRequest) returns (google.protobuf.Empty);
+
+  // Cleanup releases the resources of content deleted before the call,
+  // returning once they have been released. Resources of content deleted
+  // during the call may be left for a later call.
+  //
+  // A store which releases resources in Delete returns Unimplemented. A
+  // store implementing Cleanup may return from Delete before the resources
+  // are released, keeping the call fast while the caller holds locks.
+  // Delete still removes the content: a store may, for example, rename the
+  // blob to a path which only Cleanup uses and remove the renamed file
+  // there. Deleted content is never restored, and resources a failed
+  // Cleanup did not release are left for a later call.
+  //
+  // Garbage collection calls Cleanup only when it has removed unreferenced
+  // content. A store should itself release resources left from before it
+  // restarted, for example when it starts.
+  //
+  // Until the resources are released, the store must behave as though they
+  // were:
+  //   - Deleted content is not returned by Info, Read or List.
+  //   - Content with a deleted digest may be written and committed again, as
+  //     new content. Write must not report it as already existing, and
+  //     Cleanup must not release the new content.
+  //   - Deleted content does not become available again, including after the
+  //     store restarts or Cleanup fails.
+  rpc Cleanup(CleanupRequest) returns (google.protobuf.Empty);
 }
 
 message Info {
@@ -327,3 +356,5 @@ message WriteContentResponse {
 message AbortRequest {
   string ref = 1;
 }
+
+message CleanupRequest {}

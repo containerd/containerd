@@ -19,6 +19,7 @@ package metadata
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -876,10 +877,18 @@ func (cs *contentStore) garbageCollect(ctx context.Context) (d time.Duration, er
 	cs.l.Lock()
 	t1 := time.Now()
 	defer func() {
+		cs.l.Unlock()
+		// Release the resources of deleted content once the lock is
+		// released, so writers are not blocked while the backend does so.
+		// A failed sweep may already have deleted content.
+		if c, ok := cs.Store.(content.Cleaner); ok {
+			if cerr := c.Cleanup(ctx); cerr != nil && !errdefs.IsNotImplemented(cerr) {
+				err = errors.Join(err, cerr)
+			}
+		}
 		if err == nil {
 			d = time.Since(t1)
 		}
-		cs.l.Unlock()
 	}()
 
 	contentSeen := map[string]struct{}{}

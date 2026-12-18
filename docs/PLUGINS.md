@@ -83,13 +83,25 @@ duration, keeps calls unbounded.
 containerd's metadata store requires a single content store, so a `content`
 proxy plugin replaces the built-in one, which must be disabled.
 
+Garbage collection blocks writes to the content store while it deletes
+unreferenced content. A plugin whose deletes are slow can implement the
+`Cleanup` method of the `Content` service to keep that time short. `Delete`
+then only removes the content from the plugin's datastore, for example by
+renaming the blob to a path which only cleanup uses, and `Cleanup` releases
+the resources after containerd has released its lock. The method's
+documentation describes what the plugin must guarantee until then. The Go
+content server implements `Cleanup` when the store it serves implements
+`content.Cleaner`. containerd calls `Cleanup` each time garbage collection has
+deleted content from the plugin, and ignores an unimplemented response.
+
 A content proxy plugin which keeps its blobs on the same host may export a
 `blobs` directory holding its committed blobs in the layout of the built-in
 content store, `<blobs>/<algorithm>/<encoded>`. containerd then opens blobs
 directly from that directory rather than receiving them over the API, without
 asking the plugin first; containerd's metadata store decides what content is
 available. The plugin must only make complete blobs visible in the directory
-and must remove a blob from it when the blob is deleted. A blob must be a file
+and must remove a blob from it in `Delete`, even when it releases the blob's
+resources later in `Cleanup`. A blob must be a file
 within the directory; a symlink to a file outside it is not followed. Content
 which is missing from the directory is read over the API silently, while other
 failures to use it, such as a size mismatch or a permission error, are logged

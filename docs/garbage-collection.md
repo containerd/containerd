@@ -154,6 +154,27 @@ version = 2
     startup_delay = "100ms"
 ```
 
+## Removing resources from backends
+
+Once the database is unlocked, the garbage collector removes unreferenced
+resources from each snapshotter and from the content store. It holds a lock
+for each backend while doing so: for a snapshotter, the lock blocks creating,
+committing and removing snapshots and updating their labels; for the content
+store, it blocks starting writes, deleting content, aborting ingests and
+updating labels.
+
+A backend can keep that lock time short by implementing cleanup. Its remove
+then only removes the resource from the backend's own datastore, for example
+by renaming a file to a path which only cleanup uses, and leaves the slower
+work of releasing the resource to cleanup. The resource is unavailable as soon
+as the remove returns, and the same resource may be created again before
+cleanup runs. The garbage collector calls cleanup after releasing the lock,
+through the `Cleanup` method of the `Snapshots` and `Content` services. A
+backend which does not implement cleanup releases resources during the remove.
+
+A remove is final. A failed cleanup does not restore removed resources; they
+are released by a later cleanup.
+
 ## Synchronous Garbage Collection
 
 In addition to garbage collections done through the scheduler, the client
@@ -166,4 +187,5 @@ for [`images.Store`](https://godoc.org/github.com/containerd/containerd/v2/image
 `Delete` and
 [`leases.SynchronousDelete`](https://godoc.org/github.com/containerd/containerd/v2/leases#SynchronousDelete)
 for [`leases.Manager`](https://godoc.org/github.com/containerd/containerd/v2/leases#Manager)'s
-`Delete`.
+`Delete`. The garbage collection is complete once backends have finished
+[cleanup](#removing-resources-from-backends).
