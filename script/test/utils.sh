@@ -320,7 +320,14 @@ test_teardown() {
     else
       pgid=$(ps -o pgid= -p "${pid}" || true)
       if [ ! -z "${pgid}" ]; then
-        ${sudo} pkill -g ${pgid}
+        ${sudo} pkill -g ${pgid} || true
+        local i
+        for i in $(seq 1 50); do
+          if ! ${sudo} pgrep -g ${pgid} >/dev/null 2>&1; then
+            break
+          fi
+          sleep 0.2
+        done
       else
         echo "pid(${pid}) not found, skipping pkill"
       fi
