@@ -42,4 +42,6 @@ version = 2
 In this example, container image decryption is set to use the "node" key model.
 In addition, the decryption [`stream_processors`](https://github.com/containerd/containerd/blob/main/docs/stream_processors.md) are configured as specified in [containerd/imgcrypt project](https://github.com/containerd/imgcrypt), with the additional field `--decryption-keys-path` configured to specify where decryption keys are located locally in the node.
 
+Since containerd v1.5, the default configuration includes the two stream processors above. It also registers `io.containerd.ocicrypt.decoder.v1.tar.zstd` for `application/vnd.oci.image.layer.v1.tar+zstd+encrypted` layers, with the same `path`, `args` and `env`.
+
 The `$OCICRYPT_KEYPROVIDER_CONFIG` environment variable is used for [ocicrypt keyprovider protocol](https://github.com/containers/ocicrypt/blob/main/docs/keyprovider.md).
