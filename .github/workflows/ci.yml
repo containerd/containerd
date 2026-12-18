@@ -944,7 +944,7 @@ jobs:
               podman run --rm --privileged --group-add keep-groups -v ./critest_exit_code.txt:/tmp/critest_exit_code.txt cri-in-userns-systemd
               exit_code=`cat ./critest_exit_code.txt`
               echo "exit_code:"$exit_code
-              if [ "$exit_code" -gt 0 ]; then
+              if [ "$exit_code" != "0" ]; then
                 exit 1
               else
                 exit 0

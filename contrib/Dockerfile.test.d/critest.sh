@@ -7,6 +7,9 @@ Description=critest script
 Type=simple
 Environment="IS_SYSTEMD_CGROUP=true"
 RemainAfterExit=yes
+# containerd and its shims run in this unit. The default TasksMax is 15% of
+# the pids.max of the container, which is too small for critest.
+TasksMax=infinity
 ExecStart=/bin/bash /docker-entrypoint.sh
 StandardOutput=/dev/stdout
 StandardError=/dev/stderr
@@ -16,18 +19,7 @@ EOF
 
 
 function echo_exit_code() {
-    sleep 30
-    log_str=`systemctl status critest.service|grep "SUCCESS!"`
-    if [ -z "$log_str" ]; then
-        echo 1 > /tmp/critest_exit_code.txt
-        /bin/systemctl poweroff
-    fi
-    failed_count=$(echo "$log_str" | awk '{for(i=1;i<=NF;i++) if($i=="Failed") {print $(i-1); exit}}')
-    if [ "$failed_count" -gt 0 ]; then
-        echo 1 > /tmp/critest_exit_code.txt
-    else
-        echo 0 > /tmp/critest_exit_code.txt
-    fi
+    echo "${1:-1}" > /tmp/critest_exit_code.txt
     /bin/systemctl poweroff
 }
 
@@ -42,6 +34,6 @@ case $1 in
       start
       ;;
     exit)
-      echo_exit_code
+      echo_exit_code "$2"
       ;;
 esac
