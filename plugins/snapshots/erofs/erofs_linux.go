@@ -19,18 +19,22 @@ package erofs
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"syscall"
 
 	"github.com/containerd/continuity/fs"
 	"github.com/containerd/log"
 	"github.com/containerd/plugin"
+	"github.com/moby/sys/userns"
 	"golang.org/x/sys/unix"
 
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/internal/erofsutils"
+	"github.com/containerd/containerd/v2/plugins/snapshots/overlay/overlayutils"
 )
 
 // defaultWritableSize is set to 0 for Linux to match the default behavior of
@@ -55,11 +59,54 @@ func checkCompatibility(root string) error {
 		return fmt.Errorf("%s does not support d_type. If the backing filesystem is xfs, please reformat with ftype=1 to enable d_type support", root)
 	}
 
+	if userns.RunningInUserNS() {
+		return checkFUSECompatibility()
+	}
+
 	if !FindErofs() {
 		return fmt.Errorf("EROFS unsupported, please `modprobe erofs`: %w", plugin.ErrSkipPlugin)
 	}
 
 	return nil
+}
+
+// checkFUSECompatibility checks that EROFS layers can be mounted in a user
+// namespace. The kernel does not allow mounting EROFS there, so the EROFS mount
+// handler mounts the layers with erofsfuse instead.
+func checkFUSECompatibility() error {
+	if _, err := exec.LookPath("erofsfuse"); err != nil {
+		return fmt.Errorf("EROFS in a user namespace requires erofsfuse (erofs-utils): %w: %w", err, plugin.ErrSkipPlugin)
+	}
+	f, err := os.OpenFile("/dev/fuse", os.O_RDWR, 0)
+	if err != nil {
+		return fmt.Errorf("EROFS in a user namespace requires /dev/fuse: %w: %w", err, plugin.ErrSkipPlugin)
+	}
+	return f.Close()
+}
+
+// checkUserNS rejects options that cannot work in a user namespace.
+func checkUserNS(config SnapshotterConfig) error {
+	if !userns.RunningInUserNS() {
+		return nil
+	}
+	if config.defaultSize > 0 {
+		return errors.New("default_size is not supported in a user namespace: the writable layer needs a loop device")
+	}
+	return nil
+}
+
+// platformOvlOptions returns the overlayfs mount options that the platform
+// needs. In a user namespace overlayfs is mounted with "userxattr", as it
+// cannot use trusted.overlay.* xattrs there.
+func platformOvlOptions(root string) ([]string, error) {
+	userxattr, err := overlayutils.NeedsUserXAttr(root)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check whether overlayfs needs userxattr: %w", err)
+	}
+	if userxattr {
+		return []string{"userxattr"}, nil
+	}
+	return nil, nil
 }
 
 func setImmutable(path string, enable bool) error {

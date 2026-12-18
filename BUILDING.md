@@ -276,6 +276,8 @@ loopback devices or device-mapper) are excluded with `USERNS_SKIP_PACKAGES`
 in the `Makefile`. Other tests that cannot run in a user namespace should skip
 when `userns.RunningInUserNS()` (`github.com/moby/sys/userns`) returns true,
 or when the host IDs they need are not mapped.
+The EROFS snapshotter and mount handler tests use `erofsfuse` (erofs-utils) and
+`/dev/fuse` in a user namespace, and skip without them.
 
 To execute a specific test or set of tests you can use the `go test` capabilities
 without using the `Makefile` targets. The following examples show how to specify a test

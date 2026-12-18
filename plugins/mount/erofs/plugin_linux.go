@@ -27,6 +27,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/containerd/log"
@@ -43,7 +44,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-var forceloop bool
+// forceloop is set once a file-backed mount is found unsupported, so that
+// later mounts, which may run concurrently, go straight to loop devices.
+var forceloop atomic.Bool
 
 type erofsMountHandler struct{}
 
@@ -55,6 +58,10 @@ func NewErofsMountHandler() mount.Handler {
 func (h *erofsMountHandler) Mount(ctx context.Context, m mount.Mount, mp string, _ []mount.ActiveMount) (_ mount.ActiveMount, retErr error) {
 	if m.Type != "erofs" {
 		return mount.ActiveMount{}, errdefs.ErrNotImplemented
+	}
+
+	if useFUSE() {
+		return mountFUSE(ctx, m, mp)
 	}
 
 	// dmverityDevices lists the dm-verity devices this call created, closed
@@ -159,7 +166,7 @@ func (h *erofsMountHandler) Mount(ctx context.Context, m mount.Mount, mp string,
 	}
 
 	err := error(unix.ENOTBLK)
-	if !forceloop && !hasBlockDevice {
+	if !forceloop.Load() && !hasBlockDevice {
 		// Try to use file-backed mount feature if available (Linux 6.12+) first
 		err = doMount(m, mp)
 		if err == nil {
@@ -171,7 +178,7 @@ func (h *erofsMountHandler) Mount(ctx context.Context, m mount.Mount, mp string,
 
 		// Never try to mount with raw files anymore if tried
 		if !hasBlockDevice {
-			forceloop = true
+			forceloop.Store(true)
 		}
 		params := mount.LoopParams{
 			Readonly:  true,

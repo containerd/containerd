@@ -33,6 +33,14 @@ func checkCompatibility(root string) error {
 	return nil
 }
 
+func checkUserNS(config SnapshotterConfig) error {
+	return nil
+}
+
+func platformOvlOptions(root string) ([]string, error) {
+	return nil, nil
+}
+
 func setImmutable(path string, enable bool) error {
 	return errdefs.ErrNotImplemented
 }

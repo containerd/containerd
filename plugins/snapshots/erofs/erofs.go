@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -176,8 +177,22 @@ func NewSnapshotter(root string, opts ...Opt) (snapshots.Snapshotter, error) {
 		}
 	}
 
+	if err := checkUserNS(config); err != nil {
+		return nil, err
+	}
+
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
+	}
+
+	platformOpts, err := platformOvlOptions(root)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range platformOpts {
+		if !slices.Contains(config.ovlOptions, o) {
+			config.ovlOptions = append(config.ovlOptions, o)
+		}
 	}
 
 	if config.defaultSize == 0 {

@@ -71,6 +71,14 @@ func mountAll(ctx context.Context, m []mount.Mount, td string) error {
 		ai, err := mm.Activate(ctx, td, m)
 		if err == nil {
 			m = ai.System
+			// Every mount was handled: the last one is the root.
+			if len(m) == 0 && len(ai.Active) > 0 {
+				m = []mount.Mount{{
+					Type:    "bind",
+					Source:  ai.Active[len(ai.Active)-1].MountPoint,
+					Options: []string{"rbind"},
+				}}
+			}
 		} else if !errors.Is(err, errdefs.ErrNotImplemented) {
 			return fmt.Errorf("failed to activate mounts: %v", err)
 		}

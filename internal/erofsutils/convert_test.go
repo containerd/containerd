@@ -23,8 +23,11 @@
 package erofsutils_test
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -157,13 +160,20 @@ func TestConvertErofsManyFiles(t *testing.T) {
 }
 
 // openEROFS opens an EROFS image file and returns the fs.FS, asserting no error.
-func openEROFS(t *testing.T, path string) fs.FS {
+func openEROFS(t *testing.T, path string, devices ...string) fs.FS {
 	t.Helper()
 	f, err := os.Open(path)
 	require.NoError(t, err)
 	t.Cleanup(func() { f.Close() })
 
-	fsys, err := goerofs.Open(f)
+	var extra []io.ReaderAt
+	for _, d := range devices {
+		df, err := os.Open(d)
+		require.NoError(t, err)
+		t.Cleanup(func() { df.Close() })
+		extra = append(extra, df)
+	}
+	fsys, err := goerofs.Open(f, goerofs.WithExtraDevices(extra...))
 	require.NoError(t, err)
 	return fsys
 }
@@ -187,4 +197,64 @@ func erofsXattrs(t *testing.T, fsys fs.FS, name string) map[string]string {
 		return map[string]string{}
 	}
 	return stat.Xattrs
+}
+
+// TestConvertTarErofsUserOverlayXattrs verifies that WithUserOverlayXattrs
+// marks every opaque directory of a tar layer with user.overlay.opaque, which
+// overlayfs mounted with "userxattr" reads, next to trusted.overlay.opaque,
+// and that without the option the image only has the latter.
+func TestConvertTarErofsUserOverlayXattrs(t *testing.T) {
+	layer := func() *bytes.Reader {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		for _, h := range []*tar.Header{
+			{Name: "a/", Typeflag: tar.TypeDir, Mode: 0755},
+			{Name: "a/.wh..wh..opq", Typeflag: tar.TypeReg, Mode: 0644},
+			{Name: "a/b/", Typeflag: tar.TypeDir, Mode: 0755},
+			{Name: "a/b/.wh..wh..opq", Typeflag: tar.TypeReg, Mode: 0644},
+			{Name: "a/b/file", Typeflag: tar.TypeReg, Mode: 0644, Size: 4},
+			{Name: "plain/", Typeflag: tar.TypeDir, Mode: 0755},
+			{Name: "plain/.wh.gone", Typeflag: tar.TypeReg, Mode: 0644},
+		} {
+			require.NoError(t, tw.WriteHeader(h))
+			if h.Size > 0 {
+				_, err := tw.Write([]byte("data"))
+				require.NoError(t, err)
+			}
+		}
+		require.NoError(t, tw.Close())
+		return bytes.NewReader(buf.Bytes())
+	}
+
+	// Each converts the layer to out and returns the image's data devices.
+	convert := map[string]func(t *testing.T, out string, opts ...erofsutils.ConvertOpt) []string{
+		"tar": func(t *testing.T, out string, opts ...erofsutils.ConvertOpt) []string {
+			require.NoError(t, erofsutils.ConvertTarErofs(context.Background(), layer(), out, "", opts...))
+			return nil
+		},
+		"index": func(t *testing.T, out string, opts ...erofsutils.ConvertOpt) []string {
+			require.NoError(t, erofsutils.ConvertTarErofsIndex(context.Background(), layer(), out, out+".data", "", opts...))
+			return []string{out + ".data"}
+		},
+	}
+	for name, fn := range convert {
+		t.Run(name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "layer.erofs")
+			img := openEROFS(t, out, fn(t, out, erofsutils.WithUserOverlayXattrs())...)
+			for _, dir := range []string{"a", "a/b"} {
+				xattrs := erofsXattrs(t, img, dir)
+				assert.Equal(t, "y", xattrs["trusted.overlay.opaque"], dir)
+				assert.Equal(t, "y", xattrs["user.overlay.opaque"], dir)
+			}
+			for _, p := range []string{".", "plain", "a/b/file"} {
+				assert.NotContains(t, erofsXattrs(t, img, p), "user.overlay.opaque", p)
+			}
+
+			out = filepath.Join(t.TempDir(), "layer.erofs")
+			img = openEROFS(t, out, fn(t, out)...)
+			xattrs := erofsXattrs(t, img, "a")
+			assert.Equal(t, "y", xattrs["trusted.overlay.opaque"])
+			assert.NotContains(t, xattrs, "user.overlay.opaque")
+		})
+	}
 }

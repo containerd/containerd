@@ -197,6 +197,50 @@ $ # run the container with the provides snapshotter
 $ ctr run -rm -t --snapshotter erofs docker.io/library/busybox:latest hello sh
 ```
 
+### Running in a user namespace (Rootless mode)
+
+The kernel does not allow mounting EROFS in a user namespace, so when containerd
+runs in one (e.g., [Rootless mode](../rootless.md), or containerd inside a
+user-namespaced container), the EROFS mount handler mounts each layer with
+`erofsfuse` from erofs-utils instead. OverlayFS is then mounted over those FUSE
+mounts with the `userxattr` option. `/dev/fuse` and `erofsfuse`
+are required:
+
+```bash
+# Debian/Ubuntu
+$ apt install erofsfuse
+# Fedora
+$ dnf install erofs-fuse
+```
+
+The snapshotter is skipped (`ctr plugins ls` reports `skip`) when `erofsfuse`
+or `/dev/fuse` is not available in the user namespace.
+
+```bash
+$ nerdctl --snapshotter erofs run -it --rm hsiangkao/ubuntu:22.04-erofs echo hi
+```
+
+Each `erofsfuse` process serves one layer of one mount, and exits when the
+layer is unmounted.
+
+Limitations in a user namespace:
+
+ - dm-verity is not supported: a layer with dm-verity metadata fails to mount;
+ - `default_size` (Quota Support) is not supported, as it needs loop devices;
+ - `set_immutable` has no effect, as setting `FS_IMMUTABLE_FL` needs
+   `CAP_LINUX_IMMUTABLE` in the initial user namespace;
+ - OverlayFS with `userxattr` reads opaque directories only from
+   `user.overlay.opaque`, not from `trusted.overlay.opaque`. The EROFS differ
+   marks them with both when it converts layers with the built-in converter in
+   a user namespace. `mkfs.erofs` does not, so the EROFS differ fails to load in
+   a user namespace when it is configured to use `mkfs.erofs` (`use_mkfs` or
+   `mkfs_options`);
+ - Native EROFS layers, which are not converted, mark opaque directories only
+   with `trusted.overlay.opaque`. Their opaque directories are not honored: when
+   a layer replaces a directory of a lower layer, the files of the lower one
+   still show up in the container. Honoring them needs `erofsfuse` to expose
+   `trusted.overlay.*` as `user.overlay.*`, which it does not yet.
+
 ## Quota Support
 
 EROFS supports block mode to generate fixed‑size virtual blocks as the upper
