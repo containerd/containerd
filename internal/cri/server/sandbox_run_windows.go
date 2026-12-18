@@ -18,13 +18,40 @@ package server
 
 import (
 	"errors"
+	"fmt"
 
+	hcsshimannotations "github.com/Microsoft/hcsshim/pkg/annotations"
 	"github.com/containerd/containerd/v2/pkg/netns"
+	"github.com/containerd/errdefs"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
 func (c *criService) bringUpLoopback(string) error {
 	return nil
+}
+
+func windowsReadyOnCreateRequested(config *runtime.PodSandboxConfig) (bool, error) {
+	value, present := config.GetAnnotations()[hcsshimannotations.WCOWReadyOnCreate]
+	if !present || value == "false" {
+		return false, nil
+	}
+	if value == "true" {
+		return true, nil
+	}
+	return false, fmt.Errorf("invalid %s annotation %q: expected true or false: %w", hcsshimannotations.WCOWReadyOnCreate, value, errdefs.ErrInvalidArgument)
+}
+
+func createSandboxNetNS(baseDir string, config *runtime.PodSandboxConfig) (*netns.NetNS, bool, error) {
+	requested, err := windowsReadyOnCreateRequested(config)
+	if err != nil {
+		return nil, false, err
+	}
+	if requested {
+		namespace, err := netns.NewNetNSWithReadyOnCreate()
+		return namespace, err == nil, err
+	}
+	namespace, err := netns.NewNetNS(baseDir)
+	return namespace, false, err
 }
 
 func (c *criService) setupNetnsWithinUserns(basedir string, cfg *runtime.UserNamespace) (*netns.NetNS, error) {

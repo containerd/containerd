@@ -29,6 +29,11 @@ func (c *criService) bringUpLoopback(string) error {
 	return nil
 }
 
+func createSandboxNetNS(baseDir string, _ *runtime.PodSandboxConfig) (*netns.NetNS, bool, error) {
+	namespace, err := netns.NewNetNS(baseDir)
+	return namespace, false, err
+}
+
 func (c *criService) setupNetnsWithinUserns(basedir string, cfg *runtime.UserNamespace) (*netns.NetNS, error) {
 	return nil, errors.New("unsupported to setup netns within userns on unix platform")
 }

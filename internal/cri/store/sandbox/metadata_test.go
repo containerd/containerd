@@ -26,8 +26,10 @@ import (
 
 func TestMetadataMarshalUnmarshal(t *testing.T) {
 	meta := &Metadata{
-		ID:   "test-id",
-		Name: "test-name",
+		ID:                   "test-id",
+		Name:                 "test-name",
+		NetNSPath:            "test-namespace-path",
+		WindowsReadyOnCreate: true,
 		Config: &runtime.PodSandboxConfig{
 			Metadata: &runtime.PodSandboxMetadata{
 				Name:      "test-name",

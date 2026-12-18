@@ -31,8 +31,29 @@ type NetNS struct {
 
 // NewNetNS creates a network namespace for the sandbox.
 func NewNetNS(baseDir string) (*NetNS, error) {
-	temp := hcn.HostComputeNamespace{}
-	hcnNamespace, err := temp.Create()
+	return newWindowsNetNS(false)
+}
+
+// NewNetNSWithReadyOnCreate creates a Windows namespace that owns its compartment.
+func NewNetNSWithReadyOnCreate() (*NetNS, error) {
+	return newWindowsNetNS(true)
+}
+
+func windowsNamespaceSettings(readyOnCreate bool, checkSupport func() error) (hcn.HostComputeNamespace, error) {
+	if readyOnCreate {
+		if err := checkSupport(); err != nil {
+			return hcn.HostComputeNamespace{}, err
+		}
+	}
+	return hcn.HostComputeNamespace{ReadyOnCreate: readyOnCreate}, nil
+}
+
+func newWindowsNetNS(readyOnCreate bool) (*NetNS, error) {
+	settings, err := windowsNamespaceSettings(readyOnCreate, hcn.ReadyOnCreateSupported)
+	if err != nil {
+		return nil, err
+	}
+	hcnNamespace, err := settings.Create()
 	if err != nil {
 		return nil, err
 	}
