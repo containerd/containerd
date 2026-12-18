@@ -96,8 +96,7 @@ func (ts *localTransferService) importStream(ctx context.Context, i transfer.Ima
 		if len(unpacks) > 0 {
 			uopts := []unpack.UnpackerOpt{}
 			for _, u := range unpacks {
-				matched, mu := getSupportedPlatform(ctx, u, ts.config.UnpackPlatforms)
-				if matched {
+				for _, mu := range getSupportedPlatforms(ctx, u, ts.config.UnpackPlatforms) {
 					uopts = append(uopts, unpack.WithUnpackPlatform(mu))
 				}
 			}

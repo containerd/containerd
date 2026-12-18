@@ -198,8 +198,8 @@ func (ts *localTransferService) pull(ctx context.Context, ir transfer.ImageFetch
 			enableRemoteSnapshotAnnotations := false
 			// Only unpack if requested unpackconfig matches default/supported unpackconfigs
 			for _, u := range unpacks {
-				matched, mu := getSupportedPlatform(ctx, u, ts.config.UnpackPlatforms)
-				if matched {
+				mus := getSupportedPlatforms(ctx, u, ts.config.UnpackPlatforms)
+				for _, mu := range mus {
 					if v, ok := mu.SnapshotterExports["enable_remote_snapshot_annotations"]; ok && v == "true" {
 						enableRemoteSnapshotAnnotations = true
 					}
@@ -207,7 +207,8 @@ func (ts *localTransferService) pull(ctx context.Context, ir transfer.ImageFetch
 						mu.ApplyOpts = append(mu.ApplyOpts, diff.WithProgress(progressTracker.ExtractProgress))
 					}
 					uopts = append(uopts, unpack.WithUnpackPlatform(mu))
-				} else {
+				}
+				if len(mus) == 0 {
 					log.G(ctx).WithFields(log.Fields{
 						"platform":    platforms.FormatAll(u.Platform),
 						"snapshotter": u.Snapshotter,
@@ -298,6 +299,24 @@ func fetchHandler(ingester content.Ingester, fetcher remotes.Fetcher, pt *Progre
 		}
 		return nil, err
 	}
+}
+
+// getSupportedPlatforms returns the match of getSupportedPlatform followed by
+// the other supported platforms for the same snapshotter, in their configured
+// order. The same platform and snapshotter can be configured more than once to
+// unpack different config types, the unpacker chooses between them.
+func getSupportedPlatforms(ctx context.Context, uc transfer.UnpackConfiguration, supportedPlatforms []unpack.Platform) []unpack.Platform {
+	matched, first := getSupportedPlatform(ctx, uc, supportedPlatforms)
+	if !matched {
+		return nil
+	}
+	var all []unpack.Platform
+	for _, sp := range supportedPlatforms {
+		if sp.SnapshotterKey == first.SnapshotterKey && sp.Platform.Match(uc.Platform) {
+			all = append(all, sp)
+		}
+	}
+	return all
 }
 
 // getSupportedPlatform returns a matched platform comparing input UnpackConfiguration to the supported platform/snapshotter combinations

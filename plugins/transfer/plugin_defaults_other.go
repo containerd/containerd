@@ -21,6 +21,7 @@ package transfer
 import (
 	"github.com/containerd/containerd/v2/defaults"
 	"github.com/containerd/platforms"
+	modelspec "github.com/modelpack/model-spec/specs-go/v1"
 )
 
 func defaultUnpackConfig() []unpackConfiguration {
@@ -29,6 +30,15 @@ func defaultUnpackConfig() []unpackConfiguration {
 			Platform:    platforms.Format(platforms.DefaultSpec()),
 			Snapshotter: defaults.DefaultSnapshotter,
 			Differ:      defaults.DefaultDiffer,
+		},
+
+		// Use the ModelPack differ to extract CNCF ModelPack artifacts
+		{
+			Platform:    platforms.Format(platforms.DefaultSpec()),
+			Snapshotter: defaults.DefaultSnapshotter,
+			Differ:      "modelpack",
+			ConfigType:  modelspec.MediaTypeModelConfig,
+			Optional:    true,
 		},
 	}
 }

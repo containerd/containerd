@@ -55,6 +55,8 @@ func TestMigration(t *testing.T) {
 	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" && strings.Contains(defaultContent, "btrfs") && strings.Contains(defaultContent, "devmapper") {
 		// Old default configs explicitly set `imports = []`, which replaces the default imports.
 		migrated := replaceValue(defaultContent, "imports", "[]")
+		// They also set the differ order, which replaces the default order.
+		migrated = replaceValue(migrated, "default", "['walking']")
 		migrationTests = append(migrationTests, []migrationTest{
 			{
 				Name:     "1.6-Default",
