@@ -144,11 +144,17 @@ func (c *controllerLocal) Create(ctx context.Context, info sandbox.Sandbox, opts
 		}
 	}
 
+	unlock, err := c.shims.LockCreate(ctx, sandboxID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	if _, err := c.shims.Get(ctx, sandboxID); err == nil {
 		return fmt.Errorf("sandbox %s already running: %w", sandboxID, errdefs.ErrAlreadyExists)
 	}
 
-	bundle, err := v2.NewBundle(ctx, c.root, c.state, sandboxID, info.Spec)
+	bundle, err := c.shims.NewBundle(ctx, c.root, c.state, sandboxID, info.Spec)
 	if err != nil {
 		return err
 	}
@@ -273,6 +279,12 @@ func (c *controllerLocal) Stop(ctx context.Context, sandboxID string, opts ...sa
 }
 
 func (c *controllerLocal) Shutdown(ctx context.Context, sandboxID string) error {
+	unlock, err := c.shims.LockID(ctx, sandboxID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	svc, err := c.getSandbox(ctx, sandboxID)
 	if err != nil {
 		return err
