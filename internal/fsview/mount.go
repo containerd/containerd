@@ -22,6 +22,8 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"runtime"
+	"slices"
 	"strings"
 	"text/template"
 
@@ -74,12 +76,20 @@ func newView(fsys fs.FS, cleanup func() error) View {
 // FSMounts returns a View for the provided mounts if possible to open
 // the mounts directly without mounting.
 //
-// If not supported, a nil View and an error will be returned.
+// If not supported, a nil View and an error will be returned. The error is
+// ErrNotImplemented only if the caller can use a read-only mount instead.
 func FSMounts(m []mount.Mount) (View, error) {
 	if len(m) == 0 {
 		return nil, nil
 	}
-	return resolveMount(m[len(m)-1], m[:len(m)-1])
+	v, err := resolveMount(m[len(m)-1], m[:len(m)-1])
+	if errors.Is(err, errdefs.ErrNotImplemented) {
+		// The caller falls back to a read-only mount of m.
+		if o := unconvertibleOption(m); o != "" {
+			return nil, fmt.Errorf("overlay option %q cannot be safely converted for a read-only mount", o)
+		}
+	}
+	return v, err
 }
 
 // resolveMount tries registered handlers first, then built-in handlers.
@@ -116,6 +126,9 @@ func openBind(m mount.Mount) (View, error) {
 }
 
 func openOverlay(m mount.Mount) (View, error) {
+	if err := checkOverlayOptions(m.Options); err != nil {
+		return nil, err
+	}
 	layers, err := openOverlayPaths(m.Options)
 	if err != nil {
 		return nil, err
@@ -123,10 +136,116 @@ func openOverlay(m mount.Mount) (View, error) {
 	return newOverlayView(layers)
 }
 
+// errOverlayOption reports an overlay option the view cannot handle. Unlike
+// an upper of a type that cannot be viewed, such an upper is not left out.
+var errOverlayOption = fmt.Errorf("%w", errdefs.ErrNotImplemented)
+
+// checkOverlayOptions returns ErrNotImplemented for options the view cannot handle.
+func checkOverlayOptions(options []string) error {
+	for _, o := range options {
+		var unsupported bool
+		if runtime.GOOS == "linux" && strings.ContainsAny(o, ",\\") && !strings.HasPrefix(o, "uidmap=") && !strings.HasPrefix(o, "gidmap=") {
+			// The view does not parse comma-joined options or backslash escapes,
+			// which are the Linux kernel's mount-option syntax.
+			// uidmap/gidmap entries are ignored; their commas separate ID ranges.
+			unsupported = true
+		} else if val, ok := strings.CutPrefix(o, "lowerdir="); ok {
+			// Data-only lower layers require metacopy support.
+			unsupported = strings.Contains(val, "::")
+		} else if strings.HasPrefix(o, "lowerdir+=") || strings.HasPrefix(o, "datadir+=") {
+			// The view does not parse appended layers.
+			unsupported = true
+		} else if val, ok := strings.CutPrefix(o, "metacopy="); ok {
+			// The view reads file data directly from each layer.
+			unsupported = val != "off"
+		} else if val, ok := strings.CutPrefix(o, "verity="); ok {
+			// Verity enables metacopy.
+			unsupported = val != "off"
+		} else if val, ok := strings.CutPrefix(o, "redirect_dir="); ok {
+			// Even "off" follows existing redirects by default.
+			unsupported = val != "nofollow"
+		}
+		if unsupported {
+			return fmt.Errorf("overlay option %q cannot be directly viewed: %w", o, errOverlayOption)
+		}
+	}
+	return nil
+}
+
+// unconvertibleOption returns an overlay option that read-only conversion may
+// misread, or "" if there is none.
+func unconvertibleOption(mounts []mount.Mount) string {
+	for _, m := range mounts {
+		// "format/overlay", "mkdir/overlay" and the like become overlay mounts.
+		if m.Type != "overlay" && !strings.HasSuffix(m.Type, "/overlay") {
+			continue
+		}
+		hasUpper := slices.ContainsFunc(m.Options, func(o string) bool {
+			return strings.HasPrefix(o, "upperdir=")
+		})
+		for _, o := range m.Options {
+			if !convertsToReadonly(o, hasUpper) {
+				return o
+			}
+		}
+	}
+	return ""
+}
+
+// convertsToReadonly reports whether read-only conversion can handle o.
+// The conversion matches whole entries by prefix and moves upperdir to the
+// front of lowerdir without escaping it.
+func convertsToReadonly(o string, hasUpper bool) bool {
+	if hasUpper && strings.HasPrefix(o, "lowerdir+=") {
+		return false
+	}
+	if runtime.GOOS != "linux" {
+		return true
+	}
+	if val, ok := strings.CutPrefix(o, "upperdir="); ok && strings.ContainsAny(val, ":\\") {
+		return false
+	}
+	if n := len(o) - len(strings.TrimRight(o, "\\")); n%2 == 1 {
+		// An unescaped trailing backslash escapes the comma before the next entry.
+		return false
+	}
+	parts := splitUnescaped(o, ',')
+	if len(parts) == 1 {
+		return true
+	}
+	for _, p := range parts {
+		for _, key := range []string{"lowerdir=", "lowerdir+=", "upperdir=", "workdir="} {
+			if strings.HasPrefix(p, key) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// splitUnescaped splits s on each sep that is not escaped by a backslash.
+func splitUnescaped(s string, sep byte) []string {
+	var parts []string
+	start := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++ // skip the escaped character
+		case sep:
+			parts = append(parts, s[start:i])
+			start = i + 1
+		}
+	}
+	return append(parts, s[start:])
+}
+
 func openFormatMount(m mount.Mount, preceding []mount.Mount) (View, error) {
 	types := strings.Split(m.Type, "/")
 	if len(types) < 2 || types[0] != "format" || types[len(types)-1] != "overlay" {
 		return nil, errdefs.ErrNotImplemented
+	}
+	if err := checkOverlayOptions(m.Options); err != nil {
+		return nil, err
 	}
 
 	var layers []View
@@ -139,7 +258,7 @@ func openFormatMount(m mount.Mount, preceding []mount.Mount) (View, error) {
 		if val, ok := strings.CutPrefix(opt, "upperdir="); ok {
 			upper, err := resolveOverlayValue(val, preceding)
 			if err != nil {
-				if errors.Is(err, errdefs.ErrNotImplemented) {
+				if errors.Is(err, errdefs.ErrNotImplemented) && !errors.Is(err, errOverlayOption) {
 					continue
 				}
 				closeLayers()
