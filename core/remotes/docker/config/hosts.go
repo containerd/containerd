@@ -21,6 +21,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -52,6 +54,7 @@ type hostConfig struct {
 	caCerts     []string
 	clientPairs [][2]string
 	skipVerify  *bool
+	tlsGroups   []string
 
 	dialTimeout *time.Duration
 
@@ -168,7 +171,7 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 		rhosts := make([]docker.RegistryHost, len(hosts))
 		for i, host := range hosts {
 			// Allow setting for each host as well
-			explicitTLSFromHost := host.caCerts != nil || host.clientPairs != nil || host.skipVerify != nil
+			explicitTLSFromHost := host.caCerts != nil || host.clientPairs != nil || host.skipVerify != nil || len(host.tlsGroups) > 0
 			explicitTLS := tlsConfigured || explicitTLSFromHost
 
 			if explicitTLSFromHost || host.dialTimeout != nil || len(host.header) != 0 {
@@ -239,6 +242,18 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 
 }
 
+// tlsGroups maps the names accepted by tls_groups to their identifiers.
+var tlsGroups = map[string]tls.CurveID{
+	"P-256":              tls.CurveP256,
+	"P-384":              tls.CurveP384,
+	"P-521":              tls.CurveP521,
+	"X25519":             tls.X25519,
+	"X25519MLKEM768":     tls.X25519MLKEM768,
+	"SecP256r1MLKEM768":  tls.SecP256r1MLKEM768,
+	"SecP384r1MLKEM1024": tls.SecP384r1MLKEM1024,
+	"MLKEM1024":          tls.MLKEM1024,
+}
+
 func updateTLSConfigFromHost(tlsConfig *tls.Config, host *hostConfig) error {
 	if host.skipVerify != nil {
 		tlsConfig.InsecureSkipVerify = *host.skipVerify
@@ -285,6 +300,18 @@ func updateTLSConfigFromHost(tlsConfig *tls.Config, host *hostConfig) error {
 		tlsConfig.Certificates = append(tlsConfig.Certificates, cert)
 	}
 
+	if len(host.tlsGroups) > 0 {
+		curves := make([]tls.CurveID, 0, len(host.tlsGroups))
+		for _, name := range host.tlsGroups {
+			curve, ok := tlsGroups[name]
+			if !ok {
+				return fmt.Errorf("unsupported TLS group %q for host %q", name, host.host)
+			}
+			curves = append(curves, curve)
+		}
+		tlsConfig.CurvePreferences = curves
+	}
+
 	return nil
 }
 
@@ -325,8 +352,18 @@ func loadHostDir(ctx context.Context, hostsDir string) ([]hostConfig, error) {
 		return loadCertFiles(ctx, hostsDir)
 	}
 
+	// Falling back to certificate files drops everything in hosts.toml, so it
+	// is only allowed when the file is known not to set tls_groups.
+	hasTLSGroups, err := checkTLSGroups(b)
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s: %w", filepath.Join(hostsDir, "hosts.toml"), err)
+	}
+
 	hosts, err := parseHostsFile(hostsDir, b)
 	if err != nil {
+		if hasTLSGroups {
+			return nil, fmt.Errorf("invalid %s with tls_groups: %w", filepath.Join(hostsDir, "hosts.toml"), err)
+		}
 		log.G(ctx).WithError(err).Errorf("failed to decode %s", filepath.Join(hostsDir, "hosts.toml"))
 		// Fallback to checking certificate files
 		return loadCertFiles(ctx, hostsDir)
@@ -360,6 +397,10 @@ type hostFileConfig struct {
 	// and host name. This should only be used for testing or in
 	// combination with other methods of verifying connections.
 	SkipVerify *bool `toml:"skip_verify"`
+
+	// TLSGroups are the TLS key exchange groups offered to the server.
+	// The order is ignored. Go's defaults are used when empty.
+	TLSGroups []string `toml:"tls_groups"`
 
 	// Header are additional header files to send to the server
 	Header map[string]any `toml:"header"`
@@ -449,6 +490,7 @@ func parseHostConfig(server string, baseDir string, config hostFileConfig) (host
 	}
 
 	result.skipVerify = config.SkipVerify
+	result.tlsGroups = config.TLSGroups
 
 	if len(config.Capabilities) > 0 {
 		for _, c := range config.Capabilities {
@@ -566,10 +608,7 @@ func getSortedHosts(b []byte) ([]string, error) {
 		}
 
 		// Let's look at the key. It's an iterator over the multiple dotted parts of the key.
-		var parts []string
-		for it := e.Key(); it.Next(); {
-			parts = append(parts, string(it.Node().Data))
-		}
+		parts := keyParts(e)
 
 		// only consider keys that look like `hosts.XXX`
 		// and skip subtables such as `hosts.XXX.header`
@@ -582,6 +621,79 @@ func getSortedHosts(b []byte) ([]string, error) {
 	}
 
 	return hostsInOrder, nil
+}
+
+// checkTLSGroups reports whether the file sets tls_groups. The TOML decoder
+// matches names in any case, so a second spelling can replace a setting, and
+// getSortedHosts only finds [host."..."] tables. To never lose a restriction,
+// tls_groups must be a plain key at the root or in a [host."..."] table.
+func checkTLSGroups(b []byte) (bool, error) {
+	var (
+		p              tomlu.Parser
+		table          []string
+		plainTable     = true
+		found          bool
+		unsupported    bool
+		otherHostNames bool
+	)
+
+	visit := func(path []string, plain bool) {
+		first := strings.ToLower(path[0])
+		if first == "host" && path[0] != "host" {
+			otherHostNames = true
+		}
+		if first == "tls_groups" ||
+			len(path) > 2 && first == "host" && strings.ToLower(path[2]) == "tls_groups" {
+			found = true
+			unsupported = unsupported || !plain
+		}
+	}
+
+	var visitValue func(n *tomlu.Node, path []string)
+	visitValue = func(n *tomlu.Node, path []string) {
+		switch n.Kind {
+		case tomlu.KeyValue:
+			path = slices.Concat(path, keyParts(n))
+			visit(path, false)
+			visitValue(n.Value(), path)
+		case tomlu.Array, tomlu.InlineTable:
+			for it := n.Children(); it.Next(); {
+				visitValue(it.Node(), path)
+			}
+		}
+	}
+
+	p.Reset(b)
+	for p.NextExpression() {
+		e := p.Expression()
+		switch e.Kind {
+		case tomlu.Table, tomlu.ArrayTable:
+			table = keyParts(e)
+			plainTable = e.Kind == tomlu.Table && len(table) == 2 && table[0] == "host" && table[1] != ""
+			visit(table, false)
+		case tomlu.KeyValue:
+			key := keyParts(e)
+			path := slices.Concat(table, key)
+			visit(path, plainTable && len(key) == 1 && key[0] == "tls_groups")
+			visitValue(e.Value(), path)
+		}
+	}
+	if err := p.Error(); err != nil {
+		return false, fmt.Errorf("invalid syntax: %w", err)
+	}
+	if unsupported || found && otherHostNames {
+		return false, errors.New("tls_groups must be a plain lowercase key at the root or in a lowercase [host.\"...\"] table")
+	}
+	return found, nil
+}
+
+// keyParts returns the parts of a dotted key.
+func keyParts(n *tomlu.Node) []string {
+	var parts []string
+	for it := n.Key(); it.Next(); {
+		parts = append(parts, string(it.Node().Data))
+	}
+	return parts
 }
 
 // makeStringSlice is a helper func to convert from []any to []string.
