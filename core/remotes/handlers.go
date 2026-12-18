@@ -29,6 +29,7 @@ import (
 
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/images"
+	"github.com/containerd/containerd/v2/internal/cleanup"
 	"github.com/containerd/containerd/v2/pkg/labels"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
@@ -143,7 +144,12 @@ func Fetch(ctx context.Context, ingester content.Ingester, fetcher Fetcher, desc
 	if err != nil {
 		return err
 	}
-	defer cw.Close()
+	closed := false
+	defer func() {
+		if !closed {
+			cw.Close()
+		}
+	}()
 
 	ws, err := cw.Status()
 	if err != nil {
@@ -159,17 +165,33 @@ func Fetch(ctx context.Context, ingester content.Ingester, fetcher Fetcher, desc
 	if desc.Size < 0 {
 		return fmt.Errorf("unable to fetch descriptor (%s) which reports negative content size (%d): %w", desc.Digest, desc.Size, errdefs.ErrInvalidArgument)
 	}
+
+	abortOnPrecondition := func(err error) error {
+		if err != nil && errdefs.IsFailedPrecondition(err) {
+			cw.Close()
+			closed = true
+			if im, ok := ingester.(content.IngestManager); ok {
+				cleanup.Do(ctx, func(ctx context.Context) {
+					if abortErr := im.Abort(ctx, ws.Ref); abortErr != nil && !errdefs.IsNotFound(abortErr) {
+						log.G(ctx).WithError(abortErr).WithField("ref", ws.Ref).Warn("failed to abort ingest")
+					}
+				})
+			}
+		}
+		return err
+	}
+
 	if ws.Offset == desc.Size {
 		// If writer is already complete, commit and return
 		err := cw.Commit(ctx, desc.Size, desc.Digest)
 		if err != nil && !errdefs.IsAlreadyExists(err) {
-			return fmt.Errorf("failed commit on ref %q: %w", ws.Ref, err)
+			return abortOnPrecondition(fmt.Errorf("failed commit on ref %q: %w", ws.Ref, err))
 		}
 		return err
 	}
 
 	if desc.Size == int64(len(desc.Data)) {
-		return content.Copy(ctx, cw, bytes.NewReader(desc.Data), desc.Size, desc.Digest)
+		return abortOnPrecondition(content.Copy(ctx, cw, bytes.NewReader(desc.Data), desc.Size, desc.Digest))
 	}
 
 	rc, err := fetcher.Fetch(ctx, desc)
@@ -181,7 +203,7 @@ func Fetch(ctx context.Context, ingester content.Ingester, fetcher Fetcher, desc
 	// reset after EOF, including while committing the content.
 	defer rc.Close()
 
-	return content.Copy(ctx, cw, rc, desc.Size, desc.Digest)
+	return abortOnPrecondition(content.Copy(ctx, cw, rc, desc.Size, desc.Digest))
 }
 
 // PushHandler returns a handler that will push all content from the provider

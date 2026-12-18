@@ -314,6 +314,109 @@ func TestPushSizeValidation(t *testing.T) {
 	}
 }
 
+func TestFetchAbortsIngestOnFailedPrecondition(t *testing.T) {
+	ctx := t.Context()
+	goodPayload := []byte("valid-layer-payload")
+	badPayload := []byte("wrong-layer-payload")
+	dgst := digest.FromBytes(goodPayload)
+	desc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageLayer,
+		Digest:    dgst,
+		Size:      int64(len(goodPayload)),
+	}
+
+	t.Run("digest mismatch during copy", func(t *testing.T) {
+		cs, err := local.NewStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		attempts := 0
+		fetcher := FetcherFunc(func(context.Context, ocispec.Descriptor) (io.ReadCloser, error) {
+			attempts++
+			if attempts == 1 {
+				return io.NopCloser(bytes.NewReader(badPayload)), nil
+			}
+			return io.NopCloser(bytes.NewReader(goodPayload)), nil
+		})
+
+		err = Fetch(ctx, cs, fetcher, desc)
+		if !errors.Is(err, errdefs.ErrFailedPrecondition) {
+			t.Fatalf("expected ErrFailedPrecondition on first fetch, got %v", err)
+		}
+
+		statuses, err := cs.ListStatuses(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(statuses) != 0 {
+			t.Fatalf("expected ingest to be aborted, got active statuses: %+v", statuses)
+		}
+
+		if err := Fetch(ctx, cs, fetcher, desc); err != nil {
+			t.Fatalf("expected second fetch to succeed, got %v", err)
+		}
+		if attempts != 2 {
+			t.Fatalf("expected fetcher to be called twice, got %d", attempts)
+		}
+		if _, err := cs.Info(ctx, dgst); err != nil {
+			t.Fatalf("expected blob to be committed, got %v", err)
+		}
+	})
+
+	t.Run("digest mismatch on existing full-size ingest", func(t *testing.T) {
+		cs, err := local.NewStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ref := MakeRefKey(ctx, desc)
+		w, err := content.OpenWriter(ctx, cs, content.WithRef(ref), content.WithDescriptor(desc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(badPayload); err != nil {
+			w.Close()
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		attempts := 0
+		fetcher := FetcherFunc(func(context.Context, ocispec.Descriptor) (io.ReadCloser, error) {
+			attempts++
+			return io.NopCloser(bytes.NewReader(goodPayload)), nil
+		})
+
+		err = Fetch(ctx, cs, fetcher, desc)
+		if !errors.Is(err, errdefs.ErrFailedPrecondition) {
+			t.Fatalf("expected ErrFailedPrecondition on first fetch, got %v", err)
+		}
+		if attempts != 0 {
+			t.Fatalf("expected fetcher not to be called when ingest is already full size, got %d", attempts)
+		}
+
+		statuses, err := cs.ListStatuses(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(statuses) != 0 {
+			t.Fatalf("expected ingest to be aborted, got active statuses: %+v", statuses)
+		}
+
+		if err := Fetch(ctx, cs, fetcher, desc); err != nil {
+			t.Fatalf("expected second fetch to succeed, got %v", err)
+		}
+		if attempts != 1 {
+			t.Fatalf("expected fetcher to be called once on retry, got %d", attempts)
+		}
+		if _, err := cs.Info(ctx, dgst); err != nil {
+			t.Fatalf("expected blob to be committed, got %v", err)
+		}
+	})
+}
+
 type readerFunc func(p []byte) (int, error)
 
 func (f readerFunc) Read(p []byte) (int, error) { return f(p) }

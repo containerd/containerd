@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/containerd/containerd/v2/internal/cleanup"
 	"github.com/containerd/containerd/v2/internal/randutil"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
@@ -143,9 +144,26 @@ func WriteBlob(ctx context.Context, cs Ingester, ref string, r io.Reader, desc o
 
 		return nil // already present
 	}
-	defer cw.Close()
+	closed := false
+	defer func() {
+		if !closed {
+			cw.Close()
+		}
+	}()
 
-	return Copy(ctx, cw, r, desc.Size, desc.Digest, opts...)
+	err = Copy(ctx, cw, r, desc.Size, desc.Digest, opts...)
+	if err != nil && errdefs.IsFailedPrecondition(err) {
+		cw.Close()
+		closed = true
+		if im, ok := cs.(IngestManager); ok {
+			cleanup.Do(ctx, func(ctx context.Context) {
+				if abortErr := im.Abort(ctx, ref); abortErr != nil && !errdefs.IsNotFound(abortErr) {
+					log.G(ctx).WithError(abortErr).WithField("ref", ref).Warn("failed to abort ingest")
+				}
+			})
+		}
+	}
+	return err
 }
 
 // OpenWriter opens a new writer for the given reference, retrying if the writer
