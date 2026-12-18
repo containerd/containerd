@@ -19,6 +19,7 @@ package remotes
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +34,7 @@ import (
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
+	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"golang.org/x/sync/semaphore"
 )
@@ -282,25 +284,214 @@ func PushContent(ctx context.Context, pusher Pusher, desc ocispec.Descriptor, st
 		return err
 	}
 
-	if err := images.Dispatch(ctx, pushHandler, limiter, manifests...); err != nil {
+	waves, err := orderPushDescriptors(ctx, store, manifests, indexStack)
+	if err != nil {
 		return err
 	}
 
-	// Iterate in reverse order as seen, parent always uploaded after child
-	for _, index := range slices.Backward(indexStack) {
-		err := images.Dispatch(ctx, pushHandler, limiter, index)
-		if err != nil {
+	wavePushHandler := images.HandlerFunc(func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+		descs, err := pushHandler(ctx, desc)
+		if err != nil && images.IsIndexType(desc.MediaType) {
 			// TODO(estesp): until we have a more complete method for index push, we need to report
 			// missing dependencies in an index/manifest list by sensing the "400 Bad Request"
 			// as a marker for this problem
 			if errors.Unwrap(err) != nil && strings.Contains(errors.Unwrap(err).Error(), "400 Bad Request") {
-				return fmt.Errorf("manifest list/index references to blobs and/or manifests are missing in your target registry: %w", err)
+				return nil, fmt.Errorf("manifest list/index references to blobs and/or manifests are missing in your target registry: %w", err)
 			}
+		}
+		return descs, err
+	})
+
+	for _, wave := range waves {
+		if err := images.Dispatch(ctx, wavePushHandler, limiter, wave...); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+type descriptorDeps struct {
+	subject  digest.Digest
+	children []digest.Digest
+	parsed   bool
+}
+
+// orderPushDescriptors partitions manifests and indexes into dependency-ordered
+// push waves so descriptors within each wave can be pushed concurrently while
+// ensuring:
+//   - any in-batch OCI subject is pushed in an earlier wave than the manifest
+//     or index that references it;
+//   - any in-batch child manifest or index is pushed in an earlier wave than
+//     the parent index referencing it.
+//
+// All input descriptors (including duplicates sharing a digest) are preserved
+// 1:1. External subjects, self-references, cycles, and unreadable/unparseable
+// blobs are handled without dropping descriptors or looping indefinitely.
+func orderPushDescriptors(ctx context.Context, store content.Provider, manifests, indexStack []ocispec.Descriptor) ([][]ocispec.Descriptor, error) {
+	total := len(manifests) + len(indexStack)
+	if total == 0 {
+		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if total == 1 {
+		if len(manifests) == 1 {
+			return [][]ocispec.Descriptor{{manifests[0]}}, nil
+		}
+		return [][]ocispec.Descriptor{{indexStack[0]}}, nil
+	}
+
+	// Base order: manifests first, followed by indexStack in reverse traversal
+	// order (child indexes before parent indexes).
+	nodes := make([]ocispec.Descriptor, 0, total)
+	nodes = append(nodes, manifests...)
+	for _, idx := range slices.Backward(indexStack) {
+		nodes = append(nodes, idx)
+	}
+
+	indicesByDigest := make(map[digest.Digest][]int, total)
+	for i, desc := range nodes {
+		if desc.Digest != "" {
+			indicesByDigest[desc.Digest] = append(indicesByDigest[desc.Digest], i)
+		}
+	}
+
+	// Read each unique digest once to extract OCI subject and index children.
+	depsByDigest := make(map[digest.Digest]descriptorDeps, len(indicesByDigest))
+	for _, desc := range nodes {
+		if desc.Digest == "" {
+			continue
+		}
+		if _, seen := depsByDigest[desc.Digest]; seen {
+			continue
+		}
+		p, err := content.ReadBlob(ctx, store, desc)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			depsByDigest[desc.Digest] = descriptorDeps{}
+			continue
+		}
+		var doc struct {
+			Subject   *ocispec.Descriptor  `json:"subject"`
+			Manifests []ocispec.Descriptor `json:"manifests"`
+		}
+		if err := json.Unmarshal(p, &doc); err != nil {
+			depsByDigest[desc.Digest] = descriptorDeps{}
+			continue
+		}
+		deps := descriptorDeps{parsed: true}
+		if doc.Subject != nil {
+			deps.subject = doc.Subject.Digest
+		}
+		if len(doc.Manifests) > 0 {
+			deps.children = make([]digest.Digest, 0, len(doc.Manifests))
+			for _, child := range doc.Manifests {
+				if child.Digest != "" {
+					deps.children = append(deps.children, child.Digest)
+				}
+			}
+		}
+		depsByDigest[desc.Digest] = deps
+	}
+
+	dependents := make([][]int, total)
+	inDegree := make([]int, total)
+	seenMark := make([]int, total)
+
+	addEdge := func(from, to int) {
+		if from == to || (nodes[from].Digest != "" && nodes[from].Digest == nodes[to].Digest) {
+			return
+		}
+		if seenMark[from] == to+1 {
+			return
+		}
+		seenMark[from] = to + 1
+		dependents[from] = append(dependents[from], to)
+		inDegree[to]++
+	}
+
+	for to, desc := range nodes {
+		deps := depsByDigest[desc.Digest]
+		if !deps.parsed {
+			// If an index blob could not be read or parsed, preserve the base
+			// order (manifests and earlier child indexes before this index)
+			// without blocking descriptors whose subject is this index.
+			if images.IsIndexType(desc.MediaType) {
+				for from := range to {
+					if desc.Digest != "" && depsByDigest[nodes[from].Digest].subject == desc.Digest {
+						continue
+					}
+					addEdge(from, to)
+				}
+			}
+			continue
+		}
+
+		if deps.subject != "" {
+			for _, from := range indicesByDigest[deps.subject] {
+				addEdge(from, to)
+			}
+		}
+
+		if images.IsIndexType(desc.MediaType) {
+			for _, childDigest := range deps.children {
+				for _, from := range indicesByDigest[childDigest] {
+					addEdge(from, to)
+				}
+			}
+		}
+	}
+
+	var wave []int
+	for i := range nodes {
+		if inDegree[i] == 0 {
+			wave = append(wave, i)
+		}
+	}
+
+	var waves [][]ocispec.Descriptor
+	pushed := make([]bool, total)
+	remaining := total
+
+	for remaining > 0 {
+		if len(wave) == 0 {
+			// Break cycles deterministically by selecting the earliest unpushed
+			// node with the smallest remaining in-degree.
+			pick := -1
+			for i := range nodes {
+				if pushed[i] {
+					continue
+				}
+				if pick == -1 || inDegree[i] < inDegree[pick] {
+					pick = i
+				}
+			}
+			wave = []int{pick}
+		}
+
+		descs := make([]ocispec.Descriptor, 0, len(wave))
+		var nextWave []int
+		for _, idx := range wave {
+			pushed[idx] = true
+			remaining--
+			descs = append(descs, nodes[idx])
+			for _, depOf := range dependents[idx] {
+				inDegree[depOf]--
+				if !pushed[depOf] && inDegree[depOf] == 0 {
+					nextWave = append(nextWave, depOf)
+				}
+			}
+		}
+		waves = append(waves, descs)
+		slices.Sort(nextWave)
+		wave = nextWave
+	}
+
+	return waves, nil
 }
 
 // SkipNonDistributableBlobs returns a handler that skips blobs that have a media type that is "non-distributeable".
