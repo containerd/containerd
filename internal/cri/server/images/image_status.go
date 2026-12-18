@@ -44,8 +44,15 @@ func (c *CRIImageService) ImageStatus(ctx context.Context, r *runtime.ImageStatu
 		}
 		return nil, fmt.Errorf("can not resolve %q locally: %w", r.GetImage().GetImage(), err)
 	}
-	// TODO(random-liu): [P0] Make sure corresponding snapshot exists. What if snapshot
-	// doesn't exist?
+
+	if !c.imageUnpacked(ctx, image) {
+		log.G(ctx).WithFields(log.Fields{
+			"image":       image.ID,
+			"chainID":     image.ChainID,
+			"snapshotter": c.config.Snapshotter,
+		}).Info("image is not unpacked in the configured snapshotter, reporting it as not found")
+		return &runtime.ImageStatusResponse{}, nil
+	}
 
 	runtimeImage := toCRIImage(image)
 	info, err := c.toCRIImageInfo(ctx, &image, r.GetVerbose())
@@ -57,6 +64,29 @@ func (c *CRIImageService) ImageStatus(ctx context.Context, r *runtime.ImageStatu
 		Image: runtimeImage,
 		Info:  info,
 	}, nil
+}
+
+// imageUnpacked reports whether the rootfs snapshot of the image exists in the
+// snapshotter the image service is configured with.
+//
+// An image without that snapshot cannot be used to create a container until it
+// is unpacked again, which needs its layer content in the content store. That
+// content is not guaranteed to be there: it may have been discarded after
+// unpack, or never downloaded because the layers were already unpacked for
+// another image. Such an image is reported as not found so that the caller
+// pulls it again instead of failing later with "content not found".
+func (c *CRIImageService) imageUnpacked(ctx context.Context, image imagestore.Image) bool {
+	if c.snapshotter == nil || image.ChainID == "" {
+		return true
+	}
+	if _, err := c.snapshotter.Stat(ctx, image.ChainID); err != nil {
+		if errdefs.IsNotFound(err) {
+			return false
+		}
+		// The state of the snapshot is unknown, keep the image visible.
+		log.G(ctx).WithError(err).Warnf("failed to stat snapshot %q in snapshotter %q", image.ChainID, c.config.Snapshotter)
+	}
+	return true
 }
 
 // toCRIImage converts internal image object to CRI runtime.Image.
