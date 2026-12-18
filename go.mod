@@ -44,7 +44,7 @@ require (
 	github.com/google/go-cmp v0.7.0
 	github.com/google/uuid v1.6.0
 	github.com/grpc-ecosystem/go-grpc-middleware/providers/prometheus v1.1.1
-	github.com/intel/goresctrl v0.13.0
+	github.com/intel/goresctrl v0.14.0
 	github.com/klauspost/compress v1.20.5
 	github.com/mdlayher/vsock v1.4.0
 	github.com/moby/locker v1.0.1 //gosocialcheck:trusted
