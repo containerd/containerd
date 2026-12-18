@@ -292,6 +292,7 @@ func NewCRIService(options *CRIServiceOptions) (CRIService, runtime.RuntimeServi
 		SupplementalGroupsPolicy:  true,
 		UserNamespacesHostNetwork: goruntime.GOOS == "linux",
 		PodNetworkIsolated:        goruntime.GOOS == "linux",
+		ContainerUlimits:          goruntime.GOOS == "linux",
 	}
 
 	return c, c, nil
