@@ -19,6 +19,7 @@ package filters
 import (
 	"fmt"
 	"io"
+	"regexp"
 
 	"github.com/containerd/errdefs"
 )
@@ -152,7 +153,7 @@ func (p *parser) selector() (selector, error) {
 		allowAltQuotes = true
 	}
 
-	value, err := p.value(allowAltQuotes)
+	pos, value, err := p.value(allowAltQuotes)
 	if err != nil {
 		if err == io.EOF {
 			return selector{}, io.ErrUnexpectedEOF
@@ -160,11 +161,21 @@ func (p *parser) selector() (selector, error) {
 		return selector{}, err
 	}
 
-	return selector{
+	sel := selector{
 		fieldpath: fieldpath,
 		value:     value,
 		operator:  op,
-	}, nil
+	}
+
+	if op == operatorMatches {
+		re, err := regexp.Compile(value)
+		if err != nil {
+			return selector{}, p.mkerr(pos, "invalid regular expression: %v", err)
+		}
+		sel.re = re
+	}
+
+	return sel, nil
 }
 
 func (p *parser) fieldpath() ([]string, error) {
@@ -235,19 +246,20 @@ func (p *parser) operator() (operator, error) {
 	return 0, p.mkerr(pos, `expected an operator ("=="|"!="|"~=")`)
 }
 
-func (p *parser) value(allowAltQuotes bool) (string, error) {
+func (p *parser) value(allowAltQuotes bool) (int, string, error) {
 	pos, tok, s := p.scanner.scan()
 
 	switch tok {
 	case tokenValue, tokenField:
-		return s, nil
+		return pos, s, nil
 	case tokenQuoted:
-		return p.unquote(pos, s, allowAltQuotes)
+		v, err := p.unquote(pos, s, allowAltQuotes)
+		return pos, v, err
 	case tokenIllegal:
-		return "", p.mkerr(pos, "%s", p.scanner.err)
+		return pos, "", p.mkerr(pos, "%s", p.scanner.err)
 	}
 
-	return "", p.mkerr(pos, "expected value or quoted")
+	return pos, "", p.mkerr(pos, "expected value or quoted")
 }
 
 func (p *parser) unquote(pos int, s string, allowAlts bool) (string, error) {
