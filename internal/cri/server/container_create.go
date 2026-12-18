@@ -828,8 +828,11 @@ func (c *criService) buildLinuxSpec(
 		}
 	}
 
-	specOpts = append(specOpts, customopts.WithDevices(c.os, config, c.config.DeviceOwnershipFromSecurityContext),
-		customopts.WithCapabilities(securityContext, c.allCaps))
+	specOpts = append(specOpts, customopts.WithDevices(c.os, config, c.config.DeviceOwnershipFromSecurityContext))
+	if ociRuntime.BaseRuntimeSpec == "" && ociRuntime.CapabilityProfile != "" {
+		specOpts = append(specOpts, oci.WithCapabilityProfile(ociRuntime.CapabilityProfile))
+	}
+	specOpts = append(specOpts, customopts.WithCapabilities(securityContext, c.allCaps))
 
 	if securityContext.GetPrivileged() {
 		if !sandboxConfig.GetLinux().GetSecurityContext().GetPrivileged() {

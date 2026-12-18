@@ -53,6 +53,17 @@ func TestValidateConfig(t *testing.T) {
 			},
 			runtimeExpectedErr: "no corresponding runtime configured in `containerd.runtimes` for `containerd` `default_runtime_name = \"default\"",
 		},
+		"invalid capability profile": {
+			runtimeConfig: &RuntimeConfig{
+				ContainerdConfig: ContainerdConfig{
+					DefaultRuntimeName: RuntimeDefault,
+					Runtimes: map[string]Runtime{
+						RuntimeDefault: {CapabilityProfile: "invalid"},
+					},
+				},
+			},
+			runtimeExpectedErr: "invalid `capability_profile`: unknown capability profile \"invalid\"",
+		},
 		"cni.bin_dirs": {
 			runtimeConfig: &RuntimeConfig{
 				ContainerdConfig: ContainerdConfig{
