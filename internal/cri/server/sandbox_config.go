@@ -74,15 +74,8 @@ func buildSandboxConfig(meta *sandboxstore.Metadata, mountLabel string, linux bo
 				{Type: string(runtimespec.NetworkNamespace), Scope: network},
 				{Type: string(runtimespec.UTSNamespace), Scope: network},
 				{Type: string(runtimespec.IPCNamespace), Scope: podScope(nsOpts.GetIpc())},
+				{Type: string(runtimespec.PIDNamespace), Scope: namespaceScope(nsOpts.GetPid())},
 			},
-		}
-		// TARGET shares the PID namespace of another container. It does not
-		// apply to a pod.
-		if pid := nsOpts.GetPid(); pid != runtime.NamespaceMode_TARGET {
-			lc.Namespaces = append(lc.Namespaces, &apitypes.LinuxNamespace{
-				Type:  string(runtimespec.PIDNamespace),
-				Scope: namespaceScope(pid),
-			})
 		}
 		if userns := nsOpts.GetUsernsOptions(); userns != nil && userns.GetMode() == runtime.NamespaceMode_POD {
 			lc.Namespaces = append(lc.Namespaces, &apitypes.LinuxNamespace{
@@ -207,7 +200,9 @@ func sandboxAttachments(info sandbox.Sandbox, pid uint32) (*apitypes.SandboxAtta
 // container, and a missing namespace is the node's. A spec without a Linux
 // section does not describe namespaces.
 //
-// TODO: remove once containerd-shim-sandboxed-runc-v2 returns attachments.
+// TODO: revisit this conversion when the podsandbox controller is removed.
+// Keep it while CRI supports controllers that return a spec and no
+// attachments.
 func specAttachments(spec *runtimespec.Spec) *apitypes.SandboxAttachments {
 	attachments := &apitypes.SandboxAttachments{}
 	for _, m := range spec.Mounts {

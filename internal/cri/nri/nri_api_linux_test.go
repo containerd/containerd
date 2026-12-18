@@ -19,11 +19,51 @@ package nri
 import (
 	"testing"
 
+	apitypes "github.com/containerd/containerd/api/types"
 	cstore "github.com/containerd/containerd/v2/internal/cri/store/container"
 	sstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
 	"github.com/containerd/nri/pkg/api"
+	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
+	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
+
+func TestCRIPodSandboxGetLinuxNamespaces(t *testing.T) {
+	netns := t.TempDir()
+	pod := &criPodSandbox{
+		spec: &runtimespec.Spec{},
+		Sandbox: &sstore.Sandbox{Attachments: &apitypes.SandboxAttachments{
+			LinuxNamespaces: []*apitypes.LinuxNamespace{
+				{Type: "network", Scope: apitypes.LinuxNamespace_SCOPE_SANDBOX, Path: netns},
+				{Type: "ipc", Scope: apitypes.LinuxNamespace_SCOPE_NODE},
+				{Type: "pid", Scope: apitypes.LinuxNamespace_SCOPE_CONTAINER},
+			},
+		}},
+	}
+	assert.Equal(t, []*api.LinuxNamespace{
+		{Type: "network", Path: netns},
+		{Type: "pid"},
+	}, pod.GetLinuxNamespaces())
+
+	// A sandbox with a spec reports the namespaces of the spec. CRI converts
+	// the spec of a sandbox without a process to attachments, which keep
+	// only the namespaces that a container joins.
+	pod = &criPodSandbox{
+		spec: &runtimespec.Spec{Linux: &runtimespec.Linux{
+			Namespaces: []runtimespec.LinuxNamespace{
+				{Type: runtimespec.IPCNamespace, Path: netns},
+				{Type: runtimespec.MountNamespace},
+			},
+		}},
+		Sandbox: &sstore.Sandbox{Attachments: &apitypes.SandboxAttachments{
+			LinuxNamespaces: []*apitypes.LinuxNamespace{{Type: "ipc", Scope: apitypes.LinuxNamespace_SCOPE_SANDBOX, Path: netns}},
+		}},
+	}
+	expected := []*api.LinuxNamespace{{Type: "ipc", Path: netns}, {Type: "mount"}}
+	assert.Equal(t, expected, pod.GetLinuxNamespaces())
+	pod.Attachments = nil
+	assert.Equal(t, expected, pod.GetLinuxNamespaces())
+}
 
 func TestCRIPodSandboxGetIPs(t *testing.T) {
 	testCases := []struct {
@@ -137,4 +177,40 @@ func TestCRIContainerGetImage(t *testing.T) {
 			assert.Equal(t, tc.expected, tc.ctr.GetImage())
 		})
 	}
+}
+
+func TestCRIPodSandboxGetAnnotations(t *testing.T) {
+	pod := &criPodSandbox{
+		spec: &runtimespec.Spec{},
+		Sandbox: &sstore.Sandbox{Metadata: sstore.Metadata{
+			ID: "sandbox-id",
+			Config: &runtime.PodSandboxConfig{
+				Metadata: &runtime.PodSandboxMetadata{Name: "name", Namespace: "namespace", Uid: "uid"},
+				Annotations: map[string]string{
+					"pod":                          "value",
+					"io.kubernetes.cri.sandbox-id": "from-pod",
+					"io.kubernetes.cri.podsandbox.image-name": "from-pod",
+				},
+			},
+		}},
+	}
+	// A sandbox without a spec reports the annotations that CRI generates.
+	assert.Equal(t, map[string]string{
+		"pod":                                     "value",
+		"io.kubernetes.cri.container-type":        "sandbox",
+		"io.kubernetes.cri.sandbox-id":            "sandbox-id",
+		"io.kubernetes.cri.sandbox-name":          "name",
+		"io.kubernetes.cri.sandbox-namespace":     "namespace",
+		"io.kubernetes.cri.sandbox-uid":           "uid",
+		"io.kubernetes.cri.sandbox-log-directory": "",
+	}, pod.GetAnnotations())
+
+	// A sandbox with a spec reports the pod annotations and those of the
+	// spec, without generated ones.
+	pod.spec.Annotations = map[string]string{"io.kubernetes.cri.sandbox-id": "from-spec"}
+	assert.Equal(t, map[string]string{
+		"pod":                          "value",
+		"io.kubernetes.cri.sandbox-id": "from-spec",
+		"io.kubernetes.cri.podsandbox.image-name": "from-pod",
+	}, pod.GetAnnotations())
 }

@@ -19,18 +19,23 @@
 package sandbox
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	api "github.com/containerd/containerd/api/runtime/sandbox/v1"
+	"github.com/containerd/containerd/api/types"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/typeurl/v2"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/anypb"
+
+	"github.com/containerd/containerd/v2/internal/cri/sandboxfiles"
 )
 
 const (
@@ -38,239 +43,376 @@ const (
 	testNetNS = "/var/run/netns/cni-test"
 )
 
-func testPodConfig() *runtime.PodSandboxConfig {
-	return &runtime.PodSandboxConfig{
-		Metadata: &runtime.PodSandboxMetadata{
-			Name:      "pod",
-			Uid:       "pod-uid",
-			Namespace: "pod-ns",
-		},
-		Hostname:     "pod-hostname",
-		LogDirectory: "/var/log/pods/pod",
-		DnsConfig: &runtime.DNSConfig{
-			Servers: []string{"10.0.0.10"},
-		},
-		Linux: &runtime.LinuxPodSandboxConfig{
-			CgroupParent: "/kubepods/pod",
-			SecurityContext: &runtime.LinuxSandboxSecurityContext{
-				NamespaceOptions: &runtime.NamespaceOption{},
+func namespace(t specs.LinuxNamespaceType, scope types.LinuxNamespace_Scope) *types.LinuxNamespace {
+	return &types.LinuxNamespace{Type: string(t), Scope: scope}
+}
+
+const (
+	sandboxScope   = types.LinuxNamespace_SCOPE_SANDBOX
+	containerScope = types.LinuxNamespace_SCOPE_CONTAINER
+	nodeScope      = types.LinuxNamespace_SCOPE_NODE
+)
+
+// testSandboxConfig is the config of a pod with its own network, UTS, IPC and
+// PID namespaces, as CRI builds it.
+func testSandboxConfig() *types.SandboxConfig {
+	return &types.SandboxConfig{
+		Hostname:  "pod-hostname",
+		NetnsPath: testNetNS,
+		Dns:       &types.SandboxConfig_DNS{Servers: []string{"10.0.0.10"}},
+		Linux: &types.LinuxSandboxConfig{
+			HostCgroupParent:    "/kubepods/pod",
+			SelinuxProcessLabel: "system_u:system_r:container_t:s0:c1,c2",
+			SelinuxMountLabel:   "system_u:object_r:container_file_t:s0:c1,c2",
+			Namespaces: []*types.LinuxNamespace{
+				namespace(specs.NetworkNamespace, sandboxScope),
+				namespace(specs.UTSNamespace, sandboxScope),
+				namespace(specs.IPCNamespace, sandboxScope),
+				namespace(specs.PIDNamespace, sandboxScope),
 			},
 		},
 	}
 }
 
-func createRequest(t *testing.T, pc *runtime.PodSandboxConfig, netns string) *api.CreateSandboxRequest {
+// setScope sets the scope of a namespace type, adding the entry if needed.
+func setScope(sc *types.SandboxConfig, t specs.LinuxNamespaceType, scope types.LinuxNamespace_Scope) {
+	for _, ns := range sc.Linux.Namespaces {
+		if ns.Type == string(t) {
+			ns.Scope = scope
+			return
+		}
+	}
+	sc.Linux.Namespaces = append(sc.Linux.Namespaces, namespace(t, scope))
+}
+
+func hostNetwork(sc *types.SandboxConfig) {
+	sc.NetnsPath = ""
+	setScope(sc, specs.NetworkNamespace, nodeScope)
+	setScope(sc, specs.UTSNamespace, nodeScope)
+}
+
+func createRequest(t *testing.T, sc *types.SandboxConfig, rc *types.RuncSandboxConfig) *api.CreateSandboxRequest {
 	t.Helper()
 	req := &api.CreateSandboxRequest{
-		SandboxID:   testID,
-		BundlePath:  "/bundle",
-		NetnsPath:   netns,
-		Annotations: map[string]string{"extra": "annotation"},
+		SandboxID:  testID,
+		BundlePath: "/bundle",
+		Sandbox:    &types.Sandbox{SandboxID: testID, Config: sc},
 	}
-	if pc != nil {
-		any, err := typeurl.MarshalAnyToProto(pc)
+	if rc != nil {
+		any, err := typeurl.MarshalAnyToProto(rc)
 		require.NoError(t, err)
-		req.Options = any
+		req.Sandbox.Extensions = map[string]*anypb.Any{runcConfigKey: any}
 	}
 	return req
 }
 
+func sysctls(s map[string]string) *types.RuncSandboxConfig {
+	return &types.RuncSandboxConfig{Sysctls: s}
+}
+
 func TestConfigFromRequest(t *testing.T) {
-	t.Run("options are required", func(t *testing.T) {
-		_, err := ConfigFromRequest(createRequest(t, nil, testNetNS))
-		require.Error(t, err)
-		assert.True(t, errdefs.IsInvalidArgument(err))
+	t.Run("the sandbox config is required", func(t *testing.T) {
+		_, err := ConfigFromRequest(createRequest(t, nil, nil))
+		assert.ErrorIs(t, err, errdefs.ErrInvalidArgument)
 	})
 
 	t.Run("pod namespaces", func(t *testing.T) {
-		cfg, err := ConfigFromRequest(createRequest(t, testPodConfig(), testNetNS))
+		cfg, err := ConfigFromRequest(createRequest(t, testSandboxConfig(), nil))
 		require.NoError(t, err)
 		assert.Equal(t, testID, cfg.ID)
 		assert.Equal(t, "pod-hostname", cfg.Hostname)
 		assert.False(t, cfg.HostNetwork)
 		assert.False(t, cfg.HostIPC)
 		assert.False(t, cfg.HostPID)
+		assert.True(t, cfg.SharedPID)
+		assert.False(t, cfg.UserNS)
 		assert.Equal(t, testNetNS, cfg.NetNSPath)
 		assert.Equal(t, "/kubepods/pod", cfg.CgroupParent)
 		assert.Equal(t, []string{"10.0.0.10"}, cfg.DNS.GetServers())
-		assert.Equal(t, defaultSysctls, cfg.Sysctls, "the pause defaults apply to a pod with its own network namespace")
-		assert.Equal(t, map[string]string{"extra": "annotation"}, cfg.Annotations, "the annotations of the request")
+		assert.EqualValues(t, sandboxfiles.DefaultShmSize, cfg.ShmSize)
+		assert.Equal(t, initOOMScoreAdj, cfg.OOMScoreAdj)
+		assert.Equal(t, "system_u:system_r:container_t:s0:c1,c2", cfg.SelinuxProcessLabel)
+		assert.Equal(t, "system_u:object_r:container_file_t:s0:c1,c2", cfg.SelinuxMountLabel)
+		assert.Empty(t, cfg.Sysctls, "the caller resolves the defaults")
 	})
 
-	t.Run("pod network requires a network namespace path", func(t *testing.T) {
-		_, err := ConfigFromRequest(createRequest(t, testPodConfig(), ""))
-		require.Error(t, err)
-		assert.True(t, errdefs.IsInvalidArgument(err))
-	})
-
-	t.Run("host network", func(t *testing.T) {
-		pc := testPodConfig()
-		pc.Linux.SecurityContext.NamespaceOptions.Network = runtime.NamespaceMode_NODE
-		cfg, err := ConfigFromRequest(createRequest(t, pc, ""))
-		require.NoError(t, err)
-		assert.True(t, cfg.HostNetwork)
-		assert.Empty(t, cfg.NetNSPath)
-		assert.Empty(t, cfg.Sysctls, "no network defaults for a pod in the host network namespace")
-
-		pc.Linux.Sysctls = map[string]string{"net.ipv4.ip_forward": "1"}
-		_, err = ConfigFromRequest(createRequest(t, pc, ""))
-		require.Error(t, err, "a net sysctl would change the host")
-		assert.True(t, errdefs.IsInvalidArgument(err))
-	})
-
-	t.Run("host ipc", func(t *testing.T) {
-		pc := testPodConfig()
-		pc.Linux.SecurityContext.NamespaceOptions.Ipc = runtime.NamespaceMode_NODE
-		cfg, err := ConfigFromRequest(createRequest(t, pc, testNetNS))
-		require.NoError(t, err)
-		assert.True(t, cfg.HostIPC)
-
-		pc.Linux.Sysctls = map[string]string{"kernel.shm_rmid_forced": "1"}
-		_, err = ConfigFromRequest(createRequest(t, pc, testNetNS))
-		require.Error(t, err, "an IPC sysctl would change the host")
-		assert.True(t, errdefs.IsInvalidArgument(err))
-	})
-
-	t.Run("host pid", func(t *testing.T) {
-		pc := testPodConfig()
-		pc.Linux.SecurityContext.NamespaceOptions.Pid = runtime.NamespaceMode_NODE
-		cfg, err := ConfigFromRequest(createRequest(t, pc, testNetNS))
-		require.NoError(t, err)
-		assert.True(t, cfg.HostPID)
-	})
-
-	t.Run("pod sysctls win over the defaults", func(t *testing.T) {
-		pc := testPodConfig()
-		pc.Linux.Sysctls = map[string]string{
-			"net.ipv4.ip_unprivileged_port_start": "1024",
-			"kernel.shm_rmid_forced":              "1",
-			"fs.mqueue.msg_max":                   "20",
+	t.Run("runc config", func(t *testing.T) {
+		oomScoreAdj := int32(-500)
+		rc := &types.RuncSandboxConfig{
+			Sysctls:     map[string]string{"net.ipv4.ip_unprivileged_port_start": "0"},
+			OomScoreAdj: &oomScoreAdj,
 		}
-		cfg, err := ConfigFromRequest(createRequest(t, pc, testNetNS))
+		cfg, err := ConfigFromRequest(createRequest(t, testSandboxConfig(), rc))
 		require.NoError(t, err)
-		assert.Equal(t, map[string]string{
-			"net.ipv4.ip_unprivileged_port_start": "1024",
-			"net.ipv4.ping_group_range":           "0 2147483647",
-			"kernel.shm_rmid_forced":              "1",
-			"fs.mqueue.msg_max":                   "20",
-		}, cfg.Sysctls)
+		assert.Equal(t, rc.Sysctls, cfg.Sysctls)
+		assert.Equal(t, -500, cfg.OOMScoreAdj)
 	})
 
-	t.Run("slash separated sysctls", func(t *testing.T) {
-		// kubelet passes sysctl names with either separator through as
-		// written; they are classified and kept in dotted form.
-		pc := testPodConfig()
-		pc.Linux.Sysctls = map[string]string{"net/ipv4/ping_group_range": "1 1", "kernel/shm_rmid_forced": "1"}
-		cfg, err := ConfigFromRequest(createRequest(t, pc, testNetNS))
+	t.Run("shm size", func(t *testing.T) {
+		sc := testSandboxConfig()
+		size := uint64(1 << 20)
+		sc.Linux.DevShmSizeBytes = &size
+		cfg, err := ConfigFromRequest(createRequest(t, sc, nil))
 		require.NoError(t, err)
-		assert.Equal(t, map[string]string{
-			"net.ipv4.ip_unprivileged_port_start": "0",
-			"net.ipv4.ping_group_range":           "1 1",
-			"kernel.shm_rmid_forced":              "1",
-		}, cfg.Sysctls)
+		assert.EqualValues(t, 1<<20, cfg.ShmSize)
 
-		pc.Linux.SecurityContext.NamespaceOptions.Ipc = runtime.NamespaceMode_NODE
-		_, err = ConfigFromRequest(createRequest(t, pc, testNetNS))
-		require.Error(t, err, "an IPC sysctl would change the host, however it is spelled")
-		assert.True(t, errdefs.IsInvalidArgument(err))
-
-		// One sysctl under both spellings does not have a single value to apply.
-		pc = testPodConfig()
-		pc.Linux.Sysctls = map[string]string{"net.ipv4.ip_forward": "1", "net/ipv4/ip_forward": "0"}
-		_, err = ConfigFromRequest(createRequest(t, pc, testNetNS))
+		size = math.MaxInt64 + 1
+		_, err = ConfigFromRequest(createRequest(t, sc, nil))
 		assert.ErrorIs(t, err, errdefs.ErrInvalidArgument)
 	})
 
-	t.Run("shared pid namespace is accepted but not shared", func(t *testing.T) {
-		// NamespaceMode_POD is the zero value, so it is what a pod config
-		// without explicit namespace options (crictl, critest) asks for.
-		pc := testPodConfig()
-		pc.Linux.SecurityContext.NamespaceOptions.Pid = runtime.NamespaceMode_POD
-		cfg, err := ConfigFromRequest(createRequest(t, pc, testNetNS))
+	t.Run("no linux config", func(t *testing.T) {
+		cfg, err := ConfigFromRequest(createRequest(t, &types.SandboxConfig{NetnsPath: testNetNS}, nil))
 		require.NoError(t, err)
-		assert.True(t, cfg.SharedPID)
+		assert.EqualValues(t, sandboxfiles.DefaultShmSize, cfg.ShmSize)
+		assert.False(t, cfg.HostNetwork || cfg.HostIPC || cfg.HostPID || cfg.SharedPID || cfg.UserNS)
+	})
 
-		pc.Linux.SecurityContext.NamespaceOptions.Pid = runtime.NamespaceMode_CONTAINER
-		cfg, err = ConfigFromRequest(createRequest(t, pc, testNetNS))
+	t.Run("pod network requires a network namespace path", func(t *testing.T) {
+		sc := testSandboxConfig()
+		sc.NetnsPath = ""
+		_, err := ConfigFromRequest(createRequest(t, sc, nil))
+		assert.ErrorIs(t, err, errdefs.ErrInvalidArgument)
+	})
+
+	t.Run("host network", func(t *testing.T) {
+		sc := testSandboxConfig()
+		hostNetwork(sc)
+		cfg, err := ConfigFromRequest(createRequest(t, sc, nil))
 		require.NoError(t, err)
+		assert.True(t, cfg.HostNetwork)
+		assert.Empty(t, cfg.NetNSPath)
+
+		_, err = ConfigFromRequest(createRequest(t, sc, sysctls(map[string]string{"net.ipv4.ip_forward": "1"})))
+		assert.ErrorIs(t, err, errdefs.ErrInvalidArgument, "a net sysctl would change the host")
+	})
+
+	t.Run("host ipc", func(t *testing.T) {
+		sc := testSandboxConfig()
+		setScope(sc, specs.IPCNamespace, nodeScope)
+		cfg, err := ConfigFromRequest(createRequest(t, sc, nil))
+		require.NoError(t, err)
+		assert.True(t, cfg.HostIPC)
+
+		_, err = ConfigFromRequest(createRequest(t, sc, sysctls(map[string]string{"kernel.shm_rmid_forced": "1"})))
+		assert.ErrorIs(t, err, errdefs.ErrInvalidArgument, "an IPC sysctl would change the host")
+	})
+
+	t.Run("pid namespace", func(t *testing.T) {
+		sc := testSandboxConfig()
+		setScope(sc, specs.PIDNamespace, nodeScope)
+		cfg, err := ConfigFromRequest(createRequest(t, sc, nil))
+		require.NoError(t, err)
+		assert.True(t, cfg.HostPID)
+		assert.False(t, cfg.SharedPID)
+
+		setScope(sc, specs.PIDNamespace, containerScope)
+		cfg, err = ConfigFromRequest(createRequest(t, sc, nil))
+		require.NoError(t, err)
+		assert.False(t, cfg.HostPID)
 		assert.False(t, cfg.SharedPID)
 	})
 
-	t.Run("target pid namespace is invalid for a sandbox", func(t *testing.T) {
-		pc := testPodConfig()
-		pc.Linux.SecurityContext.NamespaceOptions.Pid = runtime.NamespaceMode_TARGET
-		_, err := ConfigFromRequest(createRequest(t, pc, testNetNS))
-		require.Error(t, err)
-		assert.True(t, errdefs.IsInvalidArgument(err))
+	t.Run("unlisted namespaces", func(t *testing.T) {
+		sc := testSandboxConfig()
+		sc.Linux.Namespaces = nil
+		cfg, err := ConfigFromRequest(createRequest(t, sc, nil))
+		require.NoError(t, err)
+		assert.False(t, cfg.HostNetwork)
+		assert.False(t, cfg.HostIPC)
+		assert.False(t, cfg.HostPID)
+		assert.False(t, cfg.SharedPID, "each container gets its own PID namespace")
+		assert.False(t, cfg.UserNS)
+	})
+
+	t.Run("invalid namespaces", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			ns      *types.LinuxNamespace
+			wantErr error
+		}{
+			"listed twice":             {namespace(specs.IPCNamespace, sandboxScope), errdefs.ErrInvalidArgument},
+			"no scope":                 {&types.LinuxNamespace{Type: "user"}, errdefs.ErrInvalidArgument},
+			"container user namespace": {namespace(specs.UserNamespace, containerScope), errdefs.ErrInvalidArgument},
+			"unknown type":             {namespace(specs.CgroupNamespace, sandboxScope), errdefs.ErrNotImplemented},
+			"existing namespace":       {&types.LinuxNamespace{Type: "user", Scope: sandboxScope, Path: "/proc/1/ns/user"}, errdefs.ErrNotImplemented},
+		} {
+			sc := testSandboxConfig()
+			sc.Linux.Namespaces = append(sc.Linux.Namespaces, tc.ns)
+			_, err := ConfigFromRequest(createRequest(t, sc, nil))
+			assert.ErrorIs(t, err, tc.wantErr, name)
+		}
+
+		sc := testSandboxConfig()
+		setScope(sc, specs.UTSNamespace, nodeScope)
+		_, err := ConfigFromRequest(createRequest(t, sc, nil))
+		assert.ErrorIs(t, err, errdefs.ErrNotImplemented, "the UTS namespace follows the network namespace")
+	})
+
+	t.Run("sysctls", func(t *testing.T) {
+		// kubelet passes sysctl names with either separator through as
+		// written; they are classified and kept in dotted form.
+		rc := sysctls(map[string]string{"net/ipv4/ping_group_range": "1 1", "kernel/shm_rmid_forced": "1", "fs.mqueue.msg_max": "20"})
+		cfg, err := ConfigFromRequest(createRequest(t, testSandboxConfig(), rc))
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{
+			"net.ipv4.ping_group_range": "1 1",
+			"kernel.shm_rmid_forced":    "1",
+			"fs.mqueue.msg_max":         "20",
+		}, cfg.Sysctls)
+
+		sc := testSandboxConfig()
+		setScope(sc, specs.IPCNamespace, nodeScope)
+		_, err = ConfigFromRequest(createRequest(t, sc, rc))
+		assert.ErrorIs(t, err, errdefs.ErrInvalidArgument, "an IPC sysctl would change the host, however it is spelled")
+
+		// One sysctl under both spellings does not have a single value to apply.
+		rc = sysctls(map[string]string{"net.ipv4.ip_forward": "1", "net/ipv4/ip_forward": "0"})
+		_, err = ConfigFromRequest(createRequest(t, testSandboxConfig(), rc))
+		assert.ErrorIs(t, err, errdefs.ErrInvalidArgument)
 	})
 
 	t.Run("user namespace", func(t *testing.T) {
-		mapping := func(containerID, hostID, length uint32) []*runtime.IDMapping {
-			return []*runtime.IDMapping{{ContainerId: containerID, HostId: hostID, Length: length}}
+		mapping := func(containerID, hostID, size uint32) []*types.LinuxSandboxConfig_IDMapping {
+			return []*types.LinuxSandboxConfig_IDMapping{{ContainerID: containerID, HostID: hostID, Size: size}}
 		}
 		valid := mapping(0, 100000, 65536)
-		pc := testPodConfig()
-		ns := pc.Linux.SecurityContext.NamespaceOptions
-		ns.UsernsOptions = &runtime.UserNamespace{Uids: valid, Gids: mapping(0, 200000, 65536)}
-		cfg, err := ConfigFromRequest(createRequest(t, pc, testNetNS))
+		sc := testSandboxConfig()
+		setScope(sc, specs.UserNamespace, sandboxScope)
+		sc.Linux.UidMappings, sc.Linux.GidMappings = valid, mapping(0, 200000, 65536)
+		cfg, err := ConfigFromRequest(createRequest(t, sc, nil))
 		require.NoError(t, err)
 		assert.True(t, cfg.UserNS)
 		assert.Equal(t, specs.LinuxIDMapping{HostID: 100000, Size: 65536}, cfg.UIDMapping)
 		assert.Equal(t, specs.LinuxIDMapping{HostID: 200000, Size: 65536}, cfg.GIDMapping)
-		assert.Equal(t, map[string]string{"net.ipv4.ip_unprivileged_port_start": "0"}, cfg.Sysctls, "no default ping group range")
 
-		for name, u := range map[string]*runtime.UserNamespace{
-			"no mapping":               {},
-			"two uid mappings":         {Uids: append(mapping(0, 100000, 65536), mapping(65536, 300000, 1)...), Gids: valid},
-			"no root":                  {Uids: mapping(1, 100000, 65536), Gids: valid},
-			"init user is not mapped":  {Uids: valid, Gids: mapping(0, 100000, 65535)},
-			"container user namespace": {Mode: runtime.NamespaceMode_CONTAINER, Uids: valid, Gids: valid},
+		for name, m := range map[string][2][]*types.LinuxSandboxConfig_IDMapping{
+			"no mapping":              {},
+			"two uid mappings":        {append(mapping(0, 100000, 65536), mapping(65536, 300000, 1)...), valid},
+			"no root":                 {mapping(1, 100000, 65536), valid},
+			"init user is not mapped": {valid, mapping(0, 100000, 65535)},
 		} {
-			ns.UsernsOptions = u
-			_, err := ConfigFromRequest(createRequest(t, pc, testNetNS))
-			require.Error(t, err, name)
-			assert.True(t, errdefs.IsInvalidArgument(err), name)
+			sc.Linux.UidMappings, sc.Linux.GidMappings = m[0], m[1]
+			_, err := ConfigFromRequest(createRequest(t, sc, nil))
+			assert.ErrorIs(t, err, errdefs.ErrInvalidArgument, name)
 		}
 
-		ns.UsernsOptions = &runtime.UserNamespace{Uids: valid, Gids: valid}
-		ns.Network = runtime.NamespaceMode_NODE
-		cfg, err = ConfigFromRequest(createRequest(t, pc, ""))
+		sc.Linux.UidMappings, sc.Linux.GidMappings = valid, valid
+		hostNetwork(sc)
+		cfg, err = ConfigFromRequest(createRequest(t, sc, nil))
 		require.NoError(t, err)
 		assert.True(t, cfg.UserNS, "with the host network")
 
-		ns.UsernsOptions = &runtime.UserNamespace{Mode: runtime.NamespaceMode_NODE}
-		cfg, err = ConfigFromRequest(createRequest(t, pc, ""))
-		require.NoError(t, err, "the host user namespace is the default")
+		setScope(sc, specs.UserNamespace, nodeScope)
+		cfg, err = ConfigFromRequest(createRequest(t, sc, nil))
+		require.NoError(t, err)
 		assert.False(t, cfg.UserNS)
 	})
 
 	t.Run("unsupported sysctls", func(t *testing.T) {
-		pc := testPodConfig()
-		pc.Linux.Sysctls = map[string]string{"user.max_user_namespaces": "10"}
-		_, err := ConfigFromRequest(createRequest(t, pc, testNetNS))
-		require.Error(t, err)
-		assert.True(t, errdefs.IsNotImplemented(err), "user.* is not supported yet")
-
-		pc.Linux.Sysctls = map[string]string{"vm.swappiness": "10"}
-		_, err = ConfigFromRequest(createRequest(t, pc, testNetNS))
-		require.Error(t, err)
-		assert.True(t, errdefs.IsInvalidArgument(err), "not namespaced")
-
-		pc.Linux.Sysctls = map[string]string{".": "x"}
-		_, err = ConfigFromRequest(createRequest(t, pc, testNetNS))
-		require.Error(t, err)
-		assert.True(t, errdefs.IsInvalidArgument(err), "not a key")
+		for key, wantErr := range map[string]error{
+			"user.max_user_namespaces": errdefs.ErrNotImplemented,
+			"vm.swappiness":            errdefs.ErrInvalidArgument,
+			".":                        errdefs.ErrInvalidArgument,
+		} {
+			_, err := ConfigFromRequest(createRequest(t, testSandboxConfig(), sysctls(map[string]string{key: "10"})))
+			assert.ErrorIs(t, err, wantErr, key)
+		}
 	})
 
 	t.Run("hostname defaults to the node hostname", func(t *testing.T) {
-		pc := testPodConfig()
-		pc.Hostname = ""
-		cfg, err := ConfigFromRequest(createRequest(t, pc, testNetNS))
+		sc := testSandboxConfig()
+		sc.Hostname = ""
+		cfg, err := ConfigFromRequest(createRequest(t, sc, nil))
 		require.NoError(t, err)
 		hostname, err := os.Hostname()
 		require.NoError(t, err)
 		assert.Equal(t, hostname, cfg.Hostname)
 	})
+}
+
+func TestSandboxAttachments(t *testing.T) {
+	pins := Pins{IPC: "/bundle/ns/ipc", UTS: "/bundle/ns/uts"}
+	ns := func(t specs.LinuxNamespaceType, scope types.LinuxNamespace_Scope, path string) *types.LinuxNamespace {
+		return &types.LinuxNamespace{Type: string(t), Scope: scope, Path: path}
+	}
+	for name, tc := range map[string]struct {
+		cfg      *Config
+		pins     Pins
+		expected []*types.LinuxNamespace
+	}{
+		"pod namespaces": {
+			cfg:  &Config{NetNSPath: testNetNS},
+			pins: pins,
+			expected: []*types.LinuxNamespace{
+				ns(specs.NetworkNamespace, sandboxScope, testNetNS),
+				ns(specs.IPCNamespace, sandboxScope, pins.IPC),
+				ns(specs.UTSNamespace, sandboxScope, pins.UTS),
+				ns(specs.UserNamespace, nodeScope, ""),
+				ns(specs.PIDNamespace, containerScope, ""),
+			},
+		},
+		"shared PID and user namespaces": {
+			cfg:  &Config{NetNSPath: testNetNS, SharedPID: true, UserNS: true},
+			pins: Pins{IPC: pins.IPC, UTS: pins.UTS, PID: "/proc/42/ns/pid", User: "/bundle/ns/user"},
+			expected: []*types.LinuxNamespace{
+				ns(specs.NetworkNamespace, sandboxScope, testNetNS),
+				ns(specs.IPCNamespace, sandboxScope, pins.IPC),
+				ns(specs.UTSNamespace, sandboxScope, pins.UTS),
+				ns(specs.UserNamespace, sandboxScope, "/bundle/ns/user"),
+				ns(specs.PIDNamespace, sandboxScope, "/proc/42/ns/pid"),
+			},
+		},
+		"host network": {
+			cfg:  &Config{HostNetwork: true},
+			pins: Pins{IPC: pins.IPC},
+			expected: []*types.LinuxNamespace{
+				ns(specs.NetworkNamespace, nodeScope, ""),
+				ns(specs.IPCNamespace, sandboxScope, pins.IPC),
+				ns(specs.UTSNamespace, nodeScope, ""),
+				ns(specs.UserNamespace, nodeScope, ""),
+				ns(specs.PIDNamespace, containerScope, ""),
+			},
+		},
+		"host IPC": {
+			cfg:  &Config{NetNSPath: testNetNS, HostIPC: true},
+			pins: Pins{UTS: pins.UTS},
+			expected: []*types.LinuxNamespace{
+				ns(specs.NetworkNamespace, sandboxScope, testNetNS),
+				ns(specs.IPCNamespace, nodeScope, ""),
+				ns(specs.UTSNamespace, sandboxScope, pins.UTS),
+				ns(specs.UserNamespace, nodeScope, ""),
+				ns(specs.PIDNamespace, containerScope, ""),
+			},
+		},
+		"user namespace with a PID namespace for each container": {
+			cfg:  &Config{NetNSPath: testNetNS, UserNS: true},
+			pins: Pins{IPC: pins.IPC, UTS: pins.UTS, User: "/bundle/ns/user"},
+			expected: []*types.LinuxNamespace{
+				ns(specs.NetworkNamespace, sandboxScope, testNetNS),
+				ns(specs.IPCNamespace, sandboxScope, pins.IPC),
+				ns(specs.UTSNamespace, sandboxScope, pins.UTS),
+				ns(specs.UserNamespace, sandboxScope, "/bundle/ns/user"),
+				ns(specs.PIDNamespace, containerScope, ""),
+			},
+		},
+		"namespaces of the node": {
+			cfg: &Config{HostNetwork: true, HostIPC: true, HostPID: true},
+			expected: []*types.LinuxNamespace{
+				ns(specs.NetworkNamespace, nodeScope, ""),
+				ns(specs.IPCNamespace, nodeScope, ""),
+				ns(specs.UTSNamespace, nodeScope, ""),
+				ns(specs.UserNamespace, nodeScope, ""),
+				ns(specs.PIDNamespace, nodeScope, ""),
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mounts := []*types.Mount{{Type: "bind", Source: "/bundle/hosts", Target: "/etc/hosts"}}
+			got := sandboxAttachments(tc.cfg, tc.pins, mounts)
+			expected := &types.SandboxAttachments{Mounts: mounts, LinuxNamespaces: tc.expected}
+			assert.True(t, proto.Equal(expected, got), "expected %v, got %v", expected, got)
+		})
+	}
 }
 
 func TestSysctlKey(t *testing.T) {
@@ -369,78 +511,4 @@ func TestValidateSysctl(t *testing.T) {
 		_, err := validateSysctl(tc.key, tc.hostNetwork, tc.hostIPC)
 		assert.ErrorIs(t, err, tc.wantErr, "key %q, host network %v, host IPC %v", tc.key, tc.hostNetwork, tc.hostIPC)
 	}
-}
-
-func TestSandboxSpec(t *testing.T) {
-	pins := Pins{IPC: "/bundle/ns/ipc", UTS: "/bundle/ns/uts"}
-	mounts := []specs.Mount{{Destination: "/etc/hosts", Type: "bind", Source: "/bundle/hosts", Options: []string{"rbind"}}}
-	sysctls := map[string]string{"net.ipv4.ip_forward": "1"}
-	annots := map[string]string{"io.kubernetes.cri.sandbox-id": testID}
-
-	t.Run("pod namespaces", func(t *testing.T) {
-		cfg := &Config{ID: testID, Hostname: "pod", NetNSPath: testNetNS, Sysctls: sysctls, Annotations: annots}
-		spec := sandboxSpec(cfg, pins, mounts)
-		assert.Equal(t, specs.Version, spec.Version)
-		assert.Equal(t, "pod", spec.Hostname)
-		assert.Equal(t, annots, spec.Annotations)
-		assert.Equal(t, mounts, spec.Mounts)
-		require.NotNil(t, spec.Linux)
-		assert.Equal(t, sysctls, spec.Linux.Sysctl)
-		assert.Equal(t, []specs.LinuxNamespace{
-			{Type: specs.NetworkNamespace, Path: testNetNS},
-			{Type: specs.IPCNamespace, Path: pins.IPC},
-			{Type: specs.UTSNamespace, Path: pins.UTS},
-			{Type: specs.PIDNamespace},
-		}, spec.Linux.Namespaces)
-	})
-
-	t.Run("shared PID namespace", func(t *testing.T) {
-		cfg := &Config{ID: testID, Hostname: "pod", NetNSPath: testNetNS, SharedPID: true}
-		shared := pins
-		shared.PID = "/proc/42/ns/pid"
-		spec := sandboxSpec(cfg, shared, nil)
-		assert.Equal(t, []specs.LinuxNamespace{
-			{Type: specs.NetworkNamespace, Path: testNetNS},
-			{Type: specs.IPCNamespace, Path: pins.IPC},
-			{Type: specs.UTSNamespace, Path: pins.UTS},
-			{Type: specs.PIDNamespace, Path: "/proc/42/ns/pid"},
-		}, spec.Linux.Namespaces)
-	})
-
-	t.Run("user namespace", func(t *testing.T) {
-		cfg := &Config{ID: testID, Hostname: "pod", NetNSPath: testNetNS}
-		userns := pins
-		userns.User = "/bundle/ns/user"
-		spec := sandboxSpec(cfg, userns, nil)
-		assert.Equal(t, []specs.LinuxNamespace{
-			{Type: specs.NetworkNamespace, Path: testNetNS},
-			{Type: specs.IPCNamespace, Path: pins.IPC},
-			{Type: specs.UTSNamespace, Path: pins.UTS},
-			{Type: specs.UserNamespace, Path: "/bundle/ns/user"},
-			{Type: specs.PIDNamespace},
-		}, spec.Linux.Namespaces)
-	})
-
-	t.Run("host network keeps only the IPC namespace", func(t *testing.T) {
-		cfg := &Config{ID: testID, Hostname: "node", HostNetwork: true}
-		spec := sandboxSpec(cfg, Pins{IPC: pins.IPC}, nil)
-		assert.Equal(t, []specs.LinuxNamespace{{Type: specs.IPCNamespace, Path: pins.IPC}, {Type: specs.PIDNamespace}}, spec.Linux.Namespaces)
-	})
-
-	t.Run("host ipc keeps the network and UTS namespaces", func(t *testing.T) {
-		cfg := &Config{ID: testID, Hostname: "pod", HostIPC: true, NetNSPath: testNetNS}
-		spec := sandboxSpec(cfg, Pins{UTS: pins.UTS}, nil)
-		assert.Equal(t, []specs.LinuxNamespace{
-			{Type: specs.NetworkNamespace, Path: testNetNS},
-			{Type: specs.UTSNamespace, Path: pins.UTS},
-			{Type: specs.PIDNamespace},
-		}, spec.Linux.Namespaces)
-	})
-
-	t.Run("all host namespaces still carry a Linux section", func(t *testing.T) {
-		cfg := &Config{ID: testID, Hostname: "node", HostNetwork: true, HostIPC: true, HostPID: true}
-		spec := sandboxSpec(cfg, Pins{}, nil)
-		require.NotNil(t, spec.Linux, "CRI tells a processless sandbox by the Linux section")
-		assert.Empty(t, spec.Linux.Namespaces, "no PID namespace declaration for a host PID pod")
-	})
 }

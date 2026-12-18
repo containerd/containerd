@@ -60,7 +60,8 @@ func TestRuncSpec(t *testing.T) {
 	ctx := namespaces.WithNamespace(context.Background(), "testing")
 	binary := "/usr/local/bin/" + InitBinary
 	sysctls := map[string]string{"net.ipv4.ip_forward": "1", "kernel.shm_rmid_forced": "1"}
-	cfg := &Config{ID: testID, Hostname: "pod", NetNSPath: testNetNS, CgroupParent: "/kubepods/pod1", Sysctls: sysctls}
+	cfg := &Config{ID: testID, Hostname: "pod", NetNSPath: testNetNS, CgroupParent: "/kubepods/pod1", Sysctls: sysctls, OOMScoreAdj: -500,
+		SelinuxProcessLabel: "system_u:system_r:container_t:s0:c1,c2", SelinuxMountLabel: "system_u:object_r:container_file_t:s0:c1,c2"}
 	spec, err := runcSpec(ctx, cfg, "/rootfs", binary, Pins{})
 	require.NoError(t, err)
 
@@ -70,7 +71,9 @@ func TestRuncSpec(t *testing.T) {
 	assert.True(t, spec.Process.NoNewPrivileges)
 	assert.Equal(t, &specs.LinuxCapabilities{}, spec.Process.Capabilities, "no capabilities")
 	require.NotNil(t, spec.Process.OOMScoreAdj)
-	assert.Equal(t, initOOMScoreAdj, *spec.Process.OOMScoreAdj)
+	assert.Equal(t, -500, *spec.Process.OOMScoreAdj)
+	assert.Equal(t, cfg.SelinuxProcessLabel, spec.Process.SelinuxLabel)
+	assert.Equal(t, cfg.SelinuxMountLabel, spec.Linux.MountLabel)
 	assert.Equal(t, &specs.Root{Path: "/rootfs", Readonly: true}, spec.Root)
 	assert.Equal(t, specs.Mount{Destination: "/" + InitBinary, Type: "bind", Source: binary, Options: []string{"bind", "ro", "nosuid", "nodev"}}, spec.Mounts[len(spec.Mounts)-1])
 	// The container creates the IPC and UTS namespaces and joins the CRI
