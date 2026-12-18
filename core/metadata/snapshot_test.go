@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"path"
 	"reflect"
 	"sync"
 	"testing"
@@ -251,12 +252,48 @@ func TestFilterInheritedLabels(t *testing.T) {
 			map[string]string{inheritedLabelsPrefix + "foo": "bar", "qux": "qaz"},
 			map[string]string{inheritedLabelsPrefix + "foo": "bar"},
 		},
+		{
+			map[string]string{inheritedLabelsPrefix + "foo": "bar", snapshots.LabelSnapshotAllowStaged: "true"},
+			map[string]string{inheritedLabelsPrefix + "foo": "bar"},
+		},
 	}
 
 	for _, test := range tests {
 		if actual := snapshots.FilterInheritedLabels(test.labels); !reflect.DeepEqual(actual, test.expected) {
 			t.Fatalf("expected %v but got %v", test.expected, actual)
 		}
+	}
+}
+
+func TestPrepareForwardsAllowStaged(t *testing.T) {
+	backend := NewTmpSnapshotter().(*tmpSnapshotter)
+	ctx, db := testDB(t, withSnapshotter("tmp", func(string) (snapshots.Snapshotter, error) {
+		return backend, nil
+	}))
+	sn := db.Snapshotter("tmp")
+
+	_, err := sn.Prepare(ctx, "staged", "", snapshots.WithLabels(map[string]string{
+		snapshots.LabelSnapshotAllowStaged: "true",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = sn.Prepare(ctx, "plain", "", snapshots.WithLabels(map[string]string{
+		inheritedLabelsPrefix + "foo": "bar",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := map[string]map[string]string{}
+	for name, info := range backend.snapshots {
+		got[path.Base(name)] = info.Labels
+	}
+	if v := got["staged"][snapshots.LabelSnapshotAllowStaged]; v != "true" {
+		t.Errorf("backend allow-staged label = %q, want %q", v, "true")
+	}
+	if v, ok := got["plain"][snapshots.LabelSnapshotAllowStaged]; ok {
+		t.Errorf("backend allow-staged label = %q, want unset", v)
 	}
 }
 
