@@ -305,17 +305,14 @@ func WithMounts(mounts []specs.Mount) SpecOpts {
 // WithoutMounts removes mounts
 func WithoutMounts(dests ...string) SpecOpts {
 	return func(_ context.Context, _ Client, _ *containers.Container, s *Spec) error {
-		var (
-			mounts  []specs.Mount
-			current = s.Mounts
-		)
-	mLoop:
-		for _, m := range current {
-			mDestination := filepath.Clean(m.Destination)
-			for _, dest := range dests {
-				if mDestination == dest {
-					continue mLoop
-				}
+		remove := make(map[string]struct{}, len(dests))
+		for _, dest := range dests {
+			remove[filepath.Clean(dest)] = struct{}{}
+		}
+		var mounts []specs.Mount
+		for _, m := range s.Mounts {
+			if _, ok := remove[filepath.Clean(m.Destination)]; ok {
+				continue
 			}
 			mounts = append(mounts, m)
 		}
