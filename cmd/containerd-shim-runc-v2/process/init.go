@@ -483,13 +483,24 @@ func (p *Init) checkpoint(ctx context.Context, r *CheckpointConfig) error {
 		EmptyNamespaces:          r.EmptyNamespaces,
 		ParentPath:               r.ParentPath,
 	}, actions...); err != nil {
-		dumpLog := filepath.Join(p.Bundle, "criu-dump.log")
-		if cerr := copyFile(dumpLog, filepath.Join(work, "dump.log")); cerr != nil {
-			log.G(ctx).WithError(cerr).Error("failed to copy dump.log to criu-dump.log")
-		}
-		return fmt.Errorf("%s path= %s", criuError(err), dumpLog)
+		return checkpointDumpError(ctx, err, p.Bundle, work, r.CallerOwnsDumpLog)
 	}
 	return nil
+}
+
+func checkpointDumpError(ctx context.Context, err error, bundle, work string, callerOwnsLog bool) error {
+	dumpLog := filepath.Join(work, "dump.log")
+	if !callerOwnsLog {
+		// Legacy captures discard the work directory and keep a diagnostic
+		// copy. Directory-mode callers own their work directory and must not
+		// spill dump.log into the shim bundle.
+		bundleLog := filepath.Join(bundle, "criu-dump.log")
+		if cerr := copyFile(bundleLog, dumpLog); cerr != nil {
+			log.G(ctx).WithError(cerr).Error("failed to copy dump.log to criu-dump.log")
+		}
+		dumpLog = bundleLog
+	}
+	return fmt.Errorf("%s path= %s", criuError(err), dumpLog)
 }
 
 // Update the processes resource configuration
