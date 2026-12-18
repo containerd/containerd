@@ -288,9 +288,22 @@ func NewCRIService(options *CRIServiceOptions) (CRIService, runtime.RuntimeServi
 		}
 	}
 
+	// Advertise cgroup_mount_mode only when a read-write mount can be honored.
+	// The kubelet declares the CgroupOptions node feature from this bit, so
+	// pods that set a cgroup mount mode are kept off a node where creating a
+	// READ_WRITE container would fail.
+	cgroupMountMode := goruntime.GOOS == "linux"
+	if cgroupMountMode {
+		if err := c.checkWritableCgroupsSupported(); err != nil {
+			log.G(ctx).WithError(err).Info("cgroup_mount_mode is not advertised")
+			cgroupMountMode = false
+		}
+	}
+
 	c.runtimeFeatures = &runtime.RuntimeFeatures{
 		SupplementalGroupsPolicy:  true,
 		UserNamespacesHostNetwork: goruntime.GOOS == "linux",
+		CgroupMountMode:           cgroupMountMode,
 		PodNetworkIsolated:        goruntime.GOOS == "linux",
 	}
 
