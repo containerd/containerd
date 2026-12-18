@@ -704,16 +704,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - template: fedora-44
+          - template: fedora-45
             cgroup_driver: cgroupfs
             runc: runc
-          - template: fedora-44
+          - template: fedora-45
             cgroup_driver: systemd
             runc: runc
-          - template: fedora-44
+          - template: fedora-45
             cgroup_driver: cgroupfs
             runc: crun
-          - template: fedora-44
+          - template: fedora-45
             cgroup_driver: systemd
             runc: crun
             # We have to keep EL8 to test old glibc, cgroup, kernel, etc.
