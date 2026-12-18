@@ -40,6 +40,14 @@ message ImageStore {
   // Unpack Configuration, multiple allowed
 
   repeated UnpackConfiguration unpacks = 10;
+
+  // skip_missing allows an index to reference manifests which are not
+  // present in the content store, such as the manifests of the platforms
+  // which were not saved to an archive. The missing manifests are skipped,
+  // at least one of the manifests referenced by an index must be present.
+  // Only used for sources which provide all of their content up front, such
+  // as an archive import.
+  bool skip_missing = 11;
 }
 
 message UnpackConfiguration {

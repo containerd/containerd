@@ -74807,6 +74807,13 @@ file: {
       type_name: ".containerd.types.transfer.UnpackConfiguration"
       json_name: "unpacks"
     }
+    field: {
+      name: "skip_missing"
+      number: 11
+      label: LABEL_OPTIONAL
+      type: TYPE_BOOL
+      json_name: "skipMissing"
+    }
     nested_type: {
       name: "LabelsEntry"
       field: {
@@ -74891,7 +74898,7 @@ file: {
     location: {
       span: 16
       span: 0
-      span: 81
+      span: 89
       span: 1
     }
     location: {
@@ -74932,7 +74939,7 @@ file: {
       path: 0
       span: 24
       span: 0
-      span: 42
+      span: 50
       span: 1
     }
     location: {
@@ -75252,17 +75259,57 @@ file: {
     }
     location: {
       path: 4
+      path: 0
+      path: 2
+      path: 7
+      span: 49
+      span: 2
+      span: 25
+      leading_comments: " skip_missing allows an index to reference manifests which are not\n present in the content store, such as the manifests of the platforms\n which were not saved to an archive. The missing manifests are skipped,\n at least one of the manifests referenced by an index must be present.\n Only used for sources which provide all of their content up front, such\n as an archive import.\n"
+    }
+    location: {
+      path: 4
+      path: 0
+      path: 2
+      path: 7
+      path: 5
+      span: 49
+      span: 2
+      span: 6
+    }
+    location: {
+      path: 4
+      path: 0
+      path: 2
+      path: 7
       path: 1
-      span: 44
+      span: 49
+      span: 7
+      span: 19
+    }
+    location: {
+      path: 4
+      path: 0
+      path: 2
+      path: 7
+      path: 3
+      span: 49
+      span: 22
+      span: 24
+    }
+    location: {
+      path: 4
+      path: 1
+      span: 52
       span: 0
-      span: 51
+      span: 59
       span: 1
     }
     location: {
       path: 4
       path: 1
       path: 1
-      span: 44
+      span: 52
       span: 8
       span: 27
     }
@@ -75271,7 +75318,7 @@ file: {
       path: 1
       path: 2
       path: 0
-      span: 47
+      span: 55
       span: 2
       span: 30
       leading_comments: " platform is the platform to unpack for, used for resolving manifest and snapshotter\n if not provided\n"
@@ -75282,7 +75329,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 47
+      span: 55
       span: 2
       span: 16
     }
@@ -75292,7 +75339,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 47
+      span: 55
       span: 17
       span: 25
     }
@@ -75302,7 +75349,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 47
+      span: 55
       span: 28
       span: 29
     }
@@ -75311,7 +75358,7 @@ file: {
       path: 1
       path: 2
       path: 1
-      span: 50
+      span: 58
       span: 2
       span: 25
       leading_comments: " snapshotter to unpack to, if not provided default for platform shoudl be used\n"
@@ -75322,7 +75369,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 50
+      span: 58
       span: 2
       span: 8
     }
@@ -75332,7 +75379,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 50
+      span: 58
       span: 9
       span: 20
     }
@@ -75342,16 +75389,16 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 50
+      span: 58
       span: 23
       span: 24
     }
     location: {
       path: 4
       path: 2
-      span: 54
+      span: 62
       span: 0
-      span: 81
+      span: 89
       span: 1
       leading_comments: " ImageReference is used to create or find a reference for an image\n"
     }
@@ -75359,7 +75406,7 @@ file: {
       path: 4
       path: 2
       path: 1
-      span: 54
+      span: 62
       span: 8
       span: 22
     }
@@ -75368,7 +75415,7 @@ file: {
       path: 2
       path: 2
       path: 0
-      span: 55
+      span: 63
       span: 2
       span: 18
     }
@@ -75378,7 +75425,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 55
+      span: 63
       span: 2
       span: 8
     }
@@ -75388,7 +75435,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 55
+      span: 63
       span: 9
       span: 13
     }
@@ -75398,7 +75445,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 55
+      span: 63
       span: 16
       span: 17
     }
@@ -75407,7 +75454,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 61
+      span: 69
       span: 2
       span: 21
       leading_comments: " is_prefix determines whether the Name should be considered\n a prefix (without tag or digest).\n For lookup, this may allow matching multiple tags.\n For store, this must have a tag or digest added.\n"
@@ -75418,7 +75465,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 61
+      span: 69
       span: 2
       span: 6
     }
@@ -75428,7 +75475,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 61
+      span: 69
       span: 7
       span: 16
     }
@@ -75438,7 +75485,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 61
+      span: 69
       span: 19
       span: 20
     }
@@ -75447,7 +75494,7 @@ file: {
       path: 2
       path: 2
       path: 2
-      span: 66
+      span: 74
       span: 2
       span: 27
       leading_comments: " allow_overwrite allows overwriting or ignoring the name if\n another reference is provided (such as through an annotation).\n Only used if IsPrefix is true.\n"
@@ -75458,7 +75505,7 @@ file: {
       path: 2
       path: 2
       path: 5
-      span: 66
+      span: 74
       span: 2
       span: 6
     }
@@ -75468,7 +75515,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 66
+      span: 74
       span: 7
       span: 22
     }
@@ -75478,7 +75525,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 66
+      span: 74
       span: 25
       span: 26
     }
@@ -75487,7 +75534,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 72
+      span: 80
       span: 2
       span: 22
       leading_comments: " add_digest adds the manifest digest to the reference.\n For lookup, this allows matching tags with any digest.\n For store, this allows adding the digest to the name.\n Only used if IsPrefix is true.\n"
@@ -75498,7 +75545,7 @@ file: {
       path: 2
       path: 3
       path: 5
-      span: 72
+      span: 80
       span: 2
       span: 6
     }
@@ -75508,7 +75555,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 72
+      span: 80
       span: 7
       span: 17
     }
@@ -75518,7 +75565,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 72
+      span: 80
       span: 20
       span: 21
     }
@@ -75527,7 +75574,7 @@ file: {
       path: 2
       path: 2
       path: 4
-      span: 80
+      span: 88
       span: 2
       span: 29
       leading_comments: " skip_named_digest only considers digest references which do not\n have a non-digested named reference.\n For lookup, this will deduplicate digest references when there is a named match.\n For store, this only adds this digest reference when there is no matching full\n name reference from the prefix.\n Only used if IsPrefix is true.\n"
@@ -75538,7 +75585,7 @@ file: {
       path: 2
       path: 4
       path: 5
-      span: 80
+      span: 88
       span: 2
       span: 6
     }
@@ -75548,7 +75595,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 80
+      span: 88
       span: 7
       span: 24
     }
@@ -75558,7 +75605,7 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 80
+      span: 88
       span: 27
       span: 28
     }

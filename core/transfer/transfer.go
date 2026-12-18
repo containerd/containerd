@@ -173,6 +173,12 @@ type ImagePlatformsGetter interface {
 	Platforms() []ocispec.Platform
 }
 
+// ImageMissingSkipper is a type which may skip missing image content
+// instead of failing. This is supported for imports but not for pulls.
+type ImageMissingSkipper interface {
+	SkipMissing() bool
+}
+
 // UnpackConfiguration specifies the platform and snapshotter to use for resolving
 // the unpack Platform, if snapshotter is not specified the platform default will
 // be used.

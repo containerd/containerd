@@ -85,6 +85,10 @@ If foobar.tar contains an OCI ref named "latest" and anonymous ref "sha256:deadb
 			Usage: "Imports content for specific platform",
 		},
 		&cli.BoolFlag{
+			Name:  "skip-missing",
+			Usage: "Skip the manifests missing from the archive, false by default",
+		},
+		&cli.BoolFlag{
 			Name:  "no-unpack",
 			Usage: "Skip unpacking the images, cannot be used with --discard-unpacked-layers, false by default",
 		},
@@ -164,6 +168,10 @@ If foobar.tar contains an OCI ref named "latest" and anonymous ref "sha256:deadb
 				opts = append(opts, image.WithPlatforms(platUnpack))
 			}
 
+			if cmd.Bool("skip-missing") {
+				opts = append(opts, image.WithSkipMissing)
+			}
+
 			if !cmd.Bool("no-unpack") {
 				snapshotter := cmd.String("snapshotter")
 				opts = append(opts, image.WithUnpack(platUnpack, snapshotter))
@@ -240,6 +248,10 @@ If foobar.tar contains an OCI ref named "latest" and anonymous ref "sha256:deadb
 		}
 
 		opts = append(opts, containerd.WithAllPlatforms(cmd.Bool("all-platforms")))
+
+		if cmd.Bool("skip-missing") {
+			opts = append(opts, containerd.WithSkipMissing())
+		}
 
 		if cmd.Bool("discard-unpacked-layers") {
 			if cmd.Bool("no-unpack") {
