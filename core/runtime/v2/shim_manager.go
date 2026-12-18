@@ -419,6 +419,12 @@ func restoreBootstrapParams(bundlePath string) (*bootapi.BootstrapResult, error)
 }
 
 func (m *ShimManager) resolveRuntimePath(runtime string) (string, error) {
+	return m.resolveRuntimePathWithCacheCheck(runtime, false)
+}
+
+// resolveRuntimePathWithCacheCheck can ignore a missing cached binary during
+// cleanup without changing the cache used for normal shim startup.
+func (m *ShimManager) resolveRuntimePathWithCacheCheck(runtime string, checkCache bool) (string, error) {
 	if runtime == "" {
 		return "", errors.New("no runtime name")
 	}
@@ -446,7 +452,13 @@ func (m *ShimManager) resolveRuntimePath(runtime string) (string, error) {
 	}
 
 	if path, ok := m.runtimePaths.Load(name); ok {
-		return path.(string), nil
+		cached := path.(string)
+		if !checkCache {
+			return cached, nil
+		}
+		if info, err := os.Stat(cached); err == nil && !info.IsDir() {
+			return cached, nil
+		}
 	}
 
 	var (
@@ -488,6 +500,10 @@ func (m *ShimManager) resolveRuntimePath(runtime string) (string, error) {
 		return "", err
 	}
 
+	if checkCache {
+		// Do not re-use or overwrite an entry while resolving for cleanup.
+		return cmdPath, nil
+	}
 	if path, ok := m.runtimePaths.LoadOrStore(name, cmdPath); ok {
 		// We didn't store cmdPath we loaded an already cached value. Use it.
 		cmdPath = path.(string)

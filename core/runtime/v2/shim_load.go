@@ -158,26 +158,28 @@ func (m *ShimManager) loadShim(ctx context.Context, bundle *Bundle) error {
 		runtime = container.Runtime.Name
 	}
 
-	runtime = m.resolveLoadRuntime(ctx, id, runtime)
-
-	binaryCall := shimBinary(bundle,
-		shimBinaryConfig{
-			runtime:      runtime,
+	cleanup := func() {
+		cleanupCtx, cancel := timeout.WithContext(context.WithoutCancel(ctx), cleanupTimeout)
+		defer cancel()
+		binaryCall := shimBinary(bundle, shimBinaryConfig{
+			runtime:      m.resolveLoadRuntime(cleanupCtx, id, runtime),
 			address:      m.containerdAddress,
 			ttrpcAddress: m.containerdTTRPCAddress,
 			socketDir:    m.socketDir,
 			env:          m.env,
 		})
+		cleanupAfterDeadShim(cleanupCtx, id, m.shims, m.events, binaryCall)
+	}
 	// TODO: It seems we can only call loadShim here if it is a sandbox shim?
 	shim, err := loadShimTask(ctx, bundle, func() {
 		log.G(ctx).WithField("id", id).Info("shim disconnected")
 
-		cleanupAfterDeadShim(context.WithoutCancel(ctx), id, m.shims, m.events, binaryCall)
+		cleanup()
 		// Remove self from the runtime task list.
 		m.shims.Delete(ctx, id)
 	})
 	if err != nil {
-		cleanupAfterDeadShim(context.WithoutCancel(ctx), id, m.shims, m.events, binaryCall)
+		cleanup()
 		return fmt.Errorf("unable to load shim %q: %w", id, err)
 	}
 
@@ -293,19 +295,19 @@ func (m *ShimManager) cleanupWorkDirs(ctx context.Context, rootDir string) error
 // resolveLoadRuntime returns the shim binary to use for a loaded bundle.
 // Reconnecting to a live shim does not need its binary, only cleaning up a
 // dead one does. If the recorded path is gone, try the runtime name from
-// metadata, else keep the recorded path and still try to connect.
+// metadata, else keep the recorded path for the cleanup attempt.
 func (m *ShimManager) resolveLoadRuntime(ctx context.Context, id, recorded string) string {
-	runtime, err := m.resolveRuntimePath(recorded)
+	runtime, err := m.resolveRuntimePathWithCacheCheck(recorded, true)
 	if err == nil {
 		return runtime
 	}
 	if name := m.metadataRuntimeName(ctx, id); name != "" && name != recorded {
-		if runtime, rerr := m.resolveRuntimePath(name); rerr == nil {
+		if runtime, rerr := m.resolveRuntimePathWithCacheCheck(name, true); rerr == nil {
 			log.G(ctx).WithFields(log.Fields{"id": id, "old": recorded, "new": runtime}).Info("shim binary path changed, using the resolved runtime")
 			return runtime
 		}
 	}
-	log.G(ctx).WithError(err).WithField("id", id).Warn("failed to resolve shim binary path, trying to reconnect anyway")
+	log.G(ctx).WithError(err).WithField("id", id).Warn("failed to resolve shim binary path for cleanup")
 	return recorded
 }
 

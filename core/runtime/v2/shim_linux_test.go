@@ -32,6 +32,7 @@ import (
 	"time"
 
 	bootapi "github.com/containerd/containerd/api/runtime/bootstrap/v1"
+	taskapi "github.com/containerd/containerd/api/runtime/task/v3"
 	"github.com/containerd/ttrpc"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -137,4 +138,77 @@ func TestCleanupShimTaskReturnsAfterTheStoppedShimExits(t *testing.T) {
 	ready, err := unix.Poll([]unix.PollFd{{Fd: int32(pidfd), Events: unix.POLLIN}}, 0)
 	require.NoError(t, err)
 	require.Equal(t, 1, ready, "the stopped shim process outlived cleanupShimTask")
+}
+
+type reconnectTaskService struct {
+	taskapi.TTRPCTaskService
+}
+
+func (reconnectTaskService) Connect(context.Context, *taskapi.ConnectRequest) (*taskapi.ConnectResponse, error) {
+	return &taskapi.ConnectResponse{TaskPid: 42}, nil
+}
+
+func (reconnectTaskService) Pids(context.Context, *taskapi.PidsRequest) (*taskapi.PidsResponse, error) {
+	return &taskapi.PidsResponse{}, nil
+}
+
+func TestLoadedShimResolvesBinaryWhenDisconnected(t *testing.T) {
+	t.Run("absolute fallback", func(t *testing.T) {
+		testLoadedShimResolvesBinaryWhenDisconnected(t, false)
+	})
+	t.Run("stale named runtime cache", func(t *testing.T) {
+		testLoadedShimResolvesBinaryWhenDisconnected(t, true)
+	})
+}
+
+func testLoadedShimResolvesBinaryWhenDisconnected(t *testing.T, cachedRuntime bool) {
+	ctx := namespaces.WithNamespace(context.Background(), "test")
+	root := t.TempDir()
+	bundle, err := NewBundle(ctx, filepath.Join(root, "work"), filepath.Join(root, "state"), "task", nil)
+	require.NoError(t, err)
+
+	recorded := filepath.Join(root, "recorded-shim")
+	require.NoError(t, os.WriteFile(recorded, []byte("#!/bin/sh\nexit 1\n"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(bundle.Path, "shim-binary-path"), []byte(recorded), 0o600))
+	fallback := filepath.Join(root, "fallback-shim")
+	runtimeName := fallback
+	if cachedRuntime {
+		runtimeName = "io.containerd.cache-regression.v2"
+		fallback = filepath.Join(root, "containerd-shim-cache-regression-v2")
+		t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+	require.NoError(t, os.WriteFile(fallback, []byte("#!/bin/sh\ntouch ../../fallback-called\n"), 0o700))
+
+	address := fmt.Sprintf("@containerd-shim-resolve-test-%d-%d", os.Getpid(), time.Now().UnixNano())
+	listener, err := net.Listen("unix", address)
+	require.NoError(t, err)
+	server, err := ttrpc.NewServer()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = server.Close() })
+	taskapi.RegisterTTRPCTaskService(server, reconnectTaskService{})
+	go func() { _ = server.Serve(ctx, listener) }()
+	params := &bootapi.BootstrapResult{Version: CurrentShimVersion, Protocol: "ttrpc", Address: "unix://" + address}
+	require.NoError(t, writeBootstrapParams(filepath.Join(bundle.Path, "bootstrap.json"), params))
+
+	m := &ShimManager{
+		containers:   fakeContainerStore{runtime: runtimeName},
+		sandboxStore: fakeSandboxStore{runtime: runtimeName},
+		shims:        runtime.NewNSMap[ShimInstance](),
+		events:       exchange.NewExchange(),
+	}
+	if cachedRuntime {
+		m.runtimePaths.Store(filepath.Base(fallback), recorded)
+	}
+	require.NoError(t, m.loadShim(ctx, bundle))
+	require.NoFileExists(t, filepath.Join(root, "state", "fallback-called"))
+	instance, err := m.shims.Get(ctx, bundle.ID)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = instance.Close() })
+
+	require.NoError(t, os.Remove(recorded))
+	require.NoError(t, instance.Close())
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	require.NoError(t, instance.Client().(*ttrpc.Client).UserOnCloseWait(waitCtx))
+	require.FileExists(t, filepath.Join(root, "state", "fallback-called"))
 }
