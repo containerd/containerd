@@ -45,6 +45,13 @@ const (
 	// the uncompressed digest (diffID) of the layer being unpacked.
 	LabelSnapshotDiffID = "containerd.io/snapshot/diff-id"
 
+	// LabelSnapshotParentChainID is set by the unpacker on the extraction
+	// Prepare of every layer above the first to the chainID of the layer
+	// below. In parallel unpack, Prepare is called without a parent, so a
+	// snapshotter that already has the layer uses this label to find the
+	// parent it commits the LabelSnapshotRef target on.
+	LabelSnapshotParentChainID = "containerd.io/snapshot/parent-chain-id"
+
 	// LabelSnapshotUIDMapping is the label used for UID mappings
 	LabelSnapshotUIDMapping = "containerd.io/snapshot/uidmapping"
 	// LabelSnapshotGIDMapping is the label used for GID mappings

@@ -318,7 +318,12 @@ func (s *snapshotter) createSnapshot(ctx context.Context, key, parent string, re
 		target  = base.Labels[snapshots.LabelSnapshotRef]
 		bparent string
 		bkey    string
-		bopts   = []snapshots.Opt{
+		// chainParent and chainBParent are the parent named by
+		// LabelSnapshotParentChainID and its backend key, used to look
+		// up a target the backend reports for a Prepare without parent.
+		chainParent  string
+		chainBParent string
+		bopts        = []snapshots.Opt{
 			snapshots.WithLabels(snapshots.FilterInheritedLabels(base.Labels)),
 		}
 		rerr error
@@ -355,6 +360,11 @@ func (s *snapshotter) createSnapshot(ctx context.Context, key, parent string, re
 				return fmt.Errorf("parent snapshot %v does not exist: %w", parent, errdefs.ErrNotFound)
 			}
 			bparent = string(pbkt.Get(bucketKeyName))
+		} else if p := base.Labels[snapshots.LabelSnapshotParentChainID]; target != "" && p != "" {
+			if pbkt := bkt.Bucket([]byte(p)); pbkt != nil {
+				chainParent = p
+				chainBParent = string(pbkt.Get(bucketKeyName))
+			}
 		}
 
 		sid, err := bkt.NextSequence()
@@ -386,26 +396,21 @@ func (s *snapshotter) createSnapshot(ctx context.Context, key, parent string, re
 	// matching a provided target reference.
 	if errdefs.IsAlreadyExists(err) {
 		if target != "" {
-			var tinfo *snapshots.Info
-			filter := fmt.Sprintf(`labels.%q==%s,parent==%q`, snapshots.LabelSnapshotRef, target, bparent)
-			if err := s.Snapshotter.Walk(ctx, func(ctx context.Context, i snapshots.Info) error {
-				if tinfo == nil && i.Kind == snapshots.KindCommitted {
-					if i.Labels[snapshots.LabelSnapshotRef] != target {
-						// Walk did not respect filter
-						return nil
-					}
-					if i.Parent != bparent {
-						// Walk did not respect filter
-						return nil
-					}
-					tinfo = &i
-				}
-				return nil
-
-			}, filter); err != nil {
-				return nil, fmt.Errorf("failed walking backend snapshots: %w", err)
+			tinfo, err := s.findTarget(ctx, target, bparent)
+			if err != nil {
+				return nil, err
 			}
-
+			if tinfo == nil && chainParent != "" {
+				// In parallel unpack, Prepare has no parent and the
+				// backend commits the target on the parent named by
+				// LabelSnapshotParentChainID instead.
+				if tinfo, err = s.findTarget(ctx, target, chainBParent); err != nil {
+					return nil, err
+				}
+				if tinfo != nil {
+					parent = chainParent
+				}
+			}
 			if tinfo == nil {
 				return nil, fmt.Errorf("target snapshot %q in backend: %w", target, errdefs.ErrNotFound)
 			}
@@ -515,6 +520,30 @@ func (s *snapshotter) createSnapshot(ctx context.Context, key, parent string, re
 	}
 
 	return m, nil
+}
+
+// findTarget returns the committed backend snapshot with the target
+// reference on the backend parent bparent, or nil if there is none.
+func (s *snapshotter) findTarget(ctx context.Context, target, bparent string) (*snapshots.Info, error) {
+	var tinfo *snapshots.Info
+	filter := fmt.Sprintf(`labels.%q==%s,parent==%q`, snapshots.LabelSnapshotRef, target, bparent)
+	if err := s.Snapshotter.Walk(ctx, func(ctx context.Context, i snapshots.Info) error {
+		if tinfo == nil && i.Kind == snapshots.KindCommitted {
+			if i.Labels[snapshots.LabelSnapshotRef] != target {
+				// Walk did not respect filter
+				return nil
+			}
+			if i.Parent != bparent {
+				// Walk did not respect filter
+				return nil
+			}
+			tinfo = &i
+		}
+		return nil
+	}, filter); err != nil {
+		return nil, fmt.Errorf("failed walking backend snapshots: %w", err)
+	}
+	return tinfo, nil
 }
 
 func (s *snapshotter) Commit(ctx context.Context, name, key string, opts ...snapshots.Opt) error {

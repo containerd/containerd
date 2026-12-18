@@ -49,8 +49,7 @@ import (
 )
 
 const (
-	labelSnapshotParent = "containerd.io/snapshot/parent-chain-id"
-	unpackSpanPrefix    = "pkg.unpack.unpacker"
+	unpackSpanPrefix = "pkg.unpack.unpacker"
 )
 
 // Result returns information about the unpacks which were completed.
@@ -489,7 +488,7 @@ func (u *Unpacker) unpack(
 		snapshotLabels[snapshots.LabelSnapshotRef] = chainID
 		snapshotLabels[snapshots.LabelSnapshotDiffID] = diffIDs[i].String()
 		if i > 0 {
-			snapshotLabels[labelSnapshotParent] = chainIDs[i-1].String()
+			snapshotLabels[snapshots.LabelSnapshotParentChainID] = chainIDs[i-1].String()
 		}
 
 		var (
