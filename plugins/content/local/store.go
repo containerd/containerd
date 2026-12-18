@@ -98,6 +98,8 @@ func NewLabeledStore(root string, ls LabelStore) (content.Store, error) {
 	supported, err := fsverity.IsSupported(root)
 	if err != nil {
 		log.L.WithError(err).WithField("path", root).Warnf("failed check for fsverity support")
+	} else if !supported {
+		log.L.WithField("path", root).Debug("fsverity is not supported")
 	}
 	s := &store{
 		root:               root,
