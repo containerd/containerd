@@ -22,6 +22,7 @@ import (
 	"errors"
 
 	"github.com/moby/sys/userns"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/plugins"
@@ -53,13 +54,24 @@ type Config struct {
 	MountOptions []string `toml:"mount_options"`
 }
 
+// snapshotterPlatforms returns the platforms this snapshotter advertises: the
+// default platform, plus the "erofs" OS feature platform, as the walking
+// differ extracts native EROFS layers onto overlayfs. Clients check them
+// before unpacking an image with OS features.
+func snapshotterPlatforms() []ocispec.Platform {
+	p := platforms.DefaultSpec()
+	result := []ocispec.Platform{p}
+	p.OSFeatures = []string{"erofs"}
+	return append(result, p)
+}
+
 func init() {
 	registry.Register(&plugin.Registration{
 		Type:   plugins.SnapshotPlugin,
 		ID:     "overlayfs",
 		Config: &Config{},
 		InitFn: func(ic *plugin.InitContext) (any, error) {
-			ic.Meta.Platforms = append(ic.Meta.Platforms, platforms.DefaultSpec())
+			ic.Meta.Platforms = append(ic.Meta.Platforms, snapshotterPlatforms()...)
 
 			config, ok := ic.Config.(*Config)
 			if !ok {

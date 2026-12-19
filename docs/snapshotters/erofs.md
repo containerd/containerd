@@ -197,6 +197,84 @@ $ # run the container with the provides snapshotter
 $ ctr run -rm -t --snapshotter erofs docker.io/library/busybox:latest hello sh
 ```
 
+### Unpacking native EROFS layers without the EROFS snapshotter
+
+The `walking` differ can also apply native EROFS layers
+(`application/vnd.erofs.layer.v1`, optionally `+zstd`) to other snapshotters,
+such as `overlayfs`. It reads the files of the EROFS image in user space and
+extracts them like a tar layer, so it does not need the kernel EROFS module,
+loop devices or `erofsfuse`. Overlayfs whiteouts and opaque directories in the
+image are handled like their OCI tar counterparts. This also works in a user
+namespace, where the EROFS snapshotter does not.
+
+The files are read with [go-erofs](https://github.com/erofs/go-erofs).
+go-erofs does not read compressed EROFS images yet, such as ones built with
+`mkfs.erofs -zlz4`. On Linux, these are extracted with `fsck.erofs` from
+erofs-utils instead, which must be installed.
+
+By default, when the EROFS snapshotter or the EROFS differ is not available,
+for example when the kernel EROFS module is not loaded or in a user namespace,
+images with the `erofs` OS feature are unpacked with the default snapshotter
+(`overlayfs`) and the `walking` differ. No configuration is needed: pull the
+image for that platform:
+
+```bash
+$ ctr image pull --platform "linux(+erofs)/amd64" <image>
+```
+
+When the EROFS snapshotter is available, these images are unpacked with it, as
+before. To unpack them with `overlayfs` even then, configure the transfer
+service:
+
+``` toml
+  [plugins."io.containerd.transfer.v1.local"]
+    [[plugins."io.containerd.transfer.v1.local".unpack_config]]
+      platform = "linux/amd64"
+      snapshotter = "overlayfs"
+      differ = "walking"
+    [[plugins."io.containerd.transfer.v1.local".unpack_config]]
+      platform = "linux(+erofs)/amd64"
+      snapshotter = "overlayfs"
+      differ = "walking"
+```
+
+Caveats:
+
+- Extracting a layer loses the benefits of mounting the EROFS image directly:
+  the files take as much space as in an OCI tar layer, and every file is
+  written at unpack time.
+- A `+zstd` layer is decompressed to a temporary file first, and an image
+  extracted with `fsck.erofs` is extracted to a temporary directory first. Both
+  are in the system temporary directory (`$TMPDIR`, or `/tmp`), which needs
+  room for the uncompressed layer. If it is a tmpfs, this uses memory.
+- Unpack progress is only reported at the start and the end of a layer.
+- An image that is already in the image store but not unpacked is unpacked by
+  the client, for example by `nerdctl run`. The client fails to do so for an
+  image of another architecture than the host's (`snapshotter overlayfs does
+  not support platform`), as it checks the architecture too, while the
+  snapshotters only advertise the one of the host. Pull the image again to
+  unpack it in the daemon instead.
+- `fsck.erofs` is only used on Linux. Elsewhere, compressed images fail to
+  unpack.
+- In a user namespace, `fsck.erofs` cannot extract images with opaque
+  directories (`trusted.overlay.opaque`) or device nodes, nor files owned by
+  users that are not mapped into the namespace. These images fail to unpack.
+  go-erofs has none of these limitations.
+- `mkfs.erofs` from erofs-utils 1.5 to 1.9.4 can write corrupted files into
+  images built with compression and `-E ztailpacking`
+  ([erofs-utils#61](https://github.com/erofs/erofs-utils/issues/61), fixed
+  after 1.9.4 by
+  [2c8144158107](https://github.com/erofs/erofs-utils/commit/2c8144158107)).
+  This happens to a file that does not compress well enough and is stored
+  uncompressed, when its last block is too large to be inlined after the inode:
+  for example, with `-zlz4` and 32-byte inodes, a tail of 4065 to 4095 bytes.
+  The tail is then written shifted to the end of its block, after as many zero
+  bytes as the block has room left, and the same number of bytes at the end of
+  the file is lost. The image itself is wrong, so every reader returns the same
+  wrong content, including the kernel, go-erofs and `fsck.erofs`, and
+  `fsck.erofs` reports the image as valid, as EROFS does not store checksums of
+  file data. Unpacking such a layer cannot detect it.
+
 ## Quota Support
 
 EROFS supports block mode to generate fixed‑size virtual blocks as the upper

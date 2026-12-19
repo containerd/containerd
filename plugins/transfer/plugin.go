@@ -19,6 +19,7 @@ package transfer
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
@@ -113,6 +114,11 @@ func configureUnpackPlatforms(ic *plugin.InitContext, ms *metadata.DB, config *t
 		p, err := platforms.Parse(uc.Platform)
 		if err != nil {
 			return fmt.Errorf("%s: platform configuration %v invalid", plugins.TransferPlugin, uc.Platform)
+		}
+		if uc.fallback && slices.ContainsFunc(lc.UnpackPlatforms, func(up unpack.Platform) bool {
+			return up.Platform.Match(p)
+		}) {
+			continue
 		}
 
 		sn := ms.Snapshotter(uc.Snapshotter)
@@ -287,6 +293,10 @@ type unpackConfiguration struct {
 
 	// Optional skips the configuration when initialization fails
 	Optional bool `toml:"optional"`
+
+	// fallback skips the configuration when an earlier one matches its
+	// platform. It is only set by the default configuration.
+	fallback bool
 }
 
 func defaultConfig() *transferConfig {
