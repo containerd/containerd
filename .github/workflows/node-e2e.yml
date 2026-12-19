@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         # Supported Kubernetes releases plus the development branch.
-        k8s_version: [release-1.35, release-1.36, release-1.37, master]
+        k8s_version: [release-1.36, release-1.37, release-1.38, master]
         include:
           # release-1.35 lacks kubernetes/kubernetes#135604 (CRI stats for
           # resource metrics and the Summary API when PodAndContainerStatsFromCRI=true).
