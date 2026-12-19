@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"strings"
 	"time"
@@ -40,6 +41,9 @@ import (
 
 // applyErofs applies a native EROFS layer onto the mounts by reading the
 // files of the EROFS image with go-erofs, without mounting the image.
+//
+// On Linux, an image that go-erofs cannot read, such as a compressed one, is
+// extracted with fsck.erofs instead.
 //
 // The returned descriptor has the EROFS media type without the compression
 // suffix, as the EROFS differ returns for the same layer: the digest of an
@@ -91,7 +95,18 @@ func (s *fsApplier) applyErofs(ctx context.Context, desc ocispec.Descriptor, mou
 		image = ra
 	}
 
-	fsys, err := goerofs.Open(image)
+	var fsys fs.FS
+	fsys, err = goerofs.Open(image)
+	if err == nil {
+		err = checkCompressedReadable(ctx, fsys)
+	}
+	if errors.Is(err, goerofs.ErrNotImplemented) {
+		var cleanup func()
+		fsys, cleanup, err = fsckErofs(ctx, image, d.Size, err)
+		if err == nil {
+			defer cleanup()
+		}
+	}
 	if err != nil {
 		return emptyDesc, fmt.Errorf("failed to open erofs layer %s: %w", desc.Digest, err)
 	}
@@ -134,6 +149,38 @@ func (s *fsApplier) applyErofs(ctx context.Context, desc ocispec.Descriptor, mou
 		config.Progress(ra.Size())
 	}
 	return d, nil
+}
+
+// checkCompressedReadable returns the error of go-erofs reading the first
+// compressed file of fsys, if any. go-erofs opens some images whose files it
+// cannot read, such as ones in the legacy LZ4 format: this finds them before
+// any file is applied.
+func checkCompressedReadable(ctx context.Context, fsys fs.FS) error {
+	return fs.WalkDir(fsys, ".", func(p string, de fs.DirEntry, err error) error {
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil || !de.Type().IsRegular() {
+			return err
+		}
+		fi, err := de.Info()
+		if err != nil {
+			return err
+		}
+		// EROFS_INODE_COMPRESSED_FULL and EROFS_INODE_COMPRESSED_COMPACT
+		if st, ok := fi.Sys().(*goerofs.Stat); !ok || fi.Size() == 0 || (st.InodeLayout != 1 && st.InodeLayout != 3) {
+			return nil
+		}
+		f, err := fsys.Open(p)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		if _, err := f.Read(make([]byte, 1)); err != nil {
+			return err
+		}
+		return fs.SkipAll
+	})
 }
 
 // decompressErofs writes the decompressed EROFS image of desc to w, and

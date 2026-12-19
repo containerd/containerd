@@ -20,17 +20,25 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/binary"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/containerd/continuity/sysx"
+	goerofs "github.com/erofs/go-erofs"
 	"github.com/klauspost/compress/zstd"
+	"github.com/moby/sys/userns"
 	digest "github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/diff"
@@ -43,7 +51,9 @@ import (
 )
 
 // TestApplyErofs applies native EROFS layers onto a directory holding the
-// files of a lower layer, uncompressed and compressed with zstd.
+// files of a lower layer: uncompressed images that go-erofs reads, and
+// lz4-compressed ones that are extracted with fsck.erofs. Each of them is
+// also applied compressed with zstd.
 func TestApplyErofs(t *testing.T) {
 	testutil.RequiresRoot(t)
 
@@ -56,16 +66,27 @@ func TestApplyErofs(t *testing.T) {
 	require.NoError(t, err)
 
 	type layerImage struct {
-		name  string
-		image []byte
+		name   string
+		image  []byte
+		opaque bool
 	}
 	var layers []layerImage
 
 	image := filepath.Join(tmp, "go-erofs.erofs")
-	require.NoError(t, erofsutils.ConvertTarErofs(ctx, bytes.NewReader(erofsTestTar(t)), image, ""))
+	require.NoError(t, erofsutils.ConvertTarErofs(ctx, bytes.NewReader(erofsTestTar(t, true)), image, ""))
 	b, err := os.ReadFile(image)
 	require.NoError(t, err)
-	layers = append(layers, layerImage{"go-erofs", b})
+	layers = append(layers, layerImage{"go-erofs", b, true})
+
+	if err := lookPathErofsUtils(); err != nil {
+		t.Logf("skipping lz4 images: %v", err)
+	} else {
+		// fsck.erofs cannot set the trusted.overlay.opaque xattr in a
+		// user namespace. It can create the whiteout (0:0 character
+		// device) there, which Linux allows since 5.8.
+		opaque := !userns.RunningInUserNS()
+		layers = append(layers, layerImage{"lz4", mkfsErofs(t, erofsTestTar(t, opaque), "-zlz4", "--aufs"), opaque})
+	}
 
 	for _, l := range layers {
 		var compressed bytes.Buffer
@@ -150,7 +171,9 @@ func TestApplyErofs(t *testing.T) {
 						assert.NoFileExists(t, filepath.Join(root, "etc", ".wh.removed"))
 						assert.FileExists(t, filepath.Join(root, "opaque", "new"))
 						assert.NoFileExists(t, filepath.Join(root, "opaque", ".wh..wh..opq"))
-						assert.NoFileExists(t, filepath.Join(root, "opaque", "old"))
+						if l.opaque {
+							assert.NoFileExists(t, filepath.Join(root, "opaque", "old"))
+						}
 						return nil
 					}))
 				})
@@ -160,7 +183,7 @@ func TestApplyErofs(t *testing.T) {
 }
 
 // erofsTestTar returns the OCI layer tar the EROFS test layers are made from.
-func erofsTestTar(t *testing.T) []byte {
+func erofsTestTar(t *testing.T, opaque bool) []byte {
 	type entry struct {
 		hdr  tar.Header
 		data string
@@ -173,9 +196,11 @@ func erofsTestTar(t *testing.T) []byte {
 		{tar.Header{Typeflag: tar.TypeSymlink, Name: "etc/localtime", Linkname: "/usr/share/zoneinfo/UTC", Mode: 0o777}, ""},
 		{tar.Header{Typeflag: tar.TypeReg, Name: "etc/.wh.removed", Mode: 0o600}, ""},
 		{tar.Header{Typeflag: tar.TypeDir, Name: "opaque/", Mode: 0o755}, ""},
-		{tar.Header{Typeflag: tar.TypeReg, Name: "opaque/.wh..wh..opq", Mode: 0o600}, ""},
-		{tar.Header{Typeflag: tar.TypeReg, Name: "opaque/new", Mode: 0o644}, "new"},
 	}
+	if opaque {
+		entries = append(entries, entry{tar.Header{Typeflag: tar.TypeReg, Name: "opaque/.wh..wh..opq", Mode: 0o600}, ""})
+	}
+	entries = append(entries, entry{tar.Header{Typeflag: tar.TypeReg, Name: "opaque/new", Mode: 0o644}, "new"})
 
 	var b bytes.Buffer
 	tw := tar.NewWriter(&b)
@@ -218,6 +243,142 @@ func TestDecompressErofsCancel(t *testing.T) {
 	_, err = decompressErofs(ctx, ra, desc, diff.ApplyConfig{}, &out)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Zero(t, out.Len())
+}
+
+func lookPathErofsUtils() error {
+	for _, tool := range []string{"mkfs.erofs", "fsck.erofs"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mkfsErofs builds an EROFS image of the OCI layer tar src with mkfs.erofs.
+func mkfsErofs(t *testing.T, src []byte, opts ...string) []byte {
+	image := filepath.Join(t.TempDir(), "layer.erofs")
+	cmd := exec.Command("mkfs.erofs", append(append([]string{"--quiet"}, opts...), "--tar=f", image)...)
+	cmd.Stdin = bytes.NewReader(src)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	b, err := os.ReadFile(image)
+	require.NoError(t, err)
+	return b
+}
+
+// TestFsckErofsFailure checks that fsckErofs returns the error of fsck.erofs
+// and removes its temporary directory.
+func TestFsckErofsFailure(t *testing.T) {
+	if _, err := exec.LookPath("fsck.erofs"); err != nil {
+		t.Skip(err)
+	}
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+
+	image := bytes.Repeat([]byte{0xff}, 8192)
+	openErr := errors.New("go-erofs failed")
+	_, _, err := fsckErofs(context.Background(), bytes.NewReader(image), int64(len(image)), openErr)
+	require.ErrorIs(t, err, openErr)
+	require.ErrorContains(t, err, "fsck.erofs failed")
+
+	entries, err := os.ReadDir(tmp)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+}
+
+// TestFsckErofsDefaultACL checks that the files extracted with fsck.erofs do
+// not get ACLs that are not in the image.
+func TestFsckErofsDefaultACL(t *testing.T) {
+	testutil.RequiresRoot(t)
+	if err := lookPathErofsUtils(); err != nil {
+		t.Skip(err)
+	}
+	// A default ACL granting a named user access, in the format of
+	// system.posix_acl_default: version 2, then (tag, perm, id) entries for
+	// ACL_USER_OBJ, ACL_USER, ACL_GROUP_OBJ, ACL_MASK and ACL_OTHER.
+	acl := binary.LittleEndian.AppendUint32(nil, 2)
+	for _, e := range [][3]uint32{{0x01, 7, 0xffffffff}, {0x02, 7, 12345}, {0x04, 5, 0xffffffff}, {0x10, 7, 0xffffffff}, {0x20, 5, 0xffffffff}} {
+		acl = binary.LittleEndian.AppendUint16(acl, uint16(e[0]))
+		acl = binary.LittleEndian.AppendUint16(acl, uint16(e[1]))
+		acl = binary.LittleEndian.AppendUint32(acl, e[2])
+	}
+	tmp := t.TempDir()
+	if err := unix.Setxattr(tmp, "system.posix_acl_default", acl, 0); err != nil {
+		t.Skipf("cannot set a default ACL: %v", err)
+	}
+	t.Setenv("TMPDIR", tmp)
+	extract := func(src []byte) (fs.FS, error) {
+		image := mkfsErofs(t, src, "-zlz4")
+		fsys, cleanup, err := fsckErofs(context.Background(), bytes.NewReader(image), int64(len(image)), errors.New("go-erofs failed"))
+		if err == nil {
+			t.Cleanup(cleanup)
+		}
+		return fsys, err
+	}
+
+	t.Run("temporary directory", func(t *testing.T) {
+		fsys, err := extract(erofsTestTar(t, false))
+		require.NoError(t, err)
+		for _, p := range []string{"etc", "etc/hostname"} {
+			fi, err := fs.Lstat(fsys, p)
+			require.NoError(t, err)
+			for name := range fi.(interface{ GetAllXattr() map[string]string }).GetAllXattr() {
+				assert.False(t, strings.HasPrefix(name, "system.posix_acl_"), "%s has %s", p, name)
+			}
+		}
+	})
+
+	t.Run("image", func(t *testing.T) {
+		var b bytes.Buffer
+		tw := tar.NewWriter(&b)
+		for _, hdr := range []*tar.Header{
+			{Typeflag: tar.TypeDir, Name: "dir/", Mode: 0o755,
+				PAXRecords: map[string]string{"SCHILY.xattr.system.posix_acl_default": string(acl)}},
+			{Typeflag: tar.TypeReg, Name: "dir/file", Mode: 0o644},
+		} {
+			hdr.Format = tar.FormatPAX
+			require.NoError(t, tw.WriteHeader(hdr))
+		}
+		require.NoError(t, tw.Close())
+		_, err := extract(b.Bytes())
+		require.ErrorContains(t, err, "default ACL")
+	})
+}
+
+// TestCheckCompressedReadable checks that the files of an image in the legacy
+// LZ4 format, which go-erofs opens but cannot read, are detected before they
+// are applied, and that the check stops once the context is cancelled.
+func TestCheckCompressedReadable(t *testing.T) {
+	if _, err := exec.LookPath("mkfs.erofs"); err != nil {
+		t.Skip(err)
+	}
+	var src bytes.Buffer
+	tw := tar.NewWriter(&src)
+	data := bytes.Repeat([]byte("compressible\n"), 10000)
+	require.NoError(t, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "file", Mode: 0o644, Size: int64(len(data))}))
+	_, err := tw.Write(data)
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+	image := mkfsErofs(t, src.Bytes(), "-zlz4", "-Enosbcrc")
+	// mkfs.erofs no longer writes the legacy format: clear the lz4_0padding
+	// feature and the compression algorithm field of the superblock.
+	image[1024+80] &^= 1
+	image[1024+84], image[1024+85] = 0, 0
+	fsys, err := goerofs.Open(bytes.NewReader(image))
+	require.NoError(t, err)
+	require.ErrorIs(t, checkCompressedReadable(context.Background(), fsys), goerofs.ErrNotImplemented)
+
+	p := filepath.Join(t.TempDir(), "layer.erofs")
+	require.NoError(t, erofsutils.ConvertTarErofs(context.Background(), &src, p, ""))
+	b, err := os.ReadFile(p)
+	require.NoError(t, err)
+	fsys, err = goerofs.Open(bytes.NewReader(b))
+	require.NoError(t, err)
+	require.NoError(t, checkCompressedReadable(context.Background(), fsys))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, checkCompressedReadable(ctx, fsys), context.Canceled)
 }
 
 // TestApplyErofsProgressFailure checks that a layer that fails to apply is

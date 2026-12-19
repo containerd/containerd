@@ -232,7 +232,11 @@ Caveats:
 
 - The benefits of mounting the EROFS image directly are lost.
 - go-erofs does not read compressed EROFS images, such as ones built with
-  `mkfs.erofs -zlz4`.
+  `mkfs.erofs -zlz4`. On Linux, these are extracted with `fsck.erofs` from
+  erofs-utils to a temporary directory in `$TMPDIR` instead, if it is
+  installed. This fails in a user namespace for images with opaque directories
+  (`trusted.overlay.opaque`) or device nodes other than whiteouts, and
+  everywhere for images with default ACLs.
 - A `+zstd` layer is decompressed to a temporary file in `$TMPDIR` first.
 - In a user namespace, as with tar layers, files owned by users that are not
   mapped into the namespace fail to unpack, and device nodes other than
