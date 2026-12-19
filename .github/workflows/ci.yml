@@ -410,15 +410,17 @@ jobs:
           Start-Process -FilePath containerd.exe -NoNewWindow -RedirectStandardError true -PassThru
           get-process | sls containerd
           start-sleep 5
+          $skipTests = @(
+            # Creating 5100 Windows containers does not finish within the job timeout.
+            "should list more than 5000 containers"
+          )
           if( '${{ matrix.os }}' -eq 'windows-2022' )
           {
-            $skipTests = @(
-              # This test is exceedingly flaky only on ws2022 so skip for now to keep CI happy.
-              # Info: https://github.com/containerd/containerd/issues/6652
-              "runtime should support exec with tty=true and stdin=true"
-            )
-            $skip = $skipTests -join "|"
+            # This test is exceedingly flaky only on ws2022 so skip for now to keep CI happy.
+            # Info: https://github.com/containerd/containerd/issues/6652
+            $skipTests += "runtime should support exec with tty=true and stdin=true"
           }
+          $skip = $skipTests -join "|"
           Write-Host "Skip parameters: $skip"
           critest.exe --runtime-endpoint=npipe://.//pipe//containerd-containerd --test-images-file='${{env.CRI_TEST_IMAGES}}' --report-dir='${{github.workspace}}/critestreport' --ginkgo.skip="$skip"
 
@@ -944,7 +946,7 @@ jobs:
               podman run --rm --privileged --group-add keep-groups -v ./critest_exit_code.txt:/tmp/critest_exit_code.txt cri-in-userns-systemd
               exit_code=`cat ./critest_exit_code.txt`
               echo "exit_code:"$exit_code
-              if [ "$exit_code" -gt 0 ]; then
+              if [ "$exit_code" != "0" ]; then
                 exit 1
               else
                 exit 0

@@ -68,6 +68,10 @@ skip_tests=(
 	'SeccompProfilePath.*seccomp localhost profile'
 	'SeccompProfilePath.*seccomp default'
 	'UserNamespaces.*NamespaceMode_POD'
+	# gVisor exposes /proc/self/ns/cgroup only with in-sandbox cgroup v2
+	# (default: v1), and its sandbox kernel never shares the host cgroup
+	# namespace (tests added in critest v1.38.0).
+	'CgroupNamespaces.*when the runtime handler supports cgroup namespaces'
 	'portforward'
 	'listing pod sandbox metrics'
 	'should enforce a apparmor_profile blocking writes'
