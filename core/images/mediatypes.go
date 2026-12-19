@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"github.com/containerd/errdefs"
+	modelspec "github.com/modelpack/model-spec/specs-go/v1"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
@@ -141,6 +142,9 @@ func IsLayerType(mt string) bool {
 	if strings.HasPrefix(mt, "application/vnd.oci.image.layer.") {
 		return true
 	}
+	if IsModelPackRawLayerType(mt) || IsModelPackTarLayerType(mt) {
+		return true
+	}
 
 	switch base, _ := parseMediaTypes(mt); base {
 	// Parse Docker media types, strip off any + suffixes first
@@ -152,6 +156,40 @@ func IsLayerType(mt string) bool {
 		return true
 	}
 	return false
+}
+
+// IsModelPackConfigType returns true if mt is the ModelPack v1 config media type.
+func IsModelPackConfigType(mt string) bool {
+	return mt == modelspec.MediaTypeModelConfig
+}
+
+// IsModelPackRawLayerType returns true if mt is a ModelPack v1 unarchived raw layer media type.
+func IsModelPackRawLayerType(mt string) bool {
+	switch mt {
+	case modelspec.MediaTypeModelWeightRaw,
+		modelspec.MediaTypeModelWeightConfigRaw,
+		modelspec.MediaTypeModelDocRaw,
+		modelspec.MediaTypeModelCodeRaw,
+		modelspec.MediaTypeModelDatasetRaw:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsModelPackTarLayerType returns true if mt is a ModelPack v1 tar layer media type,
+// optionally compressed with gzip or zstd.
+func IsModelPackTarLayerType(mt string) bool {
+	switch mt {
+	case modelspec.MediaTypeModelWeight, modelspec.MediaTypeModelWeightGzip, modelspec.MediaTypeModelWeightZstd,
+		modelspec.MediaTypeModelWeightConfig, modelspec.MediaTypeModelWeightConfigGzip, modelspec.MediaTypeModelWeightConfigZstd,
+		modelspec.MediaTypeModelDoc, modelspec.MediaTypeModelDocGzip, modelspec.MediaTypeModelDocZstd,
+		modelspec.MediaTypeModelCode, modelspec.MediaTypeModelCodeGzip, modelspec.MediaTypeModelCodeZstd,
+		modelspec.MediaTypeModelDataset, modelspec.MediaTypeModelDatasetGzip, modelspec.MediaTypeModelDatasetZstd:
+		return true
+	default:
+		return false
+	}
 }
 
 // IsDockerType returns true if the media type has "application/vnd.docker." prefix
@@ -192,11 +230,12 @@ func IsConfigType(mt string) bool {
 }
 
 // IsKnownConfig returns true if the media type is a known config type,
-// including containerd checkpoint configs
+// including containerd checkpoint configs and ModelPack configs.
 func IsKnownConfig(mt string) bool {
 	switch mt {
 	case MediaTypeDockerSchema2Config, ocispec.MediaTypeImageConfig,
-		MediaTypeContainerd1Checkpoint, MediaTypeContainerd1CheckpointConfig:
+		MediaTypeContainerd1Checkpoint, MediaTypeContainerd1CheckpointConfig,
+		modelspec.MediaTypeModelConfig:
 		return true
 	}
 	return false
