@@ -26,7 +26,6 @@ import (
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/pkg/protobuf/proto"
 	ptypes "github.com/containerd/containerd/v2/pkg/protobuf/types"
-	"github.com/opencontainers/image-spec/identity"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
@@ -58,11 +57,11 @@ func WithRestoreImage(ctx context.Context, id string, client *Client, checkpoint
 			return err
 		}
 
-		diffIDs, err := i.(*image).i.RootFS(ctx, client.ContentStore(), client.platform)
+		chain, err := i.(*image).i.RootFSID(ctx, client.ContentStore(), client.platform)
 		if err != nil {
 			return err
 		}
-		parent := identity.ChainID(diffIDs).String()
+		parent := chain.String()
 		if _, err := client.SnapshotService(snapshotter).Prepare(ctx, id, parent); err != nil {
 			return err
 		}

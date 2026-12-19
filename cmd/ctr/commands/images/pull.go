@@ -36,7 +36,6 @@ import (
 	"github.com/containerd/containerd/v2/pkg/progress"
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
-	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/urfave/cli/v3"
 )
@@ -227,11 +226,11 @@ command. As part of this process, we do the following:
 				return err
 			}
 			if cmd.Bool("print-chainid") {
-				diffIDs, err := i.RootFS(ctx)
+				m := i.Metadata()
+				chainID, err := m.RootFSID(ctx, i.ContentStore(), i.Platform())
 				if err != nil {
 					return err
 				}
-				chainID := identity.ChainID(diffIDs).String()
 				fmt.Printf("image chain ID: %s\n", chainID)
 			}
 		}

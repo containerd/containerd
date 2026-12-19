@@ -18,6 +18,7 @@ package erofs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -34,7 +35,9 @@ import (
 	"github.com/containerd/containerd/v2/core/diff"
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/mount"
+	"github.com/containerd/containerd/v2/internal/dmverity"
 	"github.com/containerd/containerd/v2/internal/erofsutils"
+	"github.com/containerd/containerd/v2/pkg/archive/compression"
 	"github.com/containerd/containerd/v2/pkg/tracing"
 
 	"github.com/google/uuid"
@@ -156,14 +159,33 @@ func (s erofsDiff) Apply(ctx context.Context, desc ocispec.Descriptor, mounts []
 		return emptyDesc, fmt.Errorf("cannot apply to a read-only snapshot, its content is already populated: %w", errdefs.ErrFailedPrecondition)
 	}
 
+	role := desc.Annotations[images.AnnotationErofsRole]
+	switch role {
+	case "", images.ErofsRoleOverlayLower, images.ErofsRoleOverlayData, images.ErofsRoleDevice:
+	default:
+		return emptyDesc, fmt.Errorf("erofs layer role %q is not supported", role)
+	}
+
+	// Device and overlay-data layers are applied into the snapshot of the
+	// layer that consumes them, before that layer (§3.8). A device layer may
+	// use any media type (§2.4) and is never interpreted as an EROFS image.
+	if role == images.ErofsRoleDevice {
+		return s.applyDevice(ctx, desc, mounts)
+	}
+
 	var (
 		erofsLayerType string
 		fastcopy       bool
 	)
 	diffLayerType := desc.MediaType
 	native := erofsutils.IsErofsMediaType(diffLayerType)
+	if role != "" && !native {
+		// §2.4: the overlay-lower and overlay-data roles MUST imply
+		// application/vnd.erofs[+zstd].
+		return emptyDesc, fmt.Errorf("erofs %s layer must use an EROFS media type, got %q", role, desc.MediaType)
+	}
 	if native {
-		base, ext, hasExt := strings.Cut(diffLayerType, "+")
+		base, _, hasExt := strings.Cut(diffLayerType, "+")
 		// Mimic the OCI layer for EROFS blobs for diff.NewProcessorChain(), so
 		// there is no need to bother with too much unrelated logic for now.
 		diffLayerType = ocispec.MediaTypeImageLayer
@@ -172,9 +194,6 @@ func (s erofsDiff) Apply(ctx context.Context, desc ocispec.Descriptor, mounts []
 			// compressed with standard zstd streams.
 			// Only `+zstd` is considered since it is more performant than gzip
 			// and has useful features like skippable frames.
-			if ext != "zstd" {
-				return emptyDesc, fmt.Errorf("unsupported erofs layer suffix: %s", ext)
-			}
 			diffLayerType = diffLayerType + "+zstd"
 		} else {
 			fastcopy = true
@@ -214,7 +233,19 @@ func (s erofsDiff) Apply(ctx context.Context, desc ocispec.Descriptor, mounts []
 	}
 	defer ra.Close()
 
+	// The EROFS snapshotter supplies an overlay-data layer to the overlay
+	// mount as a data-only lower of the layer applied after it (§7 step 3).
 	layerBlobPath := path.Join(layer, "layer.erofs")
+	if role == images.ErofsRoleOverlayData {
+		data, err := erofsutils.LayerData(layer)
+		if err != nil {
+			return emptyDesc, err
+		}
+		if err := claimDevices(layer, len(data)); err != nil {
+			return emptyDesc, err
+		}
+		layerBlobPath = erofsutils.DataPath(layer, len(data))
+	}
 	// Allow copy file range when there is an uncompressed native EROFS layer
 	if fastcopy {
 		f, err := os.Create(layerBlobPath)
@@ -318,6 +349,108 @@ func (s erofsDiff) Apply(ctx context.Context, desc ocispec.Descriptor, mounts []
 		Size:      rc.c,
 		Digest:    digester.Digest(),
 	}, nil
+}
+
+// applyDevice writes a device-role layer's decompressed byte stream as the
+// next data device in the snapshot directory. The next EROFS layer that is not
+// a device layer addresses the device by its position, so devices are numbered
+// in manifest order (§3.8). An overlay-data layer claims its devices with
+// claimDevices. The stream is decompressed according to the media type's
+// "+suffix", and its digest is the layer's DiffID (§5.2).
+func (s erofsDiff) applyDevice(ctx context.Context, desc ocispec.Descriptor, mounts []mount.Mount) (ocispec.Descriptor, error) {
+	layer, err := erofsutils.MountsToLayer(mounts)
+	if err != nil {
+		return emptyDesc, err
+	}
+	devices, err := erofsutils.LayerDevices(layer)
+	if err != nil {
+		return emptyDesc, err
+	}
+
+	ra, err := s.store.ReaderAt(ctx, desc)
+	if err != nil {
+		return emptyDesc, fmt.Errorf("failed to get reader from content store: %w", err)
+	}
+	defer ra.Close()
+
+	base, ext, hasExt := strings.Cut(desc.MediaType, "+")
+	stream := content.NewReader(ra)
+	if hasExt {
+		var want compression.Compression
+		switch ext {
+		case "gzip":
+			want = compression.Gzip
+		case "zstd":
+			want = compression.Zstd
+		default:
+			return emptyDesc, fmt.Errorf("unsupported device layer suffix: %s", ext)
+		}
+		dr, err := compression.DecompressStream(stream)
+		if err != nil {
+			return emptyDesc, fmt.Errorf("failed to decompress device layer: %w", err)
+		}
+		defer dr.Close()
+		// DecompressStream detects the compression from the content. The
+		// content has to be what the media type declares, since the
+		// declared compression determines the layer's DiffID.
+		if got := dr.GetCompression(); got != want {
+			return emptyDesc, fmt.Errorf("device layer of media type %s is not %s compressed", desc.MediaType, ext)
+		}
+		stream = dr
+	}
+
+	digester := digest.Canonical.Digester()
+	rc := &readCounter{r: io.TeeReader(stream, digester.Hash())}
+
+	devicePath := erofsutils.DevicePath(layer, len(devices))
+	f, err := os.Create(devicePath)
+	if err != nil {
+		return emptyDesc, err
+	}
+	_, err = io.Copy(f, rc)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return emptyDesc, err
+	}
+	log.G(ctx).WithField("path", devicePath).Debug("applied device layer")
+
+	// The consuming layer's mount attaches this blob as a data device, which
+	// gets the same dm-verity protection as a layer's own data devices.
+	if s.enableDmverity {
+		if err := s.formatDmverityLayer(ctx, devicePath); err != nil {
+			return emptyDesc, fmt.Errorf("failed to format dm-verity layer: %w", err)
+		}
+	}
+
+	return ocispec.Descriptor{
+		MediaType: base,
+		Size:      rc.c,
+		Digest:    digester.Digest(),
+	}, nil
+}
+
+// claimDevices makes the data devices in dir the devices of the k-th
+// overlay-data layer. A device layer is attached to the next EROFS layer that
+// is not a device layer (§3.8). Every device in dir was applied after the
+// previous overlay-data layer, which claimed the ones before it. The devices
+// left at the end belong to the layer applied last.
+func claimDevices(dir string, k int) error {
+	devices, err := erofsutils.LayerDevices(dir)
+	if err != nil {
+		return err
+	}
+	for n, device := range devices {
+		claimed := erofsutils.DataDevicePath(dir, k, n)
+		if err := os.Rename(device, claimed); err != nil {
+			return err
+		}
+		if err := os.Rename(dmverity.MetadataPath(device), dmverity.MetadataPath(claimed)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 type readCounter struct {

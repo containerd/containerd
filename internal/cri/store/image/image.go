@@ -33,7 +33,6 @@ import (
 
 	imagedigest "github.com/opencontainers/go-digest"
 	"github.com/opencontainers/go-digest/digestset"
-	imageidentity "github.com/opencontainers/image-spec/identity"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
 )
@@ -158,11 +157,10 @@ func (s *Store) getImage(ctx context.Context, i images.Image, platform platforms
 	if platform == nil {
 		platform = s.platform
 	}
-	diffIDs, err := i.RootFS(ctx, s.provider, platform)
+	chainID, err := i.RootFSID(ctx, s.provider, platform)
 	if err != nil {
-		return nil, fmt.Errorf("get image diffIDs: %w", err)
+		return nil, fmt.Errorf("get image chainID: %w", err)
 	}
-	chainID := imageidentity.ChainID(diffIDs)
 
 	size, err := usage.CalculateImageUsage(ctx, i, s.provider, usage.WithManifestLimit(platform, 1), usage.WithManifestUsage())
 	if err != nil {

@@ -45,6 +45,13 @@ const (
 	// the uncompressed digest (diffID) of the layer being unpacked.
 	LabelSnapshotDiffID = "containerd.io/snapshot/diff-id"
 
+	// LabelSnapshotErofsComposed is set to "true" by the unpacker on the
+	// extraction Prepare of a layer whose snapshot also holds the EROFS
+	// device and overlay-data layers before it (see the EROFS image layer
+	// format specification, §3.8). The snapshot then holds more than the
+	// layer named by LabelSnapshotDiffID.
+	LabelSnapshotErofsComposed = "containerd.io/snapshot/erofs.composed"
+
 	// LabelSnapshotUIDMapping is the label used for UID mappings
 	LabelSnapshotUIDMapping = "containerd.io/snapshot/uidmapping"
 	// LabelSnapshotGIDMapping is the label used for GID mappings

@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -324,17 +325,22 @@ func (s *snapshotter) fsMetaPath(id string) string {
 }
 
 // lowerPath returns the path to mount a snapshot's layer blob from, wherever it
-// is stored (see resolveBlob), together with the blob's data devices.
-func (s *snapshotter) lowerPath(id string, info snapshots.Info) (string, []string, error) {
+// is stored (see resolveBlob), together with the blob's data devices and the
+// overlay-data layers stored with it.
+func (s *snapshotter) lowerPath(id string, info snapshots.Info) (string, []string, []dataLayer, error) {
 	path, src, err := s.resolveBlob(id, info)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	devices, err := s.layerDevices(id, src)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
-	return path, devices, nil
+	data, err := s.layerData(id, src)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return path, devices, data, nil
 }
 
 // layerDevices returns the data devices a snapshot's layer blob addresses, in
@@ -345,6 +351,49 @@ func (s *snapshotter) layerDevices(id string, src blobSource) ([]string, error) 
 		return nil, nil
 	}
 	return erofsutils.LayerDevices(filepath.Dir(s.layerBlobPath(id)))
+}
+
+// dataLayer is an overlay-data layer and the data devices attached to it.
+type dataLayer struct {
+	path    string
+	devices []string
+}
+
+// layerData returns the overlay-data layers a differ applied into a snapshot
+// before its layer, in manifest order. The overlay mount supplies them as
+// data-only lowers. Like data devices, only a blob this snapshot owns has them.
+func (s *snapshotter) layerData(id string, src blobSource) ([]dataLayer, error) {
+	if !src.owned() {
+		return nil, nil
+	}
+	return dataLayers(filepath.Dir(s.layerBlobPath(id)))
+}
+
+// dataLayers returns the overlay-data layers stored in dir and their data
+// devices.
+func dataLayers(dir string) ([]dataLayer, error) {
+	paths, err := erofsutils.LayerData(dir)
+	if err != nil {
+		return nil, err
+	}
+	data := make([]dataLayer, len(paths))
+	for k, path := range paths {
+		devices, err := erofsutils.DataDevices(dir, k)
+		if err != nil {
+			return nil, err
+		}
+		data[k] = dataLayer{path: path, devices: devices}
+	}
+	return data, nil
+}
+
+// dataBlobs returns the files of the given overlay-data layers.
+func dataBlobs(data []dataLayer) []string {
+	var blobs []string
+	for _, d := range data {
+		blobs = append(append(blobs, d.path), d.devices...)
+	}
+	return blobs
 }
 
 // parentInfos returns the info of every ancestor of the snapshot described by
@@ -403,14 +452,15 @@ func (s *snapshotter) mountFsMeta(snap storage.Snapshot, parents []snapshots.Inf
 	for j := len(snap.ParentIDs) - 1; j >= id; j-- {
 		// The flattened layers are addressed by device. Each device path has to
 		// be resolved to where that layer's blob is stored.
-		path, devices, err := s.lowerPath(snap.ParentIDs[j], parents[j])
+		path, devices, data, err := s.lowerPath(snap.ParentIDs[j], parents[j])
 		if err != nil {
 			return mount.Mount{}, false, err
 		}
 		// The merged fsmeta addresses each layer as a single device. A layer
 		// whose blob has data devices of its own does not fit that numbering,
-		// so the layers are mounted one by one instead.
-		if len(devices) > 0 {
+		// so the layers are mounted one by one instead. A merged fsmeta has
+		// no place for overlay-data layers either.
+		if len(devices) > 0 || len(data) > 0 {
 			return mount.Mount{}, false, nil
 		}
 		m.Options = append(m.Options, "device="+path)
@@ -485,41 +535,60 @@ func (s *snapshotter) createErofsMount(layerBlob string, devices []string) (moun
 	}, nil
 }
 
-// parentMounts returns the lower mounts for snap's parents, top to bottom. A
-// merged fsmeta stands in for every layer below it. The walk stops there.
-func (s *snapshotter) parentMounts(snap storage.Snapshot, parents []snapshots.Info) ([]mount.Mount, error) {
+// parentMounts returns the lower mounts for snap's parents, top to bottom, and
+// the overlay-data layers stored with them as data-only lowers, top to bottom.
+// A merged fsmeta stands in for every layer below it. The walk stops there.
+func (s *snapshotter) parentMounts(snap storage.Snapshot, parents []snapshots.Info) (lowers, data []mount.Mount, _ error) {
 	if len(parents) != len(snap.ParentIDs) {
-		return nil, fmt.Errorf("got %d parent infos for %d parents of snapshot %s: %w",
+		return nil, nil, fmt.Errorf("got %d parent infos for %d parents of snapshot %s: %w",
 			len(parents), len(snap.ParentIDs), snap.ID, errdefs.ErrInvalidArgument)
 	}
-	mounts := make([]mount.Mount, 0, len(snap.ParentIDs))
+	lowers = make([]mount.Mount, 0, len(snap.ParentIDs))
 	for i := range snap.ParentIDs {
 		// If a merged fsmeta is valid for this layer, skip the remaining bottom layers.
 		// Why? Because bottom layers have been flattened with the thin fsmeta.
 		m, ok, err := s.mountFsMeta(snap, parents, i)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if ok {
-			return append(mounts, m), nil
+			return append(lowers, m), data, nil
 		}
 
-		layerBlob, devices, err := s.lowerPath(snap.ParentIDs[i], parents[i])
+		layerBlob, devices, layerData, err := s.lowerPath(snap.ParentIDs[i], parents[i])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		if m, err = s.createErofsMount(layerBlob, devices); err != nil {
-			return nil, fmt.Errorf("failed to create erofs mount for parent %s: %w", snap.ParentIDs[i], err)
+			return nil, nil, fmt.Errorf("failed to create erofs mount for parent %s: %w", snap.ParentIDs[i], err)
 		}
+		lowers = append(lowers, m)
 
+		dm, err := s.dataMounts(layerData)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to create erofs mount for overlay-data layer of parent %s: %w", snap.ParentIDs[i], err)
+		}
+		data = append(data, dm...)
+	}
+	return lowers, data, nil
+}
+
+// dataMounts returns the mounts of overlay-data layers, top to bottom.
+func (s *snapshotter) dataMounts(data []dataLayer) ([]mount.Mount, error) {
+	mounts := make([]mount.Mount, 0, len(data))
+	for _, d := range slices.Backward(data) {
+		m, err := s.createErofsMount(d.path, d.devices)
+		if err != nil {
+			return nil, err
+		}
 		mounts = append(mounts, m)
 	}
 	return mounts, nil
 }
 
 // overlayMounts stacks snap's own layer on top of the given parent lowers and
-// assembles the overlay mount over them.
+// assembles the overlay mount over them, with data as its data-only lowers.
 //
 // An active snapshot with a local blob contributes a writable upper for a
 // differ to apply its layer into. An active snapshot whose blob is already
@@ -530,7 +599,7 @@ func (s *snapshotter) parentMounts(snap storage.Snapshot, parents []snapshots.In
 // A populated blob is never measured for fsverity. fsverity applies to a blob
 // this snapshotter wrote. NewSnapshotter rejects fsverity together with the
 // layer content cache.
-func (s *snapshotter) overlayMounts(snap storage.Snapshot, info snapshots.Info, parents []mount.Mount) ([]mount.Mount, error) {
+func (s *snapshotter) overlayMounts(snap storage.Snapshot, info snapshots.Info, parents, data []mount.Mount) ([]mount.Mount, error) {
 	var (
 		// pre holds mounts that mount templating consumes by index. They sit
 		// outside the lowerdir range. In block mode that is the writable block
@@ -587,7 +656,7 @@ func (s *snapshotter) overlayMounts(snap storage.Snapshot, info snapshots.Info, 
 		}
 	}
 
-	mounts := make([]mount.Mount, 0, len(pre)+len(top)+len(parents)+1)
+	mounts := make([]mount.Mount, 0, len(pre)+len(top)+len(parents)+len(data)+1)
 	mounts = append(mounts, pre...)
 	// first marks the start of the lowerdir range. A merged fsmeta ends the
 	// range but never moves its start: lowers stacked above it stay in range.
@@ -604,7 +673,8 @@ func (s *snapshotter) overlayMounts(snap storage.Snapshot, info snapshots.Info, 
 		}
 	}
 
-	if (len(mounts) - first) == 1 {
+	switch lowers := len(mounts) - first; {
+	case lowers == 1 && len(data) == 0:
 		// End up with one single lowerdir (e.g. fsmerge on):
 		// it's unsupported by overlayfs
 		if !writable {
@@ -615,8 +685,28 @@ func (s *snapshotter) overlayMounts(snap storage.Snapshot, info snapshots.Info, 
 			}), nil
 		}
 		options = append(options, fmt.Sprintf("lowerdir={{ mount %d }}", first))
-	} else {
-		options = append(options, fmt.Sprintf("lowerdir={{ overlay %d %d }}", first, len(mounts)-1))
+	default:
+		var lowerdir strings.Builder
+		lowerdir.WriteString("lowerdir=")
+		if lowers > 1 {
+			fmt.Fprintf(&lowerdir, "{{ overlay %d %d }}", first, len(mounts)-1)
+		} else {
+			fmt.Fprintf(&lowerdir, "{{ mount %d }}", first)
+		}
+		// Data-only lowers follow the regular lowers, each after a "::"
+		// separator (§3.8 of the EROFS image layer format specification).
+		// overlayfs only follows their metacopy redirects with metacopy=on.
+		if len(data) > 0 {
+			if o := metacopyConflict(s.ovlOptions); o != "" {
+				return nil, fmt.Errorf("overlay-data layers need the overlayfs option metacopy=on, which conflicts with the configured option %q: %w", o, errdefs.ErrFailedPrecondition)
+			}
+			for i := range data {
+				fmt.Fprintf(&lowerdir, "::{{ mount %d }}", len(mounts)+i)
+			}
+			mounts = append(mounts, data...)
+			options = append(options, "metacopy=on")
+		}
+		options = append(options, lowerdir.String())
 	}
 	options = append(options, s.ovlOptions...)
 
@@ -625,6 +715,24 @@ func (s *snapshotter) overlayMounts(snap storage.Snapshot, info snapshots.Info, 
 		Source:  "overlay",
 		Options: options,
 	}), nil
+}
+
+// metacopyConflict returns the first of the given overlayfs options that
+// overlayfs refuses to combine with metacopy=on, or "" if there is none.
+func metacopyConflict(options []string) string {
+	for _, opts := range options {
+		for o := range strings.SplitSeq(opts, ",") {
+			k, v, _ := strings.Cut(o, "=")
+			switch {
+			case k == "redirect_dir" && v != "on",
+				k == "nfs_export" && v == "on",
+				k == "metacopy" && v == "off",
+				k == "userxattr":
+				return o
+			}
+		}
+	}
+	return ""
 }
 
 func (s *snapshotter) mounts(snap storage.Snapshot, info snapshots.Info, parents []snapshots.Info) ([]mount.Mount, error) {
@@ -641,10 +749,14 @@ func (s *snapshotter) mounts(snap storage.Snapshot, info snapshots.Info, parents
 			if err != nil {
 				return nil, err
 			}
+			data, err := s.layerData(snap.ID, src)
+			if err != nil {
+				return nil, err
+			}
 			// Only a blob this snapshot owns can carry fsverity because only
 			// such a blob is one this snapshotter wrote.
 			if s.enableFsverity && src.owned() {
-				for _, p := range append([]string{layerBlob}, devices...) {
+				for _, p := range append(append([]string{layerBlob}, devices...), dataBlobs(data)...) {
 					if err := s.verifyFsverity(p); err != nil {
 						return nil, err
 					}
@@ -654,7 +766,18 @@ func (s *snapshotter) mounts(snap storage.Snapshot, info snapshots.Info, parents
 			if err != nil {
 				return nil, fmt.Errorf("failed to create erofs mount: %w", err)
 			}
-			return []mount.Mount{m}, nil
+			if len(data) == 0 {
+				return []mount.Mount{m}, nil
+			}
+			// The layer's metacopy redirects resolve through its overlay-data
+			// layers, so it is mounted like a view of the layer.
+			dm, err := s.dataMounts(data)
+			if err != nil {
+				return nil, fmt.Errorf("failed to create erofs mount for overlay-data layer: %w", err)
+			}
+			view := snap
+			view.Kind = snapshots.KindView
+			return s.overlayMounts(view, info, []mount.Mount{m}, dm)
 		}
 		// if we only have one layer/no parents then just return a bind mount as overlay
 		// will not work
@@ -701,22 +824,25 @@ func (s *snapshotter) mounts(snap storage.Snapshot, info snapshots.Info, parents
 			return nil, fmt.Errorf("got %d parent infos for 1 parent of snapshot %s: %w",
 				len(parents), snap.ID, errdefs.ErrInvalidArgument)
 		}
-		layerBlob, devices, err := s.lowerPath(snap.ParentIDs[0], parents[0])
+		layerBlob, devices, data, err := s.lowerPath(snap.ParentIDs[0], parents[0])
 		if err != nil {
 			return nil, err
 		}
-		m, err := s.createErofsMount(layerBlob, devices)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create erofs mount: %w", err)
+		// A layer with overlay-data layers needs the overlay mount.
+		if len(data) == 0 {
+			m, err := s.createErofsMount(layerBlob, devices)
+			if err != nil {
+				return nil, fmt.Errorf("failed to create erofs mount: %w", err)
+			}
+			return []mount.Mount{m}, nil
 		}
-		return []mount.Mount{m}, nil
 	}
 
-	lowers, err := s.parentMounts(snap, parents)
+	lowers, data, err := s.parentMounts(snap, parents)
 	if err != nil {
 		return nil, err
 	}
-	return s.overlayMounts(snap, info, lowers)
+	return s.overlayMounts(snap, info, lowers, data)
 }
 
 // createSnapshot creates an active (or view) snapshot and returns its mounts.
@@ -894,6 +1020,13 @@ func (s *snapshotter) lookupCache(ctx context.Context, opts ...snapshots.Opt) st
 		// Not an image-layer extraction, or no diffID to key on.
 		return ""
 	}
+	// A cache entry holds only the layer, not the device and overlay-data
+	// layers composed into its snapshot.
+	if base.Labels[snapshots.LabelSnapshotErofsComposed] != "" {
+		log.G(ctx).WithField("diffID", diffIDStr).
+			Trace("erofs layer cache: not used for a layer with composed layers")
+		return ""
+	}
 	diffID, err := digest.Parse(diffIDStr)
 	if err != nil {
 		log.G(ctx).WithError(err).WithField("diffID", diffIDStr).
@@ -1026,10 +1159,15 @@ func (s *snapshotter) Commit(ctx context.Context, name, key string, opts ...snap
 	if err != nil {
 		return err
 	}
+	data, err := s.layerData(id, src)
+	if err != nil {
+		return err
+	}
+	blobs := append(append([]string{layerBlob}, devices...), dataBlobs(data)...)
 	if src.owned() {
-		// The data devices hold the layer's file contents and get the same
-		// protection as the blob.
-		for _, p := range append([]string{layerBlob}, devices...) {
+		// The data devices and overlay-data layers hold file contents and get
+		// the same protection as the blob.
+		for _, p := range blobs {
 			// Enable fsverity on the EROFS layer if configured
 			if s.enableFsverity {
 				if err := fsverity.Enable(p); err != nil {
@@ -1063,7 +1201,7 @@ func (s *snapshotter) Commit(ctx context.Context, name, key string, opts ...snap
 		// though removing the snapshot does not reclaim any of it. Usage has
 		// several meanings: bytes on disk, bytes a deletion would free, and
 		// attribution of shared bytes. Choosing one needs its own design.
-		usage, err := fs.DiskUsage(ctx, append([]string{layerBlob}, devices...)...)
+		usage, err := fs.DiskUsage(ctx, blobs...)
 		if err != nil {
 			return err
 		}
@@ -1186,14 +1324,18 @@ func (s *snapshotter) Remove(ctx context.Context, key string) (err error) {
 					return fmt.Errorf("failed to clear IMMUTABLE_FL: %w", err)
 				}
 			}
-			// LayerDevices only returns regular files in the snapshot
-			// directory, so the flag is never cleared through a link.
+			// LayerDevices and dataLayers only return regular files in the
+			// snapshot directory, so the flag is never cleared through a link.
 			devices, derr := erofsutils.LayerDevices(filepath.Dir(layerBlob))
 			if derr != nil {
 				return derr
 			}
-			for _, device := range devices {
-				err = setImmutable(device, false)
+			data, derr := dataLayers(filepath.Dir(layerBlob))
+			if derr != nil {
+				return derr
+			}
+			for _, blob := range append(devices, dataBlobs(data)...) {
+				err = setImmutable(blob, false)
 				if err != nil && !errdefs.IsNotImplemented(err) {
 					return fmt.Errorf("failed to clear IMMUTABLE_FL: %w", err)
 				}

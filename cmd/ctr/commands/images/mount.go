@@ -26,7 +26,6 @@ import (
 
 	"github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
-	"github.com/opencontainers/image-spec/identity"
 	"github.com/urfave/cli/v3"
 
 	containerd "github.com/containerd/containerd/v2/client"
@@ -127,11 +126,12 @@ When you are done, use the unmount command.
 			return fmt.Errorf("error unpacking image: %w", err)
 		}
 
-		diffIDs, err := i.RootFS(ctx)
+		m := i.Metadata()
+		chain, err := m.RootFSID(ctx, i.ContentStore(), i.Platform())
 		if err != nil {
 			return err
 		}
-		chainID := identity.ChainID(diffIDs).String()
+		chainID := chain.String()
 		fmt.Println(chainID)
 
 		s := client.SnapshotService(snapshotter)

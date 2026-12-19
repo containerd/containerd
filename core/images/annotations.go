@@ -26,4 +26,34 @@ const (
 	// If descriptor in image.json has this annotation, it will not create
 	// a new image.
 	AnnotationManifestSubject = "io.containerd.manifest.subject"
+
+	// AnnotationErofsUncompressedDigest is a layer descriptor annotation,
+	// defined by the EROFS image layer format specification
+	// (https://github.com/erofs/erofs-image-spec), carrying the digest of an
+	// application/vnd.erofs+zstd layer's decompressed content. When present
+	// it MUST be used as the layer's DiffID, taking precedence over any
+	// corresponding entry in the image config's rootfs.diff_ids.
+	AnnotationErofsUncompressedDigest = "org.erofs.uncompressed-digest"
+
+	// AnnotationErofsRole is a layer descriptor annotation, defined by the
+	// EROFS image layer format specification (§2.4), marking how the layer
+	// is composed into the root filesystem. Its value is one of
+	// ErofsRoleDevice, ErofsRoleOverlayLower, or ErofsRoleOverlayData. A
+	// layer without it is composed like an ErofsRoleOverlayLower layer.
+	AnnotationErofsRole = "org.erofs.role"
+)
+
+// Values of the AnnotationErofsRole layer annotation.
+const (
+	// ErofsRoleDevice marks a layer whose decompressed content is a data
+	// device for the next EROFS layer that is not itself a device. Any
+	// media type may carry it.
+	ErofsRoleDevice = "device"
+	// ErofsRoleOverlayLower marks an EROFS layer mounted as an overlayfs
+	// lower directory.
+	ErofsRoleOverlayLower = "overlay-lower"
+	// ErofsRoleOverlayData marks an EROFS layer mounted as an overlayfs
+	// data-only lower directory, holding file data that a later EROFS
+	// layer references through overlayfs metacopy redirects.
+	ErofsRoleOverlayData = "overlay-data"
 )

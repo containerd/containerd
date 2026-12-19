@@ -29,6 +29,7 @@ import (
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
 	digest "github.com/opencontainers/go-digest"
+	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
@@ -113,12 +114,41 @@ func (image *Image) Config(ctx context.Context, provider content.Provider, platf
 //
 // These are used to verify that a set of layers unpacked to the expected
 // values.
+//
+// Deprecated: RootFS returns the rootfs.diff_ids of the image configuration.
+// Their ChainID only names the unpacked snapshot of an image whose layers all
+// have an entry there and are all stacked, such as an image of tar layers. Use
+// [Image.RootFSID] to find the snapshot of any image.
 func (image *Image) RootFS(ctx context.Context, provider content.Provider, platform platforms.MatchComparer) ([]digest.Digest, error) {
 	desc, err := image.Config(ctx, provider, platform)
 	if err != nil {
 		return nil, err
 	}
 	return RootFS(ctx, provider, desc)
+}
+
+// RootFSID returns the identifier of the image's root filesystem once it is
+// unpacked. Unpacking names the snapshot that holds the root filesystem with
+// this identifier. It is the ChainID of the IDs that RootFSLayerID returns for
+// the image's layers, with DiffIDs resolved by LayerIDs.
+func (image *Image) RootFSID(ctx context.Context, provider content.Provider, platform platforms.MatchComparer) (digest.Digest, error) {
+	manifest, err := Manifest(ctx, provider, image.Target, platform)
+	if err != nil {
+		return "", err
+	}
+	diffIDs, err := RootFS(ctx, provider, manifest.Config)
+	if err != nil {
+		return "", err
+	}
+	layers := RootFSLayers(manifest.Layers)
+	ids, err := LayerIDs(layers, diffIDs)
+	if err != nil {
+		return "", err
+	}
+	for i := range ids {
+		ids[i] = RootFSLayerID(layers[i], ids[i])
+	}
+	return identity.ChainID(ids), nil
 }
 
 // Size returns the total size of an image's packed resources.

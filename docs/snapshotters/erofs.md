@@ -349,6 +349,70 @@ In other words, the EROFS differ can only be used with the EROFS snapshotter;
 otherwise, it will skip to the next differ.  The EROFS snapshotter can work
 with or without the EROFS differ.
 
+## EROFS Image Layer Format Specification
+
+The EROFS differ and snapshotter support images that follow the [EROFS image
+layer format specification](https://github.com/erofs/erofs-image-spec), which
+distributes EROFS filesystem images as layers instead of tar archives. The
+`org.erofs.role` layer annotation (§2.4) sets how a layer is composed:
+
+- A layer with no role or the `overlay-lower` role is mounted as a regular
+  overlayfs `lowerdir`, as described above.
+- A `device` layer is a data device that the EROFS layer after it addresses
+  through EROFS multi-device addressing. It may use any media type, such as
+  `application/octet-stream`.
+- An `overlay-data` layer is an EROFS image whose files the layer after it
+  references through overlayfs metacopy redirects. It is supplied to the
+  overlay mount as a data-only lower, using the `::` lowerdir separator and
+  `metacopy=on`.
+
+Device and overlay-data layers get no snapshot of their own. They are applied
+into the snapshot of the next layer that is not a device, overlay-data, or
+chunk-index layer, before that layer, and stored next to its `layer.erofs`.
+
+A device layer is attached to the mount of the next EROFS layer that is not a
+device layer (§3.8), which is either an overlay-data layer or the layer whose
+snapshot holds them. Files are numbered in manifest order:
+
+```
+  layer.erofs            the EROFS layer the others are composed into
+  device-0.blob          devices attached to layer.erofs
+  data-0.erofs           overlay-data layers
+  data-0-device-0.blob   devices attached to data-0.erofs
+  data-0-device-1.blob
+  data-1.erofs
+```
+
+Devices are numbered, and formatted for dm-verity, like the data devices of
+[tar index mode](#tar-index-mode). In the ChainIDs that name snapshots, a
+device or overlay-data layer contributes the digest of its role and DiffID
+instead of its DiffID. A snapshot holding such a layer therefore never has the
+name of a snapshot holding the same blob as a regular layer in another image.
+A layer stored with device or overlay-data layers is not served from
+the [layer content cache](#layer-content-cache), since a cache entry holds only
+the layer itself, and is left out of a merged fsmeta.
+
+Data-only lowers need the overlayfs option `metacopy=on`. A layer stored with
+overlay-data layers therefore cannot be mounted when `ovl_mount_options` sets
+`redirect_dir` to anything other than `on`, sets `nfs_export=on` or
+`metacopy=off`, or includes `userxattr`.
+
+A standalone `application/vnd.erofs.chunk-index.v1` layer (§2.2) gets no
+snapshot and is never applied, but its blob is still fetched.
+
+A layer's ID is its `org.erofs.uncompressed-digest` annotation if it is an
+EROFS layer, otherwise its `rootfs.diff_ids` entry. Only uncompressed EROFS
+layers and chunk-index layers may omit both, using their blob digest. Since a
+chunk-index layer is never applied, nothing else verifies its ID, so an
+annotation or `rootfs.diff_ids` entry that disagrees with its blob digest
+rejects the image.
+
+An image is also rejected before it is unpacked if it breaks the ordering rules
+of §3.8: its last layer must be an EROFS layer with no role or the
+`overlay-lower` role, a chunk-index layer must not be its first layer, and a
+layer that device or overlay-data layers are composed into must be an EROFS
+layer. An unknown role is rejected as well.
+
 ## Tar Index Mode
 
 The EROFS differ also supports a "tar index" mode. Instead of building one

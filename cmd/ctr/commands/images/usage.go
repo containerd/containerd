@@ -28,7 +28,6 @@ import (
 	"github.com/containerd/containerd/v2/defaults"
 	"github.com/containerd/containerd/v2/pkg/progress"
 
-	"github.com/opencontainers/image-spec/identity"
 	"github.com/urfave/cli/v3"
 )
 
@@ -67,7 +66,8 @@ var usageCommand = &cli.Command{
 			return fmt.Errorf("image %s isn't unpacked in snapshotter %s", ref, snapshotter)
 		}
 
-		diffIDs, err := i.RootFS(ctx)
+		m := i.Metadata()
+		chain, err := m.RootFSID(ctx, i.ContentStore(), i.Platform())
 		if err != nil {
 			return err
 		}
@@ -76,7 +76,7 @@ var usageCommand = &cli.Command{
 		fmt.Fprintln(tw, "KEY\tSIZE\tINODES\t")
 
 		snSrv := client.SnapshotService(snapshotter)
-		snID := identity.ChainID(diffIDs).String()
+		snID := chain.String()
 		for snID != "" {
 			usage, err := snSrv.Usage(ctx, snID)
 			if err != nil {

@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/containerd/containerd/v2/core/content"
+	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/plugins/content/local"
 	"github.com/google/uuid"
 	"github.com/opencontainers/go-digest"
@@ -125,5 +126,37 @@ func TestConvertLayerToErofsMkfsMissing(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "layer.erofs")
 	if _, err := ConvertLayerToErofs(context.Background(), cs, desc, out, WithMkfsOptions([]string{"-T0"})); err == nil {
 		t.Fatal("ConvertLayerToErofs with mkfs options succeeded without mkfs.erofs; want an error")
+	}
+}
+
+// TestLayerConvertFuncSkipsNonFilesystemLayers verifies that a standalone
+// chunk-index layer and a device layer (see the EROFS image layer format
+// specification, https://github.com/erofs/erofs-image-spec, §2.2 and §2.4) are
+// left untouched by the converter, since neither is a filesystem image.
+func TestLayerConvertFuncSkipsNonFilesystemLayers(t *testing.T) {
+	convertFn := LayerConvertFunc()
+
+	for _, desc := range []ocispec.Descriptor{
+		{
+			MediaType: images.MediaTypeErofsChunkIndex,
+			Digest:    "sha256:0000000000000000000000000000000000000000000000000000000000000",
+			Size:      1,
+		},
+		{
+			MediaType:   ocispec.MediaTypeImageLayerGzip,
+			Digest:      "sha256:0000000000000000000000000000000000000000000000000000000000000",
+			Size:        1,
+			Annotations: map[string]string{images.AnnotationErofsRole: images.ErofsRoleDevice},
+		},
+	} {
+		// cs is nil: the function must return before doing any content
+		// store I/O for these layers.
+		newDesc, err := convertFn(context.Background(), nil, desc)
+		if err != nil {
+			t.Fatalf("LayerConvertFunc(%s): %v", desc.MediaType, err)
+		}
+		if newDesc != nil {
+			t.Errorf("LayerConvertFunc(%s) = %v, want nil: the layer must not be converted", desc.MediaType, newDesc)
+		}
 	}
 }
