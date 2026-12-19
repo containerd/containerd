@@ -239,8 +239,11 @@ func (h *helpRenderer) visibleCommandCategories() {
 			continue
 		}
 		h.WriteString("\n\n   " + cat.Name() + ":")
-		for _, cmd := range cat.VisibleCommands() {
-			h.WriteString("\n     " + strings.Join(cmd.Names(), ", ") + "\t" + cmd.Usage)
+		cmds := cat.VisibleCommands()
+		cv := offsetCommands(cmds, 7)
+		for _, cmd := range cmds {
+			s := strings.Join(cmd.Names(), ", ")
+			h.WriteString("\n     " + s + indent(subtract(cv, offset(s, 5)), "") + h.wrap(cmd.Usage, cv))
 		}
 	}
 }
@@ -259,19 +262,19 @@ func (h *helpRenderer) visibleCommands(cmds []*Command) {
 func (h *helpRenderer) flags(title string) {
 	if cats := h.cmd.VisibleFlagCategories(); len(cats) > 0 {
 		h.WriteString("\n\n" + title)
-		for _, cat := range cats {
+		for ci, cat := range cats {
+			if ci > 0 {
+				h.WriteString("\n")
+			}
 			h.WriteString("\n   ")
 			if cat.Name() != "" {
 				h.WriteString(cat.Name() + "\n\n   ")
 			}
-			flags := cat.Flags()
-			for i, f := range flags {
-				h.WriteString(printableValue(f))
-				if i == len(flags)-1 {
-					h.WriteString("\n")
-				} else {
+			for i, f := range cat.Flags() {
+				if i > 0 {
 					h.WriteString("\n   ")
 				}
+				h.WriteString(printableValue(f))
 			}
 		}
 	} else if flags := h.cmd.VisibleFlags(); len(flags) > 0 {

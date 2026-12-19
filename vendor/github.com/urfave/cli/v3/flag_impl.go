@@ -29,6 +29,14 @@ type multiValueParsingConfig struct {
 	MapFlagKeyValueSeparator string
 }
 
+// mapKeyValueSeparator returns the separator between a map flag's keys and values
+func (c multiValueParsingConfig) mapKeyValueSeparator() string {
+	if c.MapFlagKeyValueSeparator == "" {
+		return defaultMapFlagKeyValueSeparator
+	}
+	return c.MapFlagKeyValueSeparator
+}
+
 type multiValueParsingConfigSetter interface {
 	// configuration of parsing
 	setMultiValueParsingConfig(c multiValueParsingConfig)
@@ -64,7 +72,7 @@ type FlagBase[T any, C any, VC ValueCreator[T, C]] struct {
 	Required         bool                                     `json:"required"`         // whether the flag is required or not
 	Hidden           bool                                     `json:"hidden"`           // whether to hide the flag in help output
 	Deprecated       string                                   `json:"deprecated"`       // deprecation message, if set a warning is printed when the flag is set
-	Local            bool                                     `json:"local"`            // whether the flag needs to be applied to subcommands as well
+	Local            bool                                     `json:"local"`            // whether the flag is only for this command and not accepted by subcommands
 	Value            T                                        `json:"defaultValue"`     // default value for this flag if not set by from any source
 	Destination      *T                                       `json:"-"`                // destination pointer for value when set
 	Aliases          []string                                 `json:"aliases"`          // Aliases that are allowed for this flag
@@ -91,6 +99,16 @@ type FlagBase[T any, C any, VC ValueCreator[T, C]] struct {
 // string if the flag takes no value at all.
 func (f *FlagBase[T, C, V]) GetValue() string {
 	var v V
+	// Format through a value created with the flag's Config, so that e.g.
+	// IntegerConfig.Base is honored, and given its parsing config, so that a
+	// map flag's default shows the command's key-value separator
+	cv := v.Create(f.Value, new(T), f.Config)
+	if cs, ok := cv.(multiValueParsingConfigSetter); ok && f.multiValueConfig != nil {
+		cs.setMultiValueParsingConfig(*f.multiValueConfig)
+	}
+	if tv, ok := cv.(interface{ ToString(T) string }); ok {
+		return tv.ToString(f.Value)
+	}
 	return v.ToString(f.Value)
 }
 
@@ -124,7 +142,11 @@ func (f *FlagBase[T, C, V]) TypeName() string {
 	case reflect.Map:
 		keyType := ty.Key()
 		valueType := ty.Elem()
-		return fmt.Sprintf("%s=%s", convertToGenericType(keyType.Name()), convertToGenericType(valueType.Name()))
+		var mvc multiValueParsingConfig
+		if f.multiValueConfig != nil {
+			mvc = *f.multiValueConfig
+		}
+		return convertToGenericType(keyType.Name()) + mvc.mapKeyValueSeparator() + convertToGenericType(valueType.Name())
 	default:
 		return convertToGenericType(ty.Name())
 	}
@@ -149,21 +171,44 @@ func (f *FlagBase[T, C, V]) PostParse() error {
 		// hides a later source in the chain.
 		emptyIsValue := kind == reflect.String || kind == reflect.Bool
 
+		// No bool, number, duration or timestamp can contain surrounding
+		// whitespace, such as the newline a file usually ends in, so it is
+		// dropped from a source's value for those. Strings keep it unless
+		// StringConfig.TrimSpace is set, and slices already trim each
+		// non-string element.
+		_, isTime := any(f.Value).(time.Time)
+		trimSpace := (kind >= reflect.Bool && kind <= reflect.Float64) || isTime
+
 		for _, source := range f.Sources.Chain {
 			val, found := source.Lookup()
+			// A list from a map or struct value source arrives in the
+			// serialized form only a slice flag can decode. A scalar flag
+			// gets the elements comma-joined, never the internal prefix.
+			if kind != reflect.Slice && kind != reflect.Array {
+				if s, ok := strings.CutPrefix(val, slPfx()); ok {
+					if elems, err := serializedListElements(s); err == nil {
+						for i, tok := range elems {
+							elems[i] = listTokenText(tok)
+						}
+						val = strings.Join(elems, defaultSliceFlagSeparator)
+					}
+				}
+			}
+			if trimSpace {
+				val = strings.TrimSpace(val)
+			}
 			if !found || (val == "" && !emptyIsValue) {
 				continue
 			}
 
-			if val != "" || kind == reflect.String {
-				if err := f.Set(f.Name, val); err != nil {
-					return fmt.Errorf(
-						"could not parse %[1]q as %[2]T value from %[3]s for flag %[4]s: %[5]s",
-						val, f.Value, source, f.Name, err,
-					)
-				}
-			} else {
-				_ = f.Set(f.Name, "false")
+			if val == "" && kind == reflect.Bool {
+				val = "false"
+			}
+			if err := f.Set(f.Name, val); err != nil {
+				return fmt.Errorf(
+					"could not parse %[1]q as %[2]T value from %[3]s for flag %[4]s: %[5]s",
+					val, f.Value, source, f.Name, err,
+				)
 			}
 
 			f.hasBeenSet = true
@@ -192,12 +237,33 @@ func (f *FlagBase[T, C, V]) newValue() Value {
 	return f.creator.Create(f.Value, f.Destination, f.Config)
 }
 
+func (f *FlagBase[T, C, V]) getTypedValue() T {
+	value := f.value.Get()
+	if typed, ok := value.(T); ok {
+		return typed
+	}
+	// A GenericFlag's Getter may expose a payload rather than a cli.Value.
+	if generic, ok := f.value.(*genericValue); ok {
+		var typed T
+		if generic.val != nil {
+			typed = any(generic.val).(T)
+		}
+		return typed
+	}
+	return value.(T)
+}
+
 func (f *FlagBase[T, C, V]) PreParse() error {
 	f.value = f.newValue()
+	// flag state is per-run: a Command that is run again (tests, REPL,
+	// embedded use) must not carry one run's flags into the next
+	f.count = 0
+	f.hasBeenSet = false
+	f.fromSource = false
 
 	// Validate the given default or values set from external sources as well
 	if f.Validator != nil && f.ValidateDefaults {
-		if err := f.Validator(f.value.Get().(T)); err != nil {
+		if err := f.Validator(f.getTypedValue()); err != nil {
 			return err
 		}
 	}
@@ -245,7 +311,7 @@ func (f *FlagBase[T, C, V]) Set(_ string, val string) error {
 	}
 	f.hasBeenSet = true
 	if f.Validator != nil {
-		if err := f.Validator(f.value.Get().(T)); err != nil {
+		if err := f.Validator(f.getTypedValue()); err != nil {
 			return err
 		}
 	}
@@ -330,6 +396,11 @@ func (f *FlagBase[T, C, V]) TakesValue() bool {
 	return reflect.TypeOf(t) == nil || reflect.TypeOf(t).Kind() != reflect.Bool
 }
 
+// takesFile returns true if the flag's value is a file path, for shell completion
+func (f *FlagBase[T, C, V]) takesFile() bool {
+	return f.TakesFile && f.TakesValue()
+}
+
 // GetDefaultText returns the default text for this flag
 func (f *FlagBase[T, C, V]) GetDefaultText() string {
 	return f.DefaultText
@@ -338,7 +409,7 @@ func (f *FlagBase[T, C, V]) GetDefaultText() string {
 // RunAction executes flag action if set
 func (f *FlagBase[T, C, V]) RunAction(ctx context.Context, cmd *Command) error {
 	if f.Action != nil {
-		return f.Action(ctx, cmd, f.value.Get().(T))
+		return f.Action(ctx, cmd, f.getTypedValue())
 	}
 
 	return nil

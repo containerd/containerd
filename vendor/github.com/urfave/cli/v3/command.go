@@ -76,7 +76,8 @@ type Command struct {
 	Action ActionFunc `json:"-"`
 	// Execute this function if the proper command cannot be found
 	CommandNotFound CommandNotFoundFunc `json:"-"`
-	// Execute this function if a usage error occurs.
+	// Execute this function if a usage error occurs. If the current command does
+	// not set OnUsageError, the nearest ancestor that does is used instead.
 	OnUsageError OnUsageErrorFunc `json:"-"`
 	// Execute this function when an invalid flag is accessed from the context
 	InvalidFlagAccessHandler InvalidFlagAccessFunc `json:"-"`
@@ -109,11 +110,18 @@ type Command struct {
 	// cli.go uses text/template to render templates. You can
 	// render custom help text by setting this variable.
 	CustomRootCommandHelpTemplate string `json:"-"`
-	// SliceFlagSeparator is used to customize the separator for SliceFlag, the default is ","
+	// SliceFlagSeparator is used to customize the separator for slice and map flags, the default is ",".
+	// A value is split by the command that parses it. If that command leaves this empty, the
+	// separator of its nearest ancestor that sets one is used, so a separator set on the root
+	// applies to every subcommand. A subcommand can set "," to use the default again.
 	SliceFlagSeparator string `json:"sliceFlagSeparator"`
-	// DisableSliceFlagSeparator is used to disable SliceFlagSeparator, the default is false
+	// DisableSliceFlagSeparator is used to disable SliceFlagSeparator, the default is false.
+	// It only applies to values parsed by this command, including an ancestor's flags given
+	// after this command's name. Subcommands do not inherit it.
 	DisableSliceFlagSeparator bool `json:"disableSliceFlagSeparator"`
-	// MapFlagKeyValueSeparator is used to customize the separator for MapFlag, the default is "="
+	// MapFlagKeyValueSeparator is used to customize the separator for MapFlag, the default is "=".
+	// Like SliceFlagSeparator, it is inherited from the nearest ancestor that sets one, and a
+	// subcommand can set "=" to use the default again.
 	MapFlagKeyValueSeparator string `json:"mapFlagKeyValueSeparator"`
 	// Boolean to enable short-option handling so user can combine several
 	// single-character bool arguments into one
@@ -256,7 +264,12 @@ func (cmd *Command) suggestFlagFromError(err error, commandName string) (string,
 		return "", err
 	}
 
-	flags := cmd.Flags
+	// suggest from the flags the parser accepted, which include flags in
+	// mutually exclusive groups and persistent flags of ancestors
+	flags := cmd.appliedFlags
+	if flags == nil {
+		flags = cmd.allFlags()
+	}
 	hideHelp := cmd.hideHelp()
 
 	if commandName != "" {
@@ -334,7 +347,7 @@ func (cmd *Command) appendFlag(fl Flag) {
 	}
 }
 
-// VisiblePersistentFlags returns a slice of [LocalFlag] with Persistent=true and Hidden=false.
+// VisiblePersistentFlags returns a slice of [LocalFlag] with Local=false and Hidden=false.
 func (cmd *Command) VisiblePersistentFlags() []Flag {
 	if cmd.isCompletionCommand {
 		return nil
@@ -435,6 +448,18 @@ func (cmd *Command) hasPersistentFlagOnAncestor(fl Flag) bool {
 	return false
 }
 
+func (cmd *Command) hasPersistentFlagNameOnAncestor(name string) bool {
+	for pCmd := cmd.parent; pCmd != nil; pCmd = pCmd.parent {
+		for _, pFl := range pCmd.allFlags() {
+			pfl, ok := pFl.(LocalFlag)
+			if ok && !pfl.IsLocal() && slices.Contains(pFl.Names(), name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (cmd *Command) lookupFlag(name string) Flag {
 	for _, pCmd := range cmd.Lineage() {
 		if f := pCmd.lFlag(name); f != nil {
@@ -458,7 +483,6 @@ func (cmd *Command) lookupAppliedFlag(name string) Flag {
 	}
 
 	tracef("lookupAppliedflag NOT found for name %[1]q (cmd=%[2]q)", name, cmd.Name)
-	cmd.onInvalidFlag(context.TODO(), name)
 	return nil
 }
 
@@ -565,13 +589,37 @@ func (cmd *Command) NumFlags() int {
 	return count // cmd.flagSet.NFlag()
 }
 
+// sliceFlagSeparator returns the SliceFlagSeparator of the nearest command in
+// the lineage, starting at cmd, that sets one.
+func (cmd *Command) sliceFlagSeparator() string {
+	for c := cmd; c != nil; c = c.parent {
+		if c.SliceFlagSeparator != "" {
+			return c.SliceFlagSeparator
+		}
+	}
+
+	return ""
+}
+
+// mapFlagKeyValueSeparator returns the MapFlagKeyValueSeparator of the nearest
+// command in the lineage, starting at cmd, that sets one.
+func (cmd *Command) mapFlagKeyValueSeparator() string {
+	for c := cmd; c != nil; c = c.parent {
+		if c.MapFlagKeyValueSeparator != "" {
+			return c.MapFlagKeyValueSeparator
+		}
+	}
+
+	return ""
+}
+
 func (cmd *Command) setMultiValueParsingConfig(f Flag) {
 	tracef("setMultiValueParsingConfig %T, %+v", f, f)
 	if cf, ok := f.(multiValueParsingConfigSetter); ok {
 		cf.setMultiValueParsingConfig(multiValueParsingConfig{
-			SliceFlagSeparator:        cmd.SliceFlagSeparator,
+			SliceFlagSeparator:        cmd.sliceFlagSeparator(),
 			DisableSliceFlagSeparator: cmd.DisableSliceFlagSeparator,
-			MapFlagKeyValueSeparator:  cmd.MapFlagKeyValueSeparator,
+			MapFlagKeyValueSeparator:  cmd.mapFlagKeyValueSeparator(),
 		})
 	}
 }
