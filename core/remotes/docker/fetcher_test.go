@@ -94,15 +94,38 @@ func TestHTTPReadSeekerClosesBodyAtEOF(t *testing.T) {
 }
 
 func TestFetchClosesHTTPBodyBeforeCommit(t *testing.T) {
+	t.Run("identity", func(t *testing.T) { testFetchClosesHTTPBodyBeforeCommit(t, false) })
+	t.Run("chunked deflate", func(t *testing.T) { testFetchClosesHTTPBodyBeforeCommit(t, true) })
+}
+
+func testFetchClosesHTTPBodyBeforeCommit(t *testing.T, deflated bool) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	payload := []byte("layer content")
+	var encoded []byte
+	if deflated {
+		var buf bytes.Buffer
+		compressor, err := flate.NewWriter(&buf, flate.DefaultCompression)
+		require.NoError(t, err)
+		_, err = compressor.Write(payload)
+		require.NoError(t, err)
+		require.NoError(t, compressor.Close())
+		encoded = buf.Bytes()
+	}
 	desc := ocispec.Descriptor{
 		MediaType: ocispec.MediaTypeImageLayer,
 		Digest:    digest.FromBytes(payload),
 		Size:      int64(len(payload)),
 	}
 	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if deflated {
+			w.Header().Set("Content-Encoding", "deflate")
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush() // Force a chunked response with no Content-Length.
+			_, _ = w.Write(encoded)
+			return
+		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 		w.Write(payload)
 	}))

@@ -52,6 +52,7 @@ type registryOpts struct {
 	httpDebug     bool
 	httpTrace     bool
 	localStream   io.WriteCloser
+	updateClient  func(*http.Client) error
 }
 
 // Opt sets registry-related configurations.
@@ -77,6 +78,16 @@ func WithCredentials(creds CredentialHelper) Opt {
 func WithHostDir(hostDir string) Opt {
 	return func(o *registryOpts) error {
 		o.hostDir = hostDir
+		return nil
+	}
+}
+
+// WithHTTPClientUpdate configures the registry and descriptor URL HTTP clients
+// created by the local registry resolver.
+// The update is only applied to in-process transfers.
+func WithHTTPClientUpdate(update func(*http.Client) error) Opt {
+	return func(o *registryOpts) error {
+		o.updateClient = update
 		return nil
 	}
 }
@@ -149,12 +160,25 @@ func NewOCIRegistry(ctx context.Context, ref string, opts ...Opt) (*OCIRegistry,
 		if ropts.httpTrace {
 			httpdbg.DumpTraces(ctx, client)
 		}
+		if ropts.updateClient != nil {
+			return ropts.updateClient(client)
+		}
 		return nil
 	}
 
+	var descriptorURLClient *http.Client
+	if ropts.updateClient != nil {
+		client := *http.DefaultClient
+		if err := ropts.updateClient(&client); err != nil {
+			return nil, err
+		}
+		descriptorURLClient = &client
+	}
+
 	resolver := docker.NewResolver(docker.ResolverOptions{
-		Hosts:   config.ConfigureHosts(ctx, hostOptions),
-		Headers: ropts.headers,
+		Hosts:               config.ConfigureHosts(ctx, hostOptions),
+		Headers:             ropts.headers,
+		DescriptorURLClient: descriptorURLClient,
 	})
 
 	return &OCIRegistry{

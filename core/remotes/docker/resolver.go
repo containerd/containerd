@@ -94,6 +94,10 @@ type ResolverOptions struct {
 	// Hosts returns registry host configurations for a namespace.
 	Hosts RegistryHosts
 
+	// DescriptorURLClient fetches content from URLs in descriptors. If nil,
+	// http.DefaultClient is used. Registry host clients are kept separate.
+	DescriptorURLClient *http.Client
+
 	// Headers are the HTTP request header fields sent by the resolver
 	Headers http.Header
 
@@ -146,12 +150,13 @@ func DefaultHost(ns string) (string, error) {
 }
 
 type dockerResolver struct {
-	hosts          RegistryHosts
-	header         http.Header
-	resolveHeader  http.Header
-	tracker        StatusTracker
-	config         transfer.ImageResolverOptions
-	warningHandler WarningHandler
+	hosts               RegistryHosts
+	header              http.Header
+	resolveHeader       http.Header
+	tracker             StatusTracker
+	config              transfer.ImageResolverOptions
+	warningHandler      WarningHandler
+	descriptorURLClient *http.Client
 }
 
 // NewResolver returns a new resolver to a Docker registry
@@ -206,11 +211,12 @@ func NewResolver(options ResolverOptions) remotes.Resolver {
 		options.Hosts = ConfigureDefaultRegistries(opts...)
 	}
 	return &dockerResolver{
-		hosts:          options.Hosts,
-		header:         options.Headers,
-		resolveHeader:  resolveHeader,
-		tracker:        options.Tracker,
-		warningHandler: options.WarningHandler,
+		hosts:               options.Hosts,
+		header:              options.Headers,
+		resolveHeader:       resolveHeader,
+		tracker:             options.Tracker,
+		warningHandler:      options.WarningHandler,
+		descriptorURLClient: options.DescriptorURLClient,
 	}
 }
 
@@ -542,6 +548,7 @@ type dockerBase struct {
 	ignoreDescriptorURLs bool
 	stats                *transfer.ImageResolverStats
 	warningHandler       WarningHandler
+	descriptorURLClient  *http.Client
 }
 
 func (r *dockerBase) Acquire(ctx context.Context, weight int64) error {
@@ -573,6 +580,7 @@ func (r *dockerResolver) base(refspec reference.Spec) (*dockerBase, error) {
 		ignoreDescriptorURLs: r.config.IgnoreDescriptorURLs,
 		stats:                r.config.Stats,
 		warningHandler:       r.warningHandler,
+		descriptorURLClient:  r.descriptorURLClient,
 	}, nil
 }
 
