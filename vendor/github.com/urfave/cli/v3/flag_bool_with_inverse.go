@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -19,7 +22,7 @@ type BoolWithInverseFlag struct {
 	Required         bool                                        `json:"required"`         // whether the flag is required or not
 	Hidden           bool                                        `json:"hidden"`           // whether to hide the flag in help output
 	Deprecated       string                                      `json:"deprecated"`       // deprecation message, if set a warning is printed when the flag is set
-	Local            bool                                        `json:"local"`            // whether the flag needs to be applied to subcommands as well
+	Local            bool                                        `json:"local"`            // whether the flag is only for this command and not accepted by subcommands
 	Value            bool                                        `json:"defaultValue"`     // default value for this flag if not set by from any source
 	Destination      *bool                                       `json:"-"`                // destination pointer for value when set
 	Aliases          []string                                    `json:"aliases"`          // Aliases that are allowed for this flag
@@ -61,7 +64,10 @@ func (bif *BoolWithInverseFlag) IsSet() bool {
 }
 
 func (bif *BoolWithInverseFlag) Get() any {
-	return bif.value.Get()
+	if bif.value != nil {
+		return bif.value.Get()
+	}
+	return bif.Value
 }
 
 func (bif *BoolWithInverseFlag) RunAction(ctx context.Context, cmd *Command) error {
@@ -90,6 +96,12 @@ func (bif *BoolWithInverseFlag) PreParse() error {
 		dest = new(bool)
 	}
 	*dest = bif.Value
+	// flag state is per-run, see FlagBase.PreParse
+	bif.count = 0
+	bif.hasBeenSet = false
+	bif.fromSource = false
+	bif.pset = false
+	bif.nset = false
 	bif.value = &boolValue{
 		destination: dest,
 		count:       bif.Config.Count,
@@ -110,9 +122,7 @@ func (bif *BoolWithInverseFlag) PostParse() error {
 
 	if !bif.hasBeenSet {
 		if val, source, found := bif.Sources.LookupWithSource(); found {
-			if val == "" {
-				val = "false"
-			}
+			val = cmp.Or(strings.TrimSpace(val), "false")
 			if err := bif.Set(bif.Name, val); err != nil {
 				return fmt.Errorf(
 					"could not parse %[1]q as %[2]T value from %[3]s for flag %[4]s: %[5]s",
@@ -129,6 +139,12 @@ func (bif *BoolWithInverseFlag) PostParse() error {
 }
 
 func (bif *BoolWithInverseFlag) Set(name, val string) error {
+	if !bif.applied {
+		if err := bif.PreParse(); err != nil {
+			return err
+		}
+	}
+
 	// A value from Sources is only a fallback, so a value set afterwards
 	// replaces it (see FlagBase.Set).
 	if bif.fromSource {
@@ -146,7 +162,7 @@ func (bif *BoolWithInverseFlag) Set(name, val string) error {
 
 	if slices.Contains(append([]string{bif.Name}, bif.Aliases...), name) {
 		if bif.nset {
-			return fmt.Errorf("cannot set both flags `--%s` and `--%s`", bif.Name, bif.inversePrefix()+bif.Name)
+			return bif.errBothSet()
 		}
 		if err := bif.value.Set(val); err != nil {
 			return err
@@ -154,9 +170,15 @@ func (bif *BoolWithInverseFlag) Set(name, val string) error {
 		bif.pset = true
 	} else {
 		if bif.pset {
-			return fmt.Errorf("cannot set both flags `--%s` and `--%s`", bif.Name, bif.inversePrefix()+bif.Name)
+			return bif.errBothSet()
 		}
-		if err := bif.value.Set("false"); err != nil {
+		// the inverse name sets the opposite of its value, so
+		// --no-env=false is the same as --env=true
+		v, err := strconv.ParseBool(val)
+		if err != nil {
+			return errors.New("parse error")
+		}
+		if err := bif.value.Set(strconv.FormatBool(!v)); err != nil {
 			return err
 		}
 		bif.nset = true
@@ -167,6 +189,13 @@ func (bif *BoolWithInverseFlag) Set(name, val string) error {
 		return bif.Validator(bif.value.Get().(bool))
 	}
 	return nil
+}
+
+// errBothSet reports that both the flag and its inverse were set, with the
+// same `-` or `--` prefix the help output uses.
+func (bif *BoolWithInverseFlag) errBothSet() error {
+	inverse := bif.inversePrefix() + bif.Name
+	return fmt.Errorf("cannot set both flags `%s%s` and `%s%s`", prefixFor(bif.Name), bif.Name, prefixFor(inverse), inverse)
 }
 
 func (bif *BoolWithInverseFlag) Names() []string {
@@ -203,12 +232,8 @@ func (bif *BoolWithInverseFlag) String() string {
 
 	i := strings.Index(out, "\t")
 
-	prefix := "--"
-
 	// single character flags are prefixed with `-` instead of `--`
-	if len(bif.Name) == 1 {
-		prefix = "-"
-	}
+	prefix := prefixFor(bif.Name)
 
 	// Guard against a FlagStringer that returns a string without a tab (e.g.
 	// a custom stringer or the default stringer when the flag does not
@@ -220,11 +245,7 @@ func (bif *BoolWithInverseFlag) String() string {
 
 	var aliasParts []string
 	for _, alias := range bif.Aliases {
-		aPrefix := "--"
-		if len(alias) == 1 {
-			aPrefix = "-"
-		}
-		aliasParts = append(aliasParts, aPrefix+alias)
+		aliasParts = append(aliasParts, prefixFor(alias)+alias)
 	}
 
 	names := fmt.Sprintf("%s[%s]%s", prefix, bif.inversePrefix(), bif.Name)
