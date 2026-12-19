@@ -56,8 +56,11 @@ echo >&2 "Waiting for containerd"
 until ctr plugins list; do sleep 3; done
 
 if [ ! -z "$IS_SYSTEMD_CGROUP" ] && [ "$IS_SYSTEMD_CGROUP" = true ];then
-  critest "--ginkgo.skip=should prefer new apparmor field|should support apparmor field|should support deprecated apparmor_profile field|should support unsafe sysctls|should support safe sysctls|should allow privilege escalation when false|should terminate with exitCode 137 and reason OOMKilled"
-  /bin/bash /critest.sh exit
+  # Do not let `set -e` abort here: the exit code must be reported and the
+  # container powered off even when critest fails.
+  critest_exit_code=0
+  critest "--ginkgo.skip=should prefer new apparmor field|should support apparmor field|should support deprecated apparmor_profile field|should support unsafe sysctls|should support safe sysctls|should allow privilege escalation when false|should terminate with exitCode 137 and reason OOMKilled" || critest_exit_code=$?
+  /bin/bash /critest.sh exit "${critest_exit_code}"
 else
   exec "$@"
 fi
