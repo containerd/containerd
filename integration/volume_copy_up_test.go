@@ -51,6 +51,11 @@ type containerVolume struct {
 }
 
 func TestVolumeCopyUp(t *testing.T) {
+	if *hyperV {
+		// The host path of an image volume, as containerd resolves it, is too
+		// long for Hyper-V to share it with the utility VM.
+		t.Skip("Image volumes can't be shared with a Hyper-V utility VM")
+	}
 	var (
 		testImage   = images.Get(images.VolumeCopyUp)
 		execTimeout = time.Minute
@@ -171,6 +176,11 @@ func TestVolumeCopyUp(t *testing.T) {
 }
 
 func TestVolumeOwnership(t *testing.T) {
+	if *hyperV {
+		// The host path of an image volume, as containerd resolves it, is too
+		// long for Hyper-V to share it with the utility VM.
+		t.Skip("Image volumes can't be shared with a Hyper-V utility VM")
+	}
 	var (
 		testImage   = images.Get(images.VolumeOwnership)
 		execTimeout = time.Minute

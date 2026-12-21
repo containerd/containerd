@@ -32,6 +32,10 @@ import (
 )
 
 func TestWindowsDevice(t *testing.T) {
+	if *hyperV {
+		// hcsshim only assigns vPCI devices to a utility VM.
+		t.Skip("Device classes are only supported with process isolation")
+	}
 	testPodLogDir := t.TempDir()
 
 	t.Log("Create a sandbox with log directory")
