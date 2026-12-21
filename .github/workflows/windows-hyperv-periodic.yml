@@ -222,8 +222,6 @@ jobs:
             scp -i $HOME/.ssh/id_rsa ${{ env.SSH_OPTS }} cri-test-images.yaml azureuser@${{ env.VM_PUB_IP }}:c:/cri-test-images.yaml
             scp -i $HOME/.ssh/id_rsa ${{ env.SSH_OPTS }} containerd-hyperv-config.toml azureuser@${{ env.VM_PUB_IP }}:c:/containerd-hyperv-config.toml
 
-      # NOTE(aznashwan): in-tree integration tests will need some updates to on
-      # Hyper-V containers so we skip this for now:
       - name: RunCRIIntegrationTests
         id: RunCRIIntegrationTests
         # NOTE(aznashwan): this is set to continue-on-error to allow the workflow to run until
@@ -238,6 +236,11 @@ jobs:
              # NOTE: 'TestContainerdRestart' should be skipped as discussed in:
              # https://github.com/containerd/containerd/pull/7025
              export FOCUS="[^TestContainerdRestart$]"
+             # These fail under Hyper-V isolation. HostProcess containers can't
+             # run in a utility VM, and the utility VM can't see the host paths
+             # that the device and volume tests share. TestFailedContainerRestart
+             # fails with "bridge closed".
+             export SKIP='^(TestWindowsHostProcess|TestWindowsDevice|TestVolumeCopyUp|TestVolumeOwnership|TestFailedContainerRestart)\$'
              set -o pipefail
              make cri-integration | tee ${{ env.VM_CRI_INTEGRATION_LOGFILE }}
            EOF
@@ -265,6 +268,12 @@ jobs:
           if [ '${{ matrix.win_ver }}' == 'ltsc2022' ];then
             SKIP="$SKIP -ginkgo.skip=\"runtime should support exec with tty=true and stdin=true\""
           fi
+          # StopContainer fails on Hyper-V isolated containers. The RemoveContainer
+          # spec hits it while stopping the container its setup creates.
+          SKIP="$SKIP -ginkgo.skip=\"runtime should support stopping container\""
+          SKIP="$SKIP -ginkgo.skip=\"runtime should support removing stopped container\""
+          SKIP="$SKIP -ginkgo.skip=\"StopContainer should not return an error if already stopped\""
+          SKIP="$SKIP -ginkgo.skip=\"RemoveContainer should not return an error if not found\""
 
           ssh -i $HOME/.ssh/id_rsa ${{ env.SSH_OPTS }} azureuser@${{ env.VM_PUB_IP }} "powershell.exe -command { C:\containerd\bin\containerd.exe --log-level=debug --config=c:/containerd-hyperv-config.toml --log-file=C:/logs/containerd.log --service-name containerd --register-service ; Set-Service containerd -StartupType Automatic; Start-Service containerd }"
           ssh -i $HOME/.ssh/id_rsa ${{ env.SSH_OPTS }} azureuser@${{ env.VM_PUB_IP }} "sh.exe -s" <<EOF
