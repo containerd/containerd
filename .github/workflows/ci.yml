@@ -353,6 +353,12 @@ jobs:
       matrix:
         os: [windows-2022]
         cgroup_driver: [cgroupfs]
+        include:
+          # Hyper-V isolated pods fail to start their utility VM on hosted
+          # windows-2022 runners.
+          - os: windows-2025
+            cgroup_driver: cgroupfs
+            hyperv: 1
 
     defaults:
       run:
@@ -427,6 +433,7 @@ jobs:
         env:
           TEST_IMAGE_LIST: ${{github.workspace}}/repolist.toml
           CGROUP_DRIVER: ${{ matrix.cgroup_driver }}
+          USE_HYPERV: ${{ matrix.hyperv }}
         run: |
           make cri-integration
 
@@ -436,7 +443,23 @@ jobs:
           CGROUP_DRIVER: ${{ matrix.cgroup_driver }}
         shell: powershell
         run: |
-          Start-Process -FilePath containerd.exe -NoNewWindow -RedirectStandardError true -PassThru
+          $containerd = @{ FilePath = 'containerd.exe'; NoNewWindow = $true; RedirectStandardError = 'true'; PassThru = $true }
+          if ('${{ matrix.hyperv }}' -eq '1')
+          {
+            $config = '${{ github.workspace }}\containerd-hyperv.toml'
+            Set-Content -Path $config -Value @'
+          version = 4
+          [plugins."io.containerd.cri.v1.runtime".containerd]
+            default_runtime_name = "runhcs-wcow-hyperv"
+            [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.runhcs-wcow-hyperv]
+              runtime_type = "io.containerd.runhcs.v1"
+              [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.runhcs-wcow-hyperv.options]
+                SandboxPlatform = "windows/amd64"
+                SandboxIsolation = 1
+          '@
+            $containerd.ArgumentList = @('--config', $config)
+          }
+          Start-Process @containerd
           get-process | sls containerd
           start-sleep 5
           $skipTests = @(
