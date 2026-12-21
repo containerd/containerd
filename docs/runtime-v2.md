@@ -170,7 +170,7 @@ You can configure one or more runtimes in containerd's `config.toml` configurati
 section:
 
 ```toml
-      [plugins."io.containerd.grpc.v1.cri".containerd.runtimes]
+      [plugins."io.containerd.cri.v1.runtime".containerd.runtimes]
 ```
 
 See [config.toml man page](man/containerd-config.toml.5.md) for more details and an example.
