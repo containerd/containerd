@@ -1,7 +1,32 @@
 # Tracing
 
 containerd supports OpenTelemetry tracing since v1.6.0.
-Tracing currently targets only gRPC calls.
+
+## Trace context propagation
+
+Set `OTEL_TRACES_EXPORTER=none` to propagate
+[W3C Trace Context](https://www.w3.org/TR/trace-context/) on gRPC calls and on
+outgoing image registry requests, including registry authentication requests,
+without exporting any telemetry. No collector is required in this mode.
+
+A single image pull then shares one trace ID across its manifest, blob and token
+requests, which lets a registry that understands `traceparent` correlate them.
+
+For example, if running containerd as a systemd service, add the environment
+variable to the service:
+
+```text
+[Service]
+Environment="OTEL_TRACES_EXPORTER=none"
+```
+
+Configuring an OTLP endpoint as described below also enables propagation, and
+additionally exports spans. `OTEL_TRACES_EXPORTER=none` takes precedence over a
+configured endpoint and turns export off.
+
+When neither an endpoint nor `OTEL_TRACES_EXPORTER=none` is set, tracing stays
+off. Set `OTEL_SDK_DISABLED=true` to turn off both propagation and export even
+when one of them is configured.
 
 ## Sending traces from containerd daemon
 
