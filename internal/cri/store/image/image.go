@@ -163,11 +163,15 @@ func (s *Store) getImage(ctx context.Context, i images.Image, platform platforms
 		return nil, fmt.Errorf("get image compressed resource size: %w", err)
 	}
 
+	id, chainIDs, err := imageID(ctx, s.provider, i, platform)
+	if err != nil {
+		return nil, err
+	}
+
 	desc, err := i.Config(ctx, s.provider, platform)
 	if err != nil {
 		return nil, fmt.Errorf("get image config descriptor: %w", err)
 	}
-	id := desc.Digest.String()
 
 	blob, err := content.ReadBlob(ctx, s.provider, desc)
 	if err != nil {
@@ -179,19 +183,55 @@ func (s *Store) getImage(ctx context.Context, i images.Image, platform platforms
 		return nil, fmt.Errorf("unmarshal image config %s: %w", blob, err)
 	}
 
-	chainID := imageidentity.ChainID(spec.RootFS.DiffIDs)
+	// The snapshot of any other image is named by the unpacker of each
+	// snapshotter.
+	var chainID string
+	if chainIDs {
+		chainID = imageidentity.ChainID(spec.RootFS.DiffIDs).String()
+	}
 
 	pinned := i.Labels[labels.PinnedImageLabelKey] == labels.PinnedImageLabelValue
 
 	return &Image{
 		ID:         id,
 		References: []string{i.Name},
-		ChainID:    chainID.String(),
+		ChainID:    chainID,
 		Size:       size,
 		ImageSpec:  spec,
 		Pinned:     pinned,
 	}, nil
 
+}
+
+// ID returns the CRI image ID of the image for the given platform matcher.
+// An image that uses the legacy ChainID (see images.UseLegacyChainID) is
+// identified by the digest of its configuration, as before. Any other image is
+// identified by the digest of the platform's manifest, since its configuration
+// does not identify its layers.
+func ID(ctx context.Context, provider content.Provider, i images.Image, platform platforms.MatchComparer) (string, error) {
+	id, _, err := imageID(ctx, provider, i, platform)
+	return id, err
+}
+
+// imageID returns the CRI image ID of the image and whether the image uses
+// the legacy ChainID.
+func imageID(ctx context.Context, provider content.Provider, i images.Image, platform platforms.MatchComparer) (string, bool, error) {
+	desc, err := images.ManifestDescriptor(ctx, provider, i.Target, platform)
+	if err != nil {
+		return "", false, fmt.Errorf("get image manifest descriptor: %w", err)
+	}
+	p, err := content.ReadBlob(ctx, provider, desc)
+	if err != nil {
+		return "", false, fmt.Errorf("read image manifest: %w", err)
+	}
+	var manifest imagespec.Manifest
+	if err := json.Unmarshal(p, &manifest); err != nil {
+		return "", false, fmt.Errorf("unmarshal image manifest: %w", err)
+	}
+	if images.UseLegacyChainID(images.RootFSLayers(manifest.Layers)) {
+		return manifest.Config.Digest.String(), true, nil
+	}
+	return desc.Digest.String(), false, nil
 }
 
 // Resolve resolves a image reference to image id.
