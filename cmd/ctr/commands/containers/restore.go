@@ -33,7 +33,7 @@ var restoreCommand = &cli.Command{
 	Name:      "restore",
 	Usage:     "Restore a container from checkpoint",
 	ArgsUsage: "CONTAINER REF",
-	Flags: []cli.Flag{
+	Flags: append([]cli.Flag{
 		&cli.BoolFlag{
 			Name:  "rw",
 			Usage: "Restore the rw layer from the checkpoint",
@@ -42,7 +42,7 @@ var restoreCommand = &cli.Command{
 			Name:  "live",
 			Usage: "Restore the runtime and memory data from the checkpoint",
 		},
-	},
+	}, commands.RegistryFlags...),
 	Action: func(cliContext *cli.Context) error {
 		id := cliContext.Args().First()
 		if id == "" {
@@ -63,8 +63,12 @@ var restoreCommand = &cli.Command{
 			if !errdefs.IsNotFound(err) {
 				return err
 			}
+			resolver, err := commands.GetResolver(ctx, cliContext)
+			if err != nil {
+				return err
+			}
 			// TODO (ehazlett): consider other options (always/never fetch)
-			ck, err := client.Fetch(ctx, ref)
+			ck, err := client.Fetch(ctx, ref, containerd.WithResolver(resolver))
 			if err != nil {
 				return err
 			}
