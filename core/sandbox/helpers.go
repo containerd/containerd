@@ -48,8 +48,8 @@ func ToProto(sandbox *Sandbox) *types.Sandbox {
 // FromProto map protobuf sandbox definition to Sandbox struct
 func FromProto(sandboxpb *types.Sandbox) Sandbox {
 	runtime := RuntimeOpts{
-		Name:    sandboxpb.Runtime.Name,
-		Options: sandboxpb.Runtime.Options,
+		Name:    sandboxpb.GetRuntime().GetName(),
+		Options: sandboxpb.GetRuntime().GetOptions(),
 	}
 
 	extensions := make(map[string]typeurl.Any)

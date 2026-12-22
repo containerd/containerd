@@ -177,6 +177,9 @@ func (s *controllerService) Start(ctx context.Context, req *api.ControllerStartR
 		Pid:       inst.Pid,
 		CreatedAt: protobuf.ToTimestamp(inst.CreatedAt),
 		Labels:    inst.Labels,
+		Address:   inst.Address,
+		Version:   inst.Version,
+		Spec:      typeurl.MarshalProto(inst.Spec),
 
 		Attachments: inst.Attachments,
 	}, nil
@@ -238,6 +241,8 @@ func (s *controllerService) Status(ctx context.Context, req *api.ControllerStatu
 		Pid:       cstatus.Pid,
 		State:     cstatus.State,
 		Info:      cstatus.Info,
+		Address:   cstatus.Address,
+		Version:   cstatus.Version,
 		CreatedAt: protobuf.ToTimestamp(cstatus.CreatedAt),
 		ExitedAt:  protobuf.ToTimestamp(cstatus.ExitedAt),
 		Extra:     extra,

@@ -93,6 +93,9 @@ func (s *stubController) Start(_ context.Context, id string) (sandbox.Controller
 		Pid:       42,
 		CreatedAt: createdAt,
 		Labels:    map[string]string{"env": "test"},
+		Address:   "ttrpc+unix:///run/sb-1.sock",
+		Version:   3,
+		Spec:      &anypb.Any{TypeUrl: "spec"},
 	}, nil
 }
 
@@ -127,6 +130,8 @@ func (s *stubController) Status(_ context.Context, id string, verbose bool) (san
 		CreatedAt: createdAt,
 		ExitedAt:  exitedAt,
 		Extra:     s.statusExtra,
+		Address:   "ttrpc+unix:///run/sb-1.sock",
+		Version:   3,
 	}, nil
 }
 
@@ -281,6 +286,22 @@ func TestCreate(t *testing.T) {
 		assert.Equal(t, "val", ctrl.lastCreateSandbox.Labels["key"])
 	})
 
+	t.Run("accepts a Sandbox proto without a runtime", func(t *testing.T) {
+		svc, ctrl := newTestService(t)
+
+		_, err := svc.Create(nsCtx(), &api.ControllerCreateRequest{
+			SandboxID: "sb-2",
+			Sandboxer: "test",
+			Sandbox: &apitypes.Sandbox{
+				SandboxID: "sb-2",
+				Config:    &apitypes.SandboxConfig{Hostname: "pod"},
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "pod", ctrl.lastCreateSandbox.Config.GetHostname())
+		assert.Empty(t, ctrl.lastCreateSandbox.Runtime.Name)
+	})
+
 	t.Run("propagates controller error", func(t *testing.T) {
 		svc, ctrl := newTestService(t)
 		ctrl.createErr = fmt.Errorf("disk full")
@@ -305,6 +326,9 @@ func TestStart(t *testing.T) {
 		assert.Equal(t, "sb-1", resp.SandboxID)
 		assert.Equal(t, uint32(42), resp.Pid)
 		assert.Equal(t, "test", resp.Labels["env"])
+		assert.Equal(t, "ttrpc+unix:///run/sb-1.sock", resp.GetAddress())
+		assert.Equal(t, uint32(3), resp.GetVersion())
+		assert.Equal(t, "spec", resp.GetSpec().GetTypeUrl())
 	})
 }
 
@@ -348,6 +372,8 @@ func TestStatus(t *testing.T) {
 		assert.Equal(t, "sb-1", resp.SandboxID)
 		assert.Equal(t, "ready", resp.State)
 		assert.Equal(t, uint32(42), resp.Pid)
+		assert.Equal(t, "ttrpc+unix:///run/sb-1.sock", resp.GetAddress())
+		assert.Equal(t, uint32(3), resp.GetVersion())
 		assert.True(t, ctrl.lastStatusVerbose)
 	})
 
