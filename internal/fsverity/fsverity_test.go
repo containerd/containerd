@@ -137,8 +137,13 @@ func TestIsSupportedUnsupportedFilesystem(t *testing.T) {
 	if err := unix.Statfs(shm, &st); err != nil || st.Type != unix.TMPFS_MAGIC {
 		t.Skipf("%s is not a tmpfs mount", shm)
 	}
+	dir, err := os.MkdirTemp(shm, "fsverity-test-*")
+	if err != nil {
+		t.Skipf("%s is not writable: %v", shm, err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
 
-	supported, err := IsSupported(shm)
+	supported, err := IsSupported(dir)
 	if err != nil {
 		t.Fatalf("expected no error on a filesystem without fs-verity, got: %v", err)
 	}
