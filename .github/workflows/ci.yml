@@ -31,10 +31,9 @@ jobs:
 
     strategy:
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-latest]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest]
         exclude:
           - os: ${{ github.event.repository.private && 'ubuntu-24.04-arm' || '' }}
-          - os: ${{ github.event.repository.private && 'macos-latest' || '' }}
           - os: ${{ github.event.repository.private && 'windows-latest' || '' }}
 
 
@@ -47,6 +46,27 @@ jobs:
         if: ${{ !github.event.repository.private }}
       - uses: golangci/golangci-lint-action@82606bf257cbaff209d206a39f5134f0cfbfd2ee  # v9.2.1
         if: ${{ !github.event.repository.private }}
+        with:
+          version: v2.14.0
+          skip-cache: true
+          args: --timeout=8m
+
+  # Separate from linters so that waiting for a macOS runner doesn't hold
+  # back the jobs that need linters. Keep the steps in sync with linters.
+  linters-macos:
+    permissions:
+      contents: read # for actions/checkout to fetch code
+      pull-requests: read # for golangci/golangci-lint-action to fetch pull requests
+    name: Linters (macos-latest)
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-go
+      - uses: golangci/golangci-lint-action@82606bf257cbaff209d206a39f5134f0cfbfd2ee  # v9.2.1
         with:
           version: v2.14.0
           skip-cache: true
@@ -1117,7 +1137,7 @@ jobs:
     name: Report required job statuses
     runs-on: ubuntu-24.04
     # List job dependencies which are required to pass status checks in order to be merged via merge queue.
-    needs: [linters, project, protos, man, crossbuild, binaries, integration-linux, integration-windows, cri-windows, integration-runsc, tests-cri-in-userns, tests-unit-in-userns, tests-mac-os, node-e2e, node-e2e-sandbox-shim]
+    needs: [linters, linters-macos, project, protos, man, crossbuild, binaries, integration-linux, integration-windows, cri-windows, integration-runsc, tests-cri-in-userns, tests-unit-in-userns, tests-mac-os, node-e2e, node-e2e-sandbox-shim]
     if: ${{ always() }}
     steps:
       - run: exit 1
