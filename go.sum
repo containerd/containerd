@@ -35,8 +35,8 @@ github.com/client9/misspell v0.3.4/go.mod h1:qj6jICC3Q7zFZvVWo7KLAzC3yx5G7kyvSDk
 github.com/cncf/udpa/go v0.0.0-20191209042840-269d4d468f6f/go.mod h1:M8M6+tZqaGXZJjfX53e64911xZQV5JYwmTeXPW+k8Sc=
 github.com/containerd/btrfs/v2 v2.0.0 h1:FN4wsx7KQrYoLXN7uLP0vBV4oVWHOIKDRQ1G2Z0oL5M=
 github.com/containerd/btrfs/v2 v2.0.0/go.mod h1:swkD/7j9HApWpzl8OHfrHNxppPd9l44DFZdF94BUj9k=
-github.com/containerd/callscreen v0.0.0-20261215062406-b93818dcae5a h1:JwHmQRPQjisDjNlql8RQtDqP94nuzI0zHqnPXSNtCwI=
-github.com/containerd/callscreen v0.0.0-20261215062406-b93818dcae5a/go.mod h1:zhpfHayAWKyGFcfp0aV1qqOe+XZfAkx41QXtdMu6gn0=
+github.com/containerd/callscreen v0.1.0 h1:qdPY9fpji4OTaoPINJvAmOE3SDu9O6963JQamMfk/WI=
+github.com/containerd/callscreen v0.1.0/go.mod h1:zhpfHayAWKyGFcfp0aV1qqOe+XZfAkx41QXtdMu6gn0=
 github.com/containerd/cgroups/v3 v3.0.3 h1:S5ByHZ/h9PMe5IOQoN7E+nMc2UcLEM/V48DGDJ9kip0=
 github.com/containerd/cgroups/v3 v3.0.3/go.mod h1:8HBe7V3aWGLFPd/k03swSIsGjZhHI2WzJmticMgVuz0=
 github.com/containerd/console v1.0.4 h1:F2g4+oChYvBTsASRTz8NP6iIAi97J3TtSAsLbIFn4ro=
