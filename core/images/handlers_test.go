@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/containerd/containerd/v2/core/internal/traversal"
 	"github.com/containerd/errdefs"
 	digest "github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -166,13 +167,13 @@ func TestWalkReferenceLimit(t *testing.T) {
 		})
 	}
 
-	require.NoError(t, Walk(context.Background(), handlerReturning(maxReferences-1), root))
-	require.ErrorIs(t, Walk(context.Background(), handlerReturning(maxReferences), root), errdefs.ErrResourceExhausted)
+	require.NoError(t, Walk(context.Background(), handlerReturning(traversal.MaxReferences-1), root))
+	require.ErrorIs(t, Walk(context.Background(), handlerReturning(traversal.MaxReferences), root), errdefs.ErrResourceExhausted)
 }
 
 func TestWalkRejectsChildrenBeforeVisiting(t *testing.T) {
 	root := newDesc("root")
-	children := make([]ocispec.Descriptor, maxReferences)
+	children := make([]ocispec.Descriptor, traversal.MaxReferences)
 	for i := range children {
 		children[i] = newDesc(fmt.Sprintf("node-%d", i))
 	}
@@ -238,7 +239,7 @@ func TestWalkDuplicateRoots(t *testing.T) {
 func TestWalkCountsDuplicateReferences(t *testing.T) {
 	root := newDesc("root")
 	dup := newDesc("dup")
-	children := make([]ocispec.Descriptor, maxReferences+1)
+	children := make([]ocispec.Descriptor, traversal.MaxReferences+1)
 	for i := range children {
 		children[i] = dup
 	}
@@ -278,7 +279,7 @@ func TestWalkNotEmpty(t *testing.T) {
 	})
 
 	t.Run("propagates the reference-cap error", func(t *testing.T) {
-		children := make([]ocispec.Descriptor, maxReferences+1)
+		children := make([]ocispec.Descriptor, traversal.MaxReferences+1)
 		for i := range children {
 			children[i] = newDesc(fmt.Sprintf("node-%d", i))
 		}
@@ -418,8 +419,8 @@ func TestDispatchConcurrencyLimit(t *testing.T) {
 		{
 			name:           "With default limiter",
 			limiter:        nil,
-			maxConcurrency: defaultMaxConcurrency,
-			numChildren:    defaultMaxConcurrency * 5,
+			maxConcurrency: traversal.DefaultMaxConcurrency,
+			numChildren:    traversal.DefaultMaxConcurrency * 5,
 		},
 	}
 
@@ -526,8 +527,8 @@ func TestDispatchReferenceLimit(t *testing.T) {
 	rootA := newDesc("root-a")
 	rootB := newDesc("root-b")
 
-	childrenA := make([]ocispec.Descriptor, maxReferences/2)
-	childrenB := make([]ocispec.Descriptor, maxReferences/2)
+	childrenA := make([]ocispec.Descriptor, traversal.MaxReferences/2)
+	childrenB := make([]ocispec.Descriptor, traversal.MaxReferences/2)
 	for i := range childrenA {
 		childrenA[i] = newDesc(fmt.Sprintf("a-%d", i))
 		childrenB[i] = newDesc(fmt.Sprintf("b-%d", i))
@@ -546,7 +547,7 @@ func TestDispatchReferenceLimit(t *testing.T) {
 	require.ErrorIs(t, Dispatch(context.Background(), handler, nil, rootA, rootB), errdefs.ErrResourceExhausted)
 
 	acceptRoot := newDesc("accept-root")
-	exact := make([]ocispec.Descriptor, maxReferences-1)
+	exact := make([]ocispec.Descriptor, traversal.MaxReferences-1)
 	for i := range exact {
 		exact[i] = newDesc(fmt.Sprintf("accept-%d", i))
 	}
@@ -561,7 +562,7 @@ func TestDispatchReferenceLimit(t *testing.T) {
 
 func TestDispatchRejectsChildrenBeforeVisiting(t *testing.T) {
 	root := newDesc("root")
-	children := make([]ocispec.Descriptor, maxReferences)
+	children := make([]ocispec.Descriptor, traversal.MaxReferences)
 	for i := range children {
 		children[i] = newDesc(fmt.Sprintf("node-%d", i))
 	}
@@ -605,7 +606,7 @@ func TestDispatchDuplicateRoots(t *testing.T) {
 func TestDispatchCountsDuplicateReferences(t *testing.T) {
 	root := newDesc("root")
 	dup := newDesc("dup")
-	children := make([]ocispec.Descriptor, maxReferences+1)
+	children := make([]ocispec.Descriptor, traversal.MaxReferences+1)
 	for i := range children {
 		children[i] = dup
 	}
@@ -662,7 +663,7 @@ func TestDispatchContextCancellation(t *testing.T) {
 func TestDispatchContextCancellationMidFlight(t *testing.T) {
 	// Use more descriptors than the limiter admits so cancellation also covers
 	// handlers waiting to start.
-	const n = defaultMaxConcurrency * 4
+	const n = traversal.DefaultMaxConcurrency * 4
 	descs := make([]ocispec.Descriptor, n)
 	for i := range n {
 		descs[i] = newDesc(fmt.Sprintf("cancel-%d", i))
@@ -679,7 +680,7 @@ func TestDispatchContextCancellationMidFlight(t *testing.T) {
 	})
 
 	go func() {
-		for range defaultMaxConcurrency {
+		for range traversal.DefaultMaxConcurrency {
 			<-started
 		}
 		cancel()
@@ -690,7 +691,7 @@ func TestDispatchContextCancellationMidFlight(t *testing.T) {
 }
 
 func TestDispatchCancellationWithNoHandlerError(t *testing.T) {
-	const n = defaultMaxConcurrency * 4
+	const n = traversal.DefaultMaxConcurrency * 4
 	descs := make([]ocispec.Descriptor, n)
 	for i := range n {
 		descs[i] = newDesc(fmt.Sprintf("cancel-queued-%d", i))
