@@ -18,9 +18,17 @@ package auth
 
 import (
 	"context"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/containerd/callscreen"
+	"github.com/containerd/errdefs"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/containerd/containerd/v2/internal/netpolicy"
 )
 
 func TestGenerateTokenOptions(t *testing.T) {
@@ -111,4 +119,25 @@ func TestGenerateTokenOptions(t *testing.T) {
 			t.Fatal("expected an err and got nil")
 		}
 	})
+}
+
+func TestFetchTokenWithOAuthSanitizesDeniedError(t *testing.T) {
+	st, err := netpolicy.NewScreener(true).WrapTransport(&http.Transport{}, "https", "registry.example.invalid", nil)
+	require.NoError(t, err)
+
+	client := &http.Client{}
+	require.NoError(t, st.Attach(client, nil))
+
+	_, err = FetchTokenWithOAuth(context.Background(), client, nil, "containerd", TokenOptions{
+		Realm:    "http://127.0.0.1:1/token?secret=topsecret",
+		Service:  "reg",
+		Username: "user",
+		Secret:   "pass",
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, callscreen.ErrDenied)
+	assert.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+	assert.Contains(t, err.Error(), "destination policy")
+	assert.Contains(t, err.Error(), "REDACTED")
+	assert.NotContains(t, err.Error(), "topsecret")
 }

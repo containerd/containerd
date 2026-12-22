@@ -52,6 +52,7 @@ import (
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	crilabels "github.com/containerd/containerd/v2/internal/cri/labels"
 	"github.com/containerd/containerd/v2/internal/cri/util"
+	"github.com/containerd/containerd/v2/internal/netpolicy"
 	snpkg "github.com/containerd/containerd/v2/pkg/snapshotters"
 	"github.com/containerd/containerd/v2/pkg/tracing"
 )
@@ -286,9 +287,14 @@ func (c *CRIImageService) pullImageWithLocalPull(
 	pctx, pcancel := context.WithCancel(ctx)
 	defer pcancel()
 	pullReporter := newPullProgressReporter(ref, pcancel, imagePullProgressTimeout)
+	descURLClient, err := netpolicy.DescriptorURLClient(c.localPullDestinationPolicyMode() != netpolicy.ModeReportOnly)
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to create descriptor URL client: %w", err)
+	}
 	resolver := docker.NewResolver(docker.ResolverOptions{
-		Headers: c.config.Registry.Headers,
-		Hosts:   c.registryHosts(ctx, credentials, pullReporter.optionUpdateClient),
+		Headers:             c.config.Registry.Headers,
+		Hosts:               c.registryHosts(ctx, credentials, pullReporter.optionUpdateClient),
+		DescriptorURLClient: descURLClient,
 	})
 
 	log.G(ctx).Debugf("PullImage %q with snapshotter %s using client.Pull()", ref, snapshotter)
@@ -374,7 +380,12 @@ func (c *CRIImageService) pullImageWithTransferService(
 		registry.WithHostDir(c.config.Registry.ConfigPath),
 	}
 
-	reg, err := registry.NewOCIRegistry(ctx, ref, opts...)
+	regCtx := ctx
+	if c.transferPolicyMode != netpolicy.ModeDisabled {
+		regCtx = netpolicy.WithMode(ctx, c.transferPolicyMode)
+	}
+
+	reg, err := registry.NewOCIRegistry(regCtx, ref, opts...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to create OCI registry: %w", err)
 	}
@@ -591,8 +602,13 @@ type mirrorTransportKey struct {
 	insecureSkipVerify bool
 }
 
+func (c *CRIImageService) localPullDestinationPolicyMode() netpolicy.Mode {
+	return netpolicy.ModeForEnforce(netpolicy.EnforceBool(c.config.EnforceLocalPullDestinationPolicy))
+}
+
 // registryHosts is the registry hosts to be used by the resolver.
 func (c *CRIImageService) registryHosts(ctx context.Context, credentials func(host string) (string, string, error), updateClientFn config.UpdateClientFunc) docker.RegistryHosts {
+	mode := c.localPullDestinationPolicyMode()
 	paths := filepath.SplitList(c.config.Registry.ConfigPath)
 	if len(paths) > 0 {
 		hostOptions := config.HostOptions{
@@ -605,18 +621,19 @@ func (c *CRIImageService) registryHosts(ctx context.Context, credentials func(ho
 			docker.WithAuthHeader(c.config.Registry.Headers),
 		}
 
-		return config.ConfigureHosts(ctx, hostOptions)
+		return config.ConfigureHosts(netpolicy.WithMode(ctx, mode), hostOptions)
 	}
 
+	screener := netpolicy.NewScreener(mode != netpolicy.ModeReportOnly)
 	var (
 		transportsMu sync.Mutex
-		transports   = make(map[mirrorTransportKey]*http.Transport)
+		transports   = make(map[mirrorTransportKey]*netpolicy.ScreenedTransport)
 	)
-	getTransport := func(key mirrorTransportKey) *http.Transport {
+	getTransport := func(key mirrorTransportKey) (*netpolicy.ScreenedTransport, error) {
 		transportsMu.Lock()
 		defer transportsMu.Unlock()
-		if tr, ok := transports[key]; ok {
-			return tr
+		if st, ok := transports[key]; ok {
+			return st, nil
 		}
 		var tlsConfig *tls.Config
 		if key.insecureSkipVerify {
@@ -626,8 +643,12 @@ func (c *CRIImageService) registryHosts(ctx context.Context, credentials func(ho
 			}
 		}
 		tr := docker.DefaultHTTPTransport(tlsConfig)
-		transports[key] = tr
-		return tr
+		st, err := screener.WrapTransport(tr, key.scheme, key.host, nil)
+		if err != nil {
+			return nil, err
+		}
+		transports[key] = st
+		return st, nil
 	}
 
 	return func(host string) ([]docker.RegistryHost, error) {
@@ -648,10 +669,19 @@ func (c *CRIImageService) registryHosts(ctx context.Context, credentials func(ho
 				host:               u.Host,
 				insecureSkipVerify: docker.IsLocalhost(host) && u.Scheme == "http",
 			}
-			var (
-				client = &http.Client{Transport: getTransport(key)}
-				config = c.config.Registry.Configs[u.Host]
-			)
+			st, err := getTransport(key)
+			if err != nil {
+				log.G(ctx).WithError(err).WithFields(log.Fields{
+					"endpoint": e,
+					"registry": host,
+				}).Warnf("skipping malformed mirror entry %q for registry %q", e, host)
+				continue
+			}
+			client := &http.Client{}
+			if err := st.Attach(client, updateClientFn); err != nil {
+				return nil, fmt.Errorf("failed to attach transport: %w", err)
+			}
+			config := c.config.Registry.Configs[u.Host]
 
 			// Make a copy of `credentials`, so that different authorizers would not reference
 			// the same credentials variable.
@@ -660,12 +690,6 @@ func (c *CRIImageService) registryHosts(ctx context.Context, credentials func(ho
 				auth := toRuntimeAuthConfig(*config.Auth)
 				credentials = func(host string) (string, string, error) {
 					return ParseAuth(auth, host)
-				}
-			}
-
-			if updateClientFn != nil {
-				if err := updateClientFn(client); err != nil {
-					return nil, fmt.Errorf("failed to update http client: %w", err)
 				}
 			}
 
@@ -962,6 +986,10 @@ func (rt *pullRequestReporterRoundTripper) RoundTrip(req *http.Request) (*http.R
 		reqReporter: rt.reqReporter,
 	}
 	return resp, err
+}
+
+func (rt *pullRequestReporterRoundTripper) Unwrap() http.RoundTripper {
+	return rt.rt
 }
 
 // resolveRequestRuntimeHandler resolves the request field or falls back to the

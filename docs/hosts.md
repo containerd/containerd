@@ -143,6 +143,7 @@ OPTIONS:
    --tlskey value                    path to TLS client key
    --http-dump                       dump all HTTP request/responses when interacting with container registry
    --http-trace                      enable HTTP tracing for registry interactions
+   --disable-local-destination-policy  disable destination policy for local registry requests
    --snapshotter value               snapshotter name. Empty value stands for the default value. [$CONTAINERD_SNAPSHOTTER]
    --label value                     labels to attach to the image
    --platform value                  Pull content from a specific platform
@@ -166,6 +167,10 @@ Additionally, the containerd CRI plugin implements/supports the authentication p
 For example, when containerd is the container runtime implementation for `Kubernetes`, the containerd CRI plugin receives
 authentication credentials from kubelet as retrieved from
 [Kubernetes Image Pull Secrets](https://kubernetes.io/docs/tasks/configure-pod-container/pull-image-private-registry/)
+
+## Destination Policy
+
+By default, the containerd daemon enforces a destination policy on outbound registry HTTP requests, including redirects, token endpoints (`WWW-Authenticate` realms), upload `Location` headers, and image-supplied layer URLs. See [docs/destination-policy.md](./destination-policy.md) for scheme and IP address class rules, configuration, affected topologies, and Go library usage.
 
 # Registry Configuration - Examples
 

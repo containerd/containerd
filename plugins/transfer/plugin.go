@@ -33,6 +33,7 @@ import (
 	"github.com/containerd/containerd/v2/core/unpack"
 	"github.com/containerd/containerd/v2/defaults"
 	"github.com/containerd/containerd/v2/internal/kmutex"
+	"github.com/containerd/containerd/v2/internal/netpolicy"
 	"github.com/containerd/containerd/v2/pkg/imageverifier"
 	"github.com/containerd/containerd/v2/plugins"
 	specs "github.com/opencontainers/image-spec/specs-go/v1"
@@ -98,6 +99,12 @@ func init() {
 			lc.RegistryConfigPath = config.RegistryConfigPath
 			lc.DuplicationSuppressor = kmutex.New()
 
+			if ic.Meta != nil {
+				if ic.Meta.Exports == nil {
+					ic.Meta.Exports = map[string]string{}
+				}
+				ic.Meta.Exports[netpolicy.ExportKey] = netpolicy.ModeForEnforce(netpolicy.EnforceBool(config.EnforceDestinationPolicy)).String()
+			}
 			return local.NewTransferService(ms.ContentStore(), metadata.NewImageStore(ms), lc), nil
 		},
 	})
@@ -267,6 +274,11 @@ type transferConfig struct {
 	// SyncFs requests that the layer applier sync the extracted files
 	// to the underlying filesystem before each unpacked snapshot is committed.
 	SyncFs bool `toml:"sync_fs"`
+
+	// EnforceDestinationPolicy controls whether destination IP address and
+	// scheme policy is enforced on outbound registry HTTP requests. If false,
+	// policy denials are logged at warning level and requests are allowed.
+	EnforceDestinationPolicy *bool `toml:"enforce_destination_policy"`
 }
 
 type unpackConfiguration struct {
@@ -295,5 +307,6 @@ func defaultConfig() *transferConfig {
 		MaxConcurrentUploadedLayers: 3,
 		MaxConcurrentUnpacks:        1,
 		CheckPlatformSupported:      false,
+		EnforceDestinationPolicy:    new(true),
 	}
 }

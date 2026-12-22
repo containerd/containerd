@@ -350,6 +350,14 @@ type ImageConfig struct {
 	// When transfer service is used to pull images, pull related configs, like max_concurrent_downloads
 	// and unpack_config are configured under [plugins."io.containerd.transfer.v1.local"]
 	UseLocalImagePull bool `toml:"use_local_image_pull" json:"useLocalImagePull"`
+
+	// EnforceLocalPullDestinationPolicy controls whether destination IP address and
+	// scheme policy is enforced on outbound registry HTTP requests during local
+	// CRI image pulls (when use_local_image_pull is true or when falling back to
+	// local pull). If false, policy denials are logged at warning level and the
+	// requests are allowed. A nil pointer defaults to true. Transfer service pulls
+	// use enforce_destination_policy under [plugins."io.containerd.transfer.v1.local"].
+	EnforceLocalPullDestinationPolicy *bool `toml:"enforce_local_pull_destination_policy" json:"enforceLocalPullDestinationPolicy"`
 }
 
 // RuntimeConfig contains toml config related to CRI plugin,

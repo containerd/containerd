@@ -31,6 +31,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/containerd/callscreen"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
 	"github.com/opencontainers/go-digest"
@@ -40,6 +41,7 @@ import (
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/remotes"
 	"github.com/containerd/containerd/v2/core/transfer"
+	"github.com/containerd/containerd/v2/internal/netpolicy"
 	"github.com/containerd/containerd/v2/pkg/reference"
 	"github.com/containerd/containerd/v2/pkg/tracing"
 	"github.com/containerd/containerd/v2/version"
@@ -109,6 +111,40 @@ type ResolverOptions struct {
 	// If nil, warnings are ignored.
 	WarningHandler WarningHandler
 
+	// DescriptorURLClient is the HTTP client used to fetch image-supplied
+	// Descriptor.URLs on origins other than the image's canonical registry
+	// host. That includes mirrors, hosts.toml server overrides on another
+	// host, external origins, and URLs on the image reference's hostname
+	// with a different scheme or port.
+	//
+	// When DescriptorURLClient is set, the resolver bypasses it and uses a
+	// RegistryHost.Client only when all of these hold:
+	//
+	//   - The RegistryHost has the pull capability.
+	//   - The RegistryHost's hostname and port match the image reference
+	//     (an image reference without a port uses the default port for the
+	//     RegistryHost's scheme; for docker.io, registry-1.docker.io also
+	//     matches).
+	//   - The URL's scheme, hostname, and port match the RegistryHost.
+	//
+	// When DescriptorURLClient is nil, URLs matching any configured pull host
+	// (including mirrors and hosts.toml server overrides) use that host's
+	// client, and all other URLs use unscreened http.DefaultClient.
+	//
+	// To screen a pull with github.com/containerd/callscreen, create a
+	// callscreen.Policy with callscreen.WithTarget for each RegistryHost, wrap
+	// that RegistryHost.Client's transport with the policy, and pass that client
+	// to the RegistryHost's Authorizer. Also set DescriptorURLClient to an
+	// *http.Client wrapped with a policy that permits only HTTPS to public IP
+	// addresses. See "Go Library Usage" in docs/destination-policy.md.
+	//
+	// For DescriptorURLClient requests, the resolver omits
+	// RegistryHost.Authorizer and RegistryHost.Header. It also strips
+	// Authorization, Proxy-Authorization, Cookie, and Cookie2 from
+	// ResolverOptions.Headers. If CheckRedirect is nil, the resolver enforces a
+	// 10-redirect limit on a per-request copy without modifying the client.
+	DescriptorURLClient *http.Client
+
 	// Authorizer is used to authorize registry requests
 	//
 	// Deprecated: use Hosts.
@@ -146,12 +182,13 @@ func DefaultHost(ns string) (string, error) {
 }
 
 type dockerResolver struct {
-	hosts          RegistryHosts
-	header         http.Header
-	resolveHeader  http.Header
-	tracker        StatusTracker
-	config         transfer.ImageResolverOptions
-	warningHandler WarningHandler
+	hosts               RegistryHosts
+	header              http.Header
+	resolveHeader       http.Header
+	tracker             StatusTracker
+	config              transfer.ImageResolverOptions
+	warningHandler      WarningHandler
+	descriptorURLClient *http.Client
 }
 
 // NewResolver returns a new resolver to a Docker registry
@@ -188,12 +225,14 @@ func NewResolver(options ResolverOptions) remotes.Resolver {
 		}
 
 		if options.Authorizer == nil {
-			options.Authorizer = NewDockerAuthorizer(
+			opts = append(opts, WithAuthorizer(NewDockerAuthorizer(
 				WithAuthClient(options.Client),
 				WithAuthHeader(options.Headers),
-				WithAuthCreds(options.Credentials))
+				WithAuthCreds(options.Credentials),
+			)))
+		} else {
+			opts = append(opts, WithAuthorizer(options.Authorizer))
 		}
-		opts = append(opts, WithAuthorizer(options.Authorizer))
 
 		if options.Client != nil {
 			opts = append(opts, WithClient(options.Client))
@@ -206,11 +245,12 @@ func NewResolver(options ResolverOptions) remotes.Resolver {
 		options.Hosts = ConfigureDefaultRegistries(opts...)
 	}
 	return &dockerResolver{
-		hosts:          options.Hosts,
-		header:         options.Headers,
-		resolveHeader:  resolveHeader,
-		tracker:        options.Tracker,
-		warningHandler: options.WarningHandler,
+		hosts:               options.Hosts,
+		header:              options.Headers,
+		resolveHeader:       resolveHeader,
+		tracker:             options.Tracker,
+		warningHandler:      options.WarningHandler,
+		descriptorURLClient: options.DescriptorURLClient,
 	}
 }
 
@@ -533,15 +573,16 @@ func (r *dockerResolver) resolveDockerBase(ref string) (*dockerBase, error) {
 }
 
 type dockerBase struct {
-	refspec              reference.Spec
-	repository           string
-	hosts                []RegistryHost
-	header               http.Header
-	performances         transfer.ImageResolverPerformanceSettings
-	limiter              *semaphore.Weighted
-	ignoreDescriptorURLs bool
-	stats                *transfer.ImageResolverStats
-	warningHandler       WarningHandler
+	refspec                   reference.Spec
+	repository                string
+	hosts                     []RegistryHost
+	header                    http.Header
+	performances              transfer.ImageResolverPerformanceSettings
+	limiter                   *semaphore.Weighted
+	ignoreDescriptorURLs      bool
+	stats                     *transfer.ImageResolverStats
+	warningHandler            WarningHandler
+	customDescriptorURLClient *http.Client
 }
 
 func (r *dockerBase) Acquire(ctx context.Context, weight int64) error {
@@ -564,15 +605,16 @@ func (r *dockerResolver) base(refspec reference.Spec) (*dockerBase, error) {
 		return nil, err
 	}
 	return &dockerBase{
-		refspec:              refspec,
-		repository:           strings.TrimPrefix(refspec.Locator, host+"/"),
-		hosts:                hosts,
-		header:               r.header,
-		performances:         r.config.Performances,
-		limiter:              r.config.DownloadLimiter,
-		ignoreDescriptorURLs: r.config.IgnoreDescriptorURLs,
-		stats:                r.config.Stats,
-		warningHandler:       r.warningHandler,
+		refspec:                   refspec,
+		repository:                strings.TrimPrefix(refspec.Locator, host+"/"),
+		hosts:                     hosts,
+		header:                    r.header,
+		performances:              r.config.Performances,
+		limiter:                   r.config.DownloadLimiter,
+		ignoreDescriptorURLs:      r.config.IgnoreDescriptorURLs,
+		stats:                     r.config.Stats,
+		warningHandler:            r.warningHandler,
+		customDescriptorURLClient: r.descriptorURLClient,
 	}, nil
 }
 
@@ -673,6 +715,7 @@ func (r *request) clone() *request {
 }
 
 func (r *request) do(ctx context.Context) (*http.Response, error) {
+	ctx = log.WithLogger(ctx, log.G(ctx).WithField("url", r.sanitizedURL()))
 	req, err := http.NewRequestWithContext(ctx, r.method, r.String(), nil)
 	if err != nil {
 		return nil, err
@@ -694,7 +737,6 @@ func (r *request) do(ctx context.Context) (*http.Response, error) {
 		}
 	}
 
-	ctx = log.WithLogger(ctx, log.G(ctx).WithField("url", r.sanitizedURL()))
 	log.G(ctx).WithFields(requestFields(req)).Debug("do request")
 	if err := r.authorize(ctx, req); err != nil {
 		// Authorization failed before the request was handed to the HTTP
@@ -727,6 +769,7 @@ func (r *request) do(ctx context.Context) (*http.Response, error) {
 
 	resp, err := client.Do(req)
 	if err != nil {
+		err = netpolicy.SanitizeDeniedURLError(err)
 		return nil, fmt.Errorf("failed to do request: %w", err)
 	}
 	log.G(ctx).WithFields(responseFields(resp)).Debug("fetch response received")
@@ -917,33 +960,7 @@ func (r *request) String() string {
 //
 // [internal/cri/util.sanitizeURL]: https://github.com/containerd/containerd/blob/v2.2.1/internal/cri/util/sanitize.go#L53-L75
 func (r *request) sanitizedURL() string {
-	rawURL := r.String()
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		// URL parsing failed; return original (malformed URLs shouldn't leak tokens)
-		return rawURL
-	}
-
-	if parsed.RawQuery == "" {
-		// Fast path: no query arguments to sanitize.
-		return parsed.Redacted()
-	}
-
-	query := parsed.Query()
-	for k := range query {
-		if k == namespaceQueryArg {
-			// preserve namespace query arguments
-			continue
-		}
-		for i := range query[k] {
-			if query[k][i] != "" {
-				query[k][i] = "REDACTED"
-			}
-		}
-	}
-
-	parsed.RawQuery = query.Encode()
-	return parsed.Redacted()
+	return callscreen.RedactURL(r.String())
 }
 
 func (r *request) setMediaType(mediatype string) {

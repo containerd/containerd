@@ -30,6 +30,7 @@ import (
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	"github.com/containerd/containerd/v2/internal/cri/constants"
 	"github.com/containerd/containerd/v2/internal/cri/server/images"
+	"github.com/containerd/containerd/v2/internal/netpolicy"
 	"github.com/containerd/containerd/v2/plugins"
 	"github.com/containerd/containerd/v2/plugins/services/warning"
 	"github.com/containerd/containerd/v2/version"
@@ -96,11 +97,12 @@ func init() {
 			}
 
 			options := &images.CRIImageServiceOptions{
-				Content:          mdb.ContentStore(),
-				RuntimePlatforms: map[string]*images.ImagePlatform{},
-				Snapshotters:     map[string]snapshots.Snapshotter{},
-				ImageFSPaths:     map[string]string{},
-				Transferrer:      ts.(transfer.Transferrer),
+				Content:                       mdb.ContentStore(),
+				RuntimePlatforms:              map[string]*images.ImagePlatform{},
+				Snapshotters:                  map[string]snapshots.Snapshotter{},
+				ImageFSPaths:                  map[string]string{},
+				Transferrer:                   ts.(transfer.Transferrer),
+				TransferDestinationPolicyMode: transferDestinationPolicyMode(ic),
 			}
 
 			ctrdCli, err := containerd.New(
@@ -175,6 +177,18 @@ func init() {
 		},
 		ConfigMigration: configMigration,
 	})
+}
+
+func transferDestinationPolicyMode(ic *plugin.InitContext) netpolicy.Mode {
+	for _, p := range ic.GetAll() {
+		if p.Registration.Type != plugins.TransferPlugin || p.Err() != nil {
+			continue
+		}
+		if mode := netpolicy.ParseMode(p.Meta.Exports[netpolicy.ExportKey]); mode != netpolicy.ModeDisabled {
+			return mode
+		}
+	}
+	return netpolicy.ModeDisabled
 }
 
 func configMigration(ctx context.Context, configVersion int, pluginConfigs map[string]any) error {

@@ -18,13 +18,17 @@ package config
 
 import (
 	"context"
+	"encoding/json"
 	"runtime"
 	"testing"
 
+	"github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	criruntime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	"github.com/containerd/containerd/v2/internal/cri/opts"
+	"github.com/containerd/containerd/v2/internal/netpolicy"
 	"github.com/containerd/containerd/v2/pkg/deprecation"
 )
 
@@ -496,6 +500,53 @@ func TestCheckLocalImagePullConfigs(t *testing.T) {
 			assert.Equal(t, tc.expectLocalPull, imageConfig.UseLocalImagePull)
 		})
 	}
+}
+
+func TestEnforceLocalPullDestinationPolicyDefaultAndParse(t *testing.T) {
+	defaultCfg := DefaultImageConfig()
+	require.NotNil(t, defaultCfg.EnforceLocalPullDestinationPolicy)
+	assert.True(t, *defaultCfg.EnforceLocalPullDestinationPolicy)
+
+	var zeroCfg ImageConfig
+	assert.Nil(t, zeroCfg.EnforceLocalPullDestinationPolicy)
+	assert.True(t, netpolicy.EnforceBool(zeroCfg.EnforceLocalPullDestinationPolicy))
+
+	for _, tc := range []struct {
+		name     string
+		tomlData string
+		expected bool
+	}{
+		{
+			name: "omitted keeps default true",
+			tomlData: `
+use_local_image_pull = true
+`,
+			expected: true,
+		},
+		{
+			name: "explicit false",
+			tomlData: `
+enforce_local_pull_destination_policy = false
+`,
+			expected: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultImageConfig()
+			require.NoError(t, toml.Unmarshal([]byte(tc.tomlData), &cfg))
+			require.NotNil(t, cfg.EnforceLocalPullDestinationPolicy)
+			assert.Equal(t, tc.expected, *cfg.EnforceLocalPullDestinationPolicy)
+		})
+	}
+
+	jsonCfg := DefaultImageConfig()
+	require.NoError(t, json.Unmarshal([]byte(`{"enforceLocalPullDestinationPolicy":false}`), &jsonCfg))
+	require.NotNil(t, jsonCfg.EnforceLocalPullDestinationPolicy)
+	assert.False(t, *jsonCfg.EnforceLocalPullDestinationPolicy)
+
+	marshaled, err := json.Marshal(jsonCfg)
+	require.NoError(t, err)
+	assert.Contains(t, string(marshaled), `"enforceLocalPullDestinationPolicy":false`)
 }
 
 func TestDefaultConfigEnableCRIU(t *testing.T) {

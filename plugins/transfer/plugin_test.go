@@ -17,36 +17,54 @@
 package transfer
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/containerd/callscreen"
+	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/diff"
+	"github.com/containerd/containerd/v2/core/images"
+	"github.com/containerd/containerd/v2/core/leases"
 	"github.com/containerd/containerd/v2/core/metadata"
 	"github.com/containerd/containerd/v2/core/snapshots"
 	ctransfer "github.com/containerd/containerd/v2/core/transfer"
 	"github.com/containerd/containerd/v2/core/transfer/image"
 	"github.com/containerd/containerd/v2/core/transfer/local"
 	tregistry "github.com/containerd/containerd/v2/core/transfer/registry"
+	"github.com/containerd/containerd/v2/internal/netpolicy"
+	"github.com/containerd/containerd/v2/internal/netpolicy/netpolicytest"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/plugins"
 	contentlocal "github.com/containerd/containerd/v2/plugins/content/local"
+	"github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
 	"github.com/containerd/plugin"
 	"github.com/containerd/plugin/registry"
 	"github.com/opencontainers/go-digest"
 	specs "github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/pelletier/go-toml/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	bolt "go.etcd.io/bbolt"
 )
+
+func TestMain(m *testing.M) {
+	netpolicytest.MainWithoutProxy(m)
+}
 
 func TestConfigureUnpackPlatforms(t *testing.T) {
 	tests := []struct {
@@ -283,6 +301,120 @@ func descriptorURLMetricValue(t *testing.T) float64 {
 	return 0
 }
 
+func TestTransferConfigEnforceDestinationPolicy(t *testing.T) {
+	def := defaultConfig()
+	require.NotNil(t, def.EnforceDestinationPolicy)
+	assert.True(t, *def.EnforceDestinationPolicy)
+
+	t.Run("omitted key onto defaultConfig stays true", func(t *testing.T) {
+		cfg := defaultConfig()
+		err := toml.Unmarshal([]byte("max_concurrent_downloads = 5\n"), cfg)
+		require.NoError(t, err)
+		require.NotNil(t, cfg.EnforceDestinationPolicy)
+		assert.True(t, *cfg.EnforceDestinationPolicy)
+	})
+
+	t.Run("explicit false in TOML", func(t *testing.T) {
+		cfg := defaultConfig()
+		err := toml.Unmarshal([]byte("enforce_destination_policy = false\n"), cfg)
+		require.NoError(t, err)
+		require.NotNil(t, cfg.EnforceDestinationPolicy)
+		assert.False(t, *cfg.EnforceDestinationPolicy)
+	})
+
+	t.Run("plugin InitFn exports destination policy mode and exposes SupportsUnpack", func(t *testing.T) {
+		reg := findLocalTransferRegistration(t)
+
+		for _, tc := range []struct {
+			name            string
+			cfg             *transferConfig
+			expectedEnforce bool
+		}{
+			{
+				name: "default config",
+				cfg: func() *transferConfig {
+					c := defaultConfig()
+					c.UnpackConfiguration = []unpackConfiguration{}
+					return c
+				}(),
+				expectedEnforce: true,
+			},
+			{
+				name: "nil EnforceDestinationPolicy normalizes to true",
+				cfg: &transferConfig{
+					EnforceDestinationPolicy: nil,
+					UnpackConfiguration:      []unpackConfiguration{},
+				},
+				expectedEnforce: true,
+			},
+			{
+				name: "opt out false",
+				cfg: &transferConfig{
+					EnforceDestinationPolicy: new(false),
+					UnpackConfiguration:      []unpackConfiguration{},
+				},
+				expectedEnforce: false,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ic := newFullPluginInitContext(t, tc.cfg)
+				inst, err := reg.InitFn(ic)
+				require.NoError(t, err)
+
+				_, ok := inst.(ctransfer.Transferrer)
+				require.True(t, ok)
+
+				expectedMode := netpolicy.ModeForEnforce(tc.expectedEnforce)
+				assert.Equal(t, expectedMode.String(), ic.Meta.Exports[netpolicy.ExportKey])
+				assert.Equal(t, expectedMode, netpolicy.ParseMode(ic.Meta.Exports[netpolicy.ExportKey]))
+
+				checker, ok := inst.(interface {
+					SupportsUnpack(context.Context, ocispec.Platform, string) bool
+				})
+				require.True(t, ok, "local transfer service must expose SupportsUnpack")
+				assert.False(t, checker.SupportsUnpack(t.Context(), platforms.DefaultSpec(), "native"))
+			})
+		}
+
+		t.Run("SupportsUnpack delegates to configured unpack platform", func(t *testing.T) {
+			platform := platforms.DefaultSpec()
+			db, ic := newTestInitContext(t, map[string]snapshots.Snapshotter{"native": &testSnapshotter{}}, []*plugin.Registration{
+				newTestDiffPlugin("usable", testApplier{}, nil, platform),
+				{
+					Type: plugins.LeasePlugin,
+					ID:   "manager",
+					InitFn: func(*plugin.InitContext) (any, error) {
+						return stubLeaseManager{}, nil
+					},
+				},
+			})
+			metaReg := &plugin.Registration{
+				Type: plugins.MetadataPlugin,
+				ID:   "bolt",
+				InitFn: func(*plugin.InitContext) (any, error) {
+					return db, nil
+				},
+			}
+			require.NoError(t, ic.Plugins().Add(metaReg.Init(ic)))
+			cfg := defaultConfig()
+			cfg.UnpackConfiguration = []unpackConfiguration{
+				{Platform: platforms.Format(platform), Snapshotter: "native"},
+			}
+			ic.Config = cfg
+
+			inst, err := reg.InitFn(ic)
+			require.NoError(t, err)
+
+			checker, ok := inst.(interface {
+				SupportsUnpack(context.Context, ocispec.Platform, string) bool
+			})
+			require.True(t, ok, "local transfer service must expose SupportsUnpack")
+			assert.True(t, checker.SupportsUnpack(t.Context(), platform, "native"))
+			assert.False(t, checker.SupportsUnpack(t.Context(), platform, "other"))
+		})
+	})
+}
+
 func newTestInitContext(t *testing.T, snapshotters map[string]snapshots.Snapshotter, candidates []*plugin.Registration) (*metadata.DB, *plugin.InitContext) {
 	t.Helper()
 
@@ -343,4 +475,149 @@ type testApplier struct {
 
 type testSnapshotter struct {
 	snapshots.Snapshotter
+}
+
+func findLocalTransferRegistration(t *testing.T) plugin.Registration {
+	t.Helper()
+	for _, r := range registry.Graph(func(*plugin.Registration) bool { return false }) {
+		if r.Type == plugins.TransferPlugin && r.ID == "local" {
+			return r
+		}
+	}
+	t.Fatal("local transfer plugin registration not found")
+	return plugin.Registration{}
+}
+
+func newFullPluginInitContext(t *testing.T, cfg *transferConfig) *plugin.InitContext {
+	t.Helper()
+	db, ic := newTestInitContext(t, nil, []*plugin.Registration{
+		{
+			Type: plugins.LeasePlugin,
+			ID:   "manager",
+			InitFn: func(*plugin.InitContext) (any, error) {
+				return stubLeaseManager{}, nil
+			},
+		},
+	})
+	metaReg := &plugin.Registration{
+		Type: plugins.MetadataPlugin,
+		ID:   "bolt",
+		InitFn: func(*plugin.InitContext) (any, error) {
+			return db, nil
+		},
+	}
+	require.NoError(t, ic.Plugins().Add(metaReg.Init(ic)))
+	ic.Config = cfg
+	return ic
+}
+
+type stubLeaseManager struct {
+	leases.Manager
+}
+
+func (stubLeaseManager) Create(_ context.Context, _ ...leases.Opt) (leases.Lease, error) {
+	return leases.Lease{ID: "test-lease"}, nil
+}
+
+func (stubLeaseManager) Delete(_ context.Context, _ leases.Lease, _ ...leases.DeleteOpt) error {
+	return nil
+}
+
+func TestTransferPushDestinationPolicyNoPriorResolve(t *testing.T) {
+	var forbiddenHits atomic.Int32
+	forbiddenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		forbiddenHits.Add(1)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(forbiddenSrv.Close)
+
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodHead && strings.Contains(r.URL.Path, "/blobs/"):
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/blobs/uploads/"):
+			w.Header().Set("Location", forbiddenSrv.URL+"/upload/1")
+			w.WriteHeader(http.StatusAccepted)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(tlsSrv.Close)
+
+	hostsDir := t.TempDir()
+	defaultDir := filepath.Join(hostsDir, "_default")
+	require.NoError(t, os.MkdirAll(defaultDir, 0o755))
+
+	caPEM := pem.EncodeToMemory(&pem.Block{
+		Type:  "CERTIFICATE",
+		Bytes: tlsSrv.Certificate().Raw,
+	})
+	caPath := filepath.Join(defaultDir, "ca.pem")
+	require.NoError(t, os.WriteFile(caPath, caPEM, 0o600))
+
+	hostsTOML := fmt.Sprintf("server = %q\n\n[host.%q]\n  capabilities = [\"push\", \"pull\", \"resolve\"]\n  ca = %q\n",
+		tlsSrv.URL, tlsSrv.URL, caPath)
+	require.NoError(t, os.WriteFile(filepath.Join(defaultDir, "hosts.toml"), []byte(hostsTOML), 0o600))
+
+	cfg := defaultConfig()
+	cfg.UnpackConfiguration = []unpackConfiguration{}
+	ic := newFullPluginInitContext(t, cfg)
+
+	m, err := ic.GetSingle(plugins.MetadataPlugin)
+	require.NoError(t, err)
+	db := m.(*metadata.DB)
+
+	ctx := namespaces.WithNamespace(t.Context(), "test")
+
+	// Store a config blob and OCI manifest in the content and image stores.
+	configBytes := []byte(`{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[]}}`)
+	configDesc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageConfig,
+		Digest:    digest.FromBytes(configBytes),
+		Size:      int64(len(configBytes)),
+	}
+	require.NoError(t, content.WriteBlob(ctx, db.ContentStore(), "seed-config", bytes.NewReader(configBytes), configDesc))
+
+	manifest := ocispec.Manifest{
+		Versioned: specs.Versioned{SchemaVersion: 2},
+		MediaType: ocispec.MediaTypeImageManifest,
+		Config:    configDesc,
+	}
+	manifestBytes, err := json.Marshal(manifest)
+	require.NoError(t, err)
+	manifestDesc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageManifest,
+		Digest:    digest.FromBytes(manifestBytes),
+		Size:      int64(len(manifestBytes)),
+	}
+	require.NoError(t, content.WriteBlob(ctx, db.ContentStore(), "seed-manifest", bytes.NewReader(manifestBytes), manifestDesc,
+		content.WithLabels(map[string]string{
+			"containerd.io/gc.ref.content.0": configDesc.Digest.String(),
+		})))
+
+	regHost := strings.TrimPrefix(tlsSrv.URL, "https://")
+	imgRef := regHost + "/repo:latest"
+	_, err = metadata.NewImageStore(db).Create(ctx, images.Image{
+		Name:   imgRef,
+		Target: manifestDesc,
+	})
+	require.NoError(t, err)
+
+	reg := findLocalTransferRegistration(t)
+	inst, err := reg.InitFn(ic)
+	require.NoError(t, err)
+	tr, ok := inst.(ctransfer.Transferrer)
+	require.True(t, ok)
+	mode := netpolicy.ParseMode(ic.Meta.Exports[netpolicy.ExportKey])
+	require.Equal(t, netpolicy.ModeEnforce, mode)
+
+	ociReg, err := tregistry.NewOCIRegistry(netpolicy.WithMode(ctx, mode), imgRef, tregistry.WithHostDir(hostsDir))
+	require.NoError(t, err)
+
+	imgGetter := image.NewStore(imgRef)
+	err = tr.Transfer(ctx, imgGetter, ociReg)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, callscreen.ErrDenied)
+	assert.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+	assert.Equal(t, int32(0), forbiddenHits.Load())
 }

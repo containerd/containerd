@@ -33,6 +33,11 @@ type debugTransport struct {
 	writer    io.Writer
 }
 
+// Unwrap returns the underlying http.RoundTripper.
+func (t debugTransport) Unwrap() http.RoundTripper {
+	return t.transport
+}
+
 // RoundTrip dumps request/responses and executes the request using the underlying transport.
 func (t debugTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	in, err := httputil.DumpRequestOut(req, true)
@@ -104,6 +109,11 @@ func NewDebugClientTrace(ctx context.Context) *httptrace.ClientTrace {
 type traceTransport struct {
 	tracer    *httptrace.ClientTrace
 	transport http.RoundTripper
+}
+
+// Unwrap returns the underlying http.RoundTripper.
+func (t traceTransport) Unwrap() http.RoundTripper {
+	return t.transport
 }
 
 func (t traceTransport) RoundTrip(req *http.Request) (*http.Response, error) {

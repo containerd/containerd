@@ -23,16 +23,21 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/containerd/callscreen"
 	"github.com/containerd/console"
 	"github.com/containerd/containerd/v2/core/remotes"
 	"github.com/containerd/containerd/v2/core/remotes/docker"
 	"github.com/containerd/containerd/v2/core/remotes/docker/config"
 	"github.com/containerd/containerd/v2/core/transfer/registry"
 	"github.com/containerd/containerd/v2/pkg/httpdbg"
+	"github.com/containerd/log"
 	"github.com/urfave/cli/v3"
 )
 
@@ -106,9 +111,95 @@ func GetResolver(ctx context.Context, cmd *cli.Command) (remotes.Resolver, error
 		}
 	}
 
+	if !cmd.Bool("disable-local-destination-policy") {
+		type policyKey struct {
+			target      string
+			dialTimeout time.Duration
+		}
+		var (
+			policiesMu sync.Mutex
+			policies   = make(map[policyKey]*callscreen.Policy)
+		)
+		hostOptions.UpdateHostClient = func(info config.HostClientInfo, client *http.Client) error {
+			target := info.URL()
+			key := policyKey{target: target, dialTimeout: info.Dialer.Timeout}
+			policiesMu.Lock()
+			policy, ok := policies[key]
+			if !ok {
+				var err error
+				policy, err = callscreen.New(
+					callscreen.WithTarget(target),
+					callscreen.WithDialer(info.Dialer),
+					callscreen.OnDenial(logDestinationPolicyDenial),
+				)
+				if err != nil {
+					policiesMu.Unlock()
+					return err
+				}
+				policies[key] = policy
+			}
+			policiesMu.Unlock()
+
+			rt, err := policy.Wrap(client.Transport)
+			if err != nil {
+				return err
+			}
+			client.Transport = rt
+			return nil
+		}
+
+		descURLClient, err := newDescriptorURLClient()
+		if err != nil {
+			return nil, err
+		}
+		if cmd.Bool("http-dump") {
+			httpdbg.DumpRequests(ctx, descURLClient, nil)
+		}
+		options.DescriptorURLClient = descURLClient
+	}
+
 	options.Hosts = config.ConfigureHosts(ctx, hostOptions)
 
 	return docker.NewResolver(options), nil
+}
+
+func newDestinationPolicyDialer() *net.Dialer {
+	return &net.Dialer{
+		Timeout:       30 * time.Second,
+		KeepAlive:     30 * time.Second,
+		FallbackDelay: 300 * time.Millisecond,
+	}
+}
+
+func logDestinationPolicyDenial(ctx context.Context, d *callscreen.Denial) {
+	fields := log.Fields{
+		"reason": d.Reason.String(),
+	}
+	if d.Addr.IsValid() {
+		fields["addr"] = d.Addr.String()
+	}
+	if d.Port != 0 {
+		fields["port"] = d.Port
+	}
+	if d.Class != 0 {
+		fields["class"] = d.Class.String()
+	}
+	log.G(ctx).WithFields(fields).Warn("destination policy: " + d.Error())
+}
+
+func newDescriptorURLClient() (*http.Client, error) {
+	policy, err := callscreen.New(
+		callscreen.WithDialer(newDestinationPolicyDialer()),
+		callscreen.OnDenial(logDestinationPolicyDenial),
+	)
+	if err != nil {
+		return nil, err
+	}
+	rt, err := policy.Wrap(docker.DefaultHTTPTransport(nil))
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{Transport: rt}, nil
 }
 
 func resolverDefaultTLS(cmd *cli.Command) (*tls.Config, error) {
