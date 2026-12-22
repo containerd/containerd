@@ -29,6 +29,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -149,7 +150,7 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 		if explicitTLSFromHost {
 			key.tls = fmt.Sprintf("%#v %#v", host.caCerts, host.clientPairs)
 			if host.skipVerify != nil {
-				key.tls += fmt.Sprint(*host.skipVerify)
+				key.tls += strconv.FormatBool(*host.skipVerify)
 			}
 		}
 
