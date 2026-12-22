@@ -123,6 +123,7 @@ func TestLayerSnapshotLabels(t *testing.T) {
 	got := layerSnapshotLabels(map[string]string{
 		snapshots.LabelSnapshotUIDMapping: "0:1000:1",
 		snapshots.LabelSnapshotGIDMapping: "0:1000:1",
+		snapshots.LabelSnapshotDiffID:     "sha256:ef01",
 		"containerd.io/snapshot/remote":   "keep",
 		"unrelated":                       "drop",
 	})
@@ -132,6 +133,9 @@ func TestLayerSnapshotLabels(t *testing.T) {
 	}
 	if _, ok := got[snapshots.LabelSnapshotGIDMapping]; ok {
 		t.Errorf("gid mapping label from image annotations must be dropped, got %q", got[snapshots.LabelSnapshotGIDMapping])
+	}
+	if _, ok := got[snapshots.LabelSnapshotDiffID]; ok {
+		t.Error("diff id label from image annotations must be dropped")
 	}
 	if got["containerd.io/snapshot/remote"] != "keep" {
 		t.Errorf("inherited snapshot label must be preserved, got %q", got["containerd.io/snapshot/remote"])
@@ -377,7 +381,7 @@ func unpackStaged(t *testing.T, nLayers int, opts ...UnpackerOpt) (*stagedSnapsh
 		return nil, nil
 	})
 
-	require.NoError(t, u.unpack(fetch, config, layers))
+	require.NoError(t, u.unpack(fetch, ocispec.Descriptor{}, config, layers))
 	return sn, chainIDs
 }
 
@@ -464,7 +468,7 @@ func TestUnpackParallelPrepareError(t *testing.T) {
 		return nil, nil
 	})
 
-	err = u.unpack(fetch, config, layers)
+	err = u.unpack(fetch, ocispec.Descriptor{}, config, layers)
 	require.ErrorIs(t, err, errPrepareFailed)
 
 	// The launch loop stops at the failing layer: the third one is never

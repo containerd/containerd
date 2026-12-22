@@ -33,7 +33,6 @@ import (
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
 	"github.com/opencontainers/go-digest"
-	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/semaphore"
@@ -210,17 +209,15 @@ func NewUnpacker(ctx context.Context, cs content.Store, opts ...UnpackerOpt) (*U
 func (u *Unpacker) Unpack(h images.Handler) images.Handler {
 	var (
 		lock sync.Mutex
-		// Maps a config's digest to the layer descriptors of each manifest
-		// that names it, one slice per manifest. Layers cannot be unpacked
-		// until the diffIDs are known from the config. Manifests can share a
-		// config (compression variants of one image have identical diffIDs
-		// and so identical configs), which is why one digest can hold the
-		// layers of several manifests.
-		queuedLayers = map[digest.Digest][][]ocispec.Descriptor{}
-		// Maps a config's digest to the layer descriptors selected for unpack.
-		// Once these layers are queued for fetch, the value is set to nil. The key
-		// remains to prevent scheduling another unpack.
-		unpackedLayers = map[digest.Digest][]ocispec.Descriptor{}
+		// Maps a config's digest to each manifest that names it, with the
+		// manifest's layer descriptors. Layers cannot be unpacked until the
+		// diffIDs are known from the config. Manifests can share a config
+		// (compression variants of one image have identical diffIDs and so
+		// identical configs), which is why one digest can hold several
+		// manifests.
+		queuedLayers = map[digest.Digest][]queuedManifest{}
+		// Tracks, for each config's digest, the manifests seen with it.
+		sharedConfigs = map[digest.Digest]*sharedConfig{}
 		// Counts every reference the handler sees, queued layers included,
 		// against the reference cap. Dispatch does not see the queued layers.
 		referenceCount atomic.Int64
@@ -282,7 +279,7 @@ func (u *Unpacker) Unpack(h images.Handler) images.Handler {
 				span.SetAttributes(
 					tracing.Attribute("descriptor.child."+strconv.Itoa(i), []string{child.MediaType, child.Digest.String()}),
 				)
-				if images.IsLayerType(child.MediaType) || layerTypes[child.MediaType] {
+				if images.IsRootFSLayer(child) || layerTypes[child.MediaType] {
 					manifestLayers = append(manifestLayers, child)
 					continue
 				}
@@ -304,45 +301,69 @@ func (u *Unpacker) Unpack(h images.Handler) images.Handler {
 
 			lock.Lock()
 			for _, config := range configs {
-				queuedLayers[config] = append(queuedLayers[config], manifestLayers)
+				queuedLayers[config] = append(queuedLayers[config], queuedManifest{desc, manifestLayers})
 			}
 			lock.Unlock()
 
 			children = nonLayers
 		} else if images.IsConfigType(desc.MediaType) || configTypes[desc.MediaType] {
 			lock.Lock()
-			queued := queuedLayers[desc.Digest]
-			delete(queuedLayers, desc.Digest)
-			// Because manifests that share the same config unpack to the same
-			// snapshot chain, we only need to unpack the layers for one
-			// manifest. The layers for any remaining manifests sharing that
-			// config are still fetched to ensure they make it in the content
-			// store.
-			var first []ocispec.Descriptor
-			unpacked, ok := unpackedLayers[desc.Digest]
-			if !ok && len(queued) > 0 {
-				first, queued = queued[0], queued[1:]
-				unpacked = first
-				unpackedLayers[desc.Digest] = first
+			sc := sharedConfigs[desc.Digest]
+			if sc == nil {
+				sc = &sharedConfig{}
+				sharedConfigs[desc.Digest] = sc
 			}
-			// Unpack may skip fetching layers whose snapshots already exist.
-			// If another manifest shares this config, explicitly fetch the first
-			// manifest's layers too so every manifest's blobs reach the content
-			// store. For a config used by only one manifest, leave fetching to
-			// unpack. The unpacked manifest's layers go first. When unpack
-			// fetches them itself, it shares this limiter and waits for each.
-			if len(queued) > 0 && len(unpacked) > 0 {
-				queued = slices.Insert(queued, 0, unpacked)
-				unpackedLayers[desc.Digest] = nil
+			// Because manifests that use the legacy ChainID and share the
+			// same config unpack to the same snapshot chain, we only need to
+			// unpack the layers for one of them. The layers for any remaining manifests sharing
+			// that config are still fetched to ensure they make it in the
+			// content store.
+			//
+			// The config of an image that uses the EROFS image layer format
+			// specification does not identify its layers, so each such
+			// manifest is unpacked.
+			var unpacks, queued []queuedManifest
+			for _, q := range queuedLayers[desc.Digest] {
+				sc.manifests++
+				chainIDs := images.UseLegacyChainID(q.layers)
+				if chainIDs && sc.chainIDsUnpacked {
+					queued = append(queued, q)
+					continue
+				}
+				if chainIDs {
+					sc.chainIDsUnpacked = true
+				}
+				unpacks = append(unpacks, q)
+				sc.unfetched = append(sc.unfetched, q.layers)
+			}
+			delete(queuedLayers, desc.Digest)
+			// Unpack may skip fetching layers whose snapshots already exist,
+			// and manifests sharing a config may share snapshots. If another
+			// manifest shares this config, explicitly fetch the layers of the
+			// unpacked manifests too so every manifest's blobs reach the
+			// content store. For a config used by only one manifest, leave
+			// fetching to unpack. The unpacked manifests' layers go first.
+			// When unpack fetches them itself, it shares this limiter and
+			// waits for each.
+			if sc.manifests > 1 {
+				unfetched := make([]queuedManifest, 0, len(sc.unfetched)+len(queued))
+				for _, layers := range sc.unfetched {
+					unfetched = append(unfetched, queuedManifest{layers: layers})
+				}
+				queued = append(unfetched, queued...)
+				sc.unfetched = nil
 			}
 			lock.Unlock()
-			if len(first) > 0 {
+			for _, q := range unpacks {
 				u.eg.Go(func() error {
-					return u.unpack(h, desc, first)
+					return u.unpack(h, q.desc, desc, q.layers)
 				})
 			}
 			if len(queued) > 0 {
-				layers := slices.Concat(queued...)
+				var layers []ocispec.Descriptor
+				for _, q := range queued {
+					layers = append(layers, q.layers...)
+				}
 				u.eg.Go(func() error {
 					return u.fetch(u.ctx, h, layers, nil)
 				})
@@ -373,6 +394,24 @@ type unpackConfig struct {
 	RootFS ocispec.RootFS `json:"rootfs"`
 }
 
+// sharedConfig tracks the manifests seen with one config.
+type sharedConfig struct {
+	// manifests is the number of manifests with layers seen with the config.
+	manifests int
+	// chainIDsUnpacked is set once a manifest using the legacy ChainID is
+	// scheduled for unpack, to prevent scheduling another one.
+	chainIDsUnpacked bool
+	// unfetched holds the layers of the manifests scheduled for unpack whose
+	// fetch is so far left to unpack.
+	unfetched [][]ocispec.Descriptor
+}
+
+// queuedManifest is a manifest waiting for its config, with its layers.
+type queuedManifest struct {
+	desc   ocispec.Descriptor
+	layers []ocispec.Descriptor
+}
+
 type unpackStatus struct {
 	err     error
 	desc    ocispec.Descriptor
@@ -384,7 +423,7 @@ type unpackStatus struct {
 // layerSnapshotLabels filters out containerd.io/snapshot/uidmapping and
 // .../gidmapping annotations from the (untrusted) image manifest to prevent
 // snapshotters from incorrectly chowning the extracted layer to the supplied
-// mapped host uid/gid.
+// mapped host uid/gid. The unpacker alone sets the diff ID label.
 func layerSnapshotLabels(annotations map[string]string) map[string]string {
 	labels := snapshots.FilterInheritedLabels(annotations)
 	if labels == nil {
@@ -392,11 +431,27 @@ func layerSnapshotLabels(annotations map[string]string) map[string]string {
 	}
 	delete(labels, snapshots.LabelSnapshotUIDMapping)
 	delete(labels, snapshots.LabelSnapshotGIDMapping)
+	delete(labels, snapshots.LabelSnapshotDiffID)
 	return labels
+}
+
+// isComposedLayer returns true if a layer is applied into the snapshot of the
+// layer after it: an EROFS device or overlay-data layer.
+func isComposedLayer(desc ocispec.Descriptor) bool {
+	role := desc.Annotations[images.AnnotationErofsRole]
+	return role == images.ErofsRoleDevice || role == images.ErofsRoleOverlayData
+}
+
+// setsUncompressedLabel returns false for an EROFS device layer. A device may
+// be applied as it is stored, while the uncompressed label of its blob is the
+// DiffID of any tar layer with the same digest.
+func setsUncompressedLabel(desc ocispec.Descriptor) bool {
+	return desc.Annotations[images.AnnotationErofsRole] != images.ErofsRoleDevice
 }
 
 func (u *Unpacker) unpack(
 	h images.Handler,
+	manifest ocispec.Descriptor,
 	config ocispec.Descriptor,
 	layers []ocispec.Descriptor,
 ) error {
@@ -414,9 +469,9 @@ func (u *Unpacker) unpack(
 		return fmt.Errorf("unmarshal image config: %w", err)
 	}
 
-	diffIDs := i.RootFS.DiffIDs
-	if len(layers) != len(diffIDs) {
-		return fmt.Errorf("number of layers and diffIDs don't match: %d != %d", len(layers), len(diffIDs))
+	plan, err := planSnapshots(layers, i.RootFS.DiffIDs)
+	if err != nil {
+		return err
 	}
 
 	// TODO: Support multiple unpacks rather than just first match
@@ -486,11 +541,16 @@ func (u *Unpacker) unpack(
 		// Each extraction still waits only for its own layer's download.
 		startFetch(0)
 	}
-
-	// pre-calculate chain ids for each layer
-	chainIDs := make([]digest.Digest, len(diffIDs))
-	copy(chainIDs, diffIDs)
-	chainIDs = identity.ChainIDs(chainIDs)
+	waitFetch := func(i int) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-fetchDone:
+			return fetchErr
+		case <-fetchC[i-fetchOffset]:
+			return nil
+		}
+	}
 
 	topHalf := func(i int, desc ocispec.Descriptor, span *tracing.Span, startAt time.Time) (<-chan *unpackStatus, error) {
 		var (
@@ -498,10 +558,11 @@ func (u *Unpacker) unpack(
 			parent  string
 			chainID string
 		)
-		if i > 0 && !parallel {
-			parent = chainIDs[i-1].String()
+		parentChainID := plan.parents[i]
+		if parentChainID != "" && !parallel {
+			parent = parentChainID
 		}
-		chainID = chainIDs[i].String()
+		chainID = plan.names[i]
 
 		unlock, err := u.lockSnChainID(ctx, chainID, unpack.SnapshotterKey)
 		if err != nil {
@@ -516,9 +577,11 @@ func (u *Unpacker) unpack(
 		// inherits a filtered set of annotations which are provided as snapshot labels
 		snapshotLabels := layerSnapshotLabels(desc.Annotations)
 		snapshotLabels[snapshots.LabelSnapshotRef] = chainID
-		snapshotLabels[snapshots.LabelSnapshotDiffID] = diffIDs[i].String()
-		if i > 0 {
-			snapshotLabels[labelSnapshotParent] = chainIDs[i-1].String()
+		if diffID := plan.diffIDs[i]; diffID != "" {
+			snapshotLabels[snapshots.LabelSnapshotDiffID] = diffID.String()
+		}
+		if parentChainID != "" {
+			snapshotLabels[labelSnapshotParent] = parentChainID
 		}
 
 		var (
@@ -529,6 +592,10 @@ func (u *Unpacker) unpack(
 			// write into its shared backing array from multiple goroutines.
 			opts   = append(slices.Clone(unpack.SnapshotOpts), snapshots.WithLabels(snapshotLabels))
 			staged bool
+			// applied are the layers applied into this snapshot, in order.
+			applied = append(slices.Clone(plan.composed[i]), i)
+			// uncompressed are the digests the applier calculated for them.
+			uncompressed = make([]digest.Digest, len(applied))
 		)
 
 		for try := 1; try <= 3; try++ {
@@ -583,8 +650,8 @@ func (u *Unpacker) unpack(
 				return nil
 			}
 
-			if i > 0 && parallel {
-				opts = append(opts, snapshots.WithParent(chainIDs[i-1].String()))
+			if parallel && parentChainID != "" {
+				opts = append(opts, snapshots.WithParent(parentChainID))
 			}
 			if err := sn.Commit(ctx, chainID, key, opts...); err != nil {
 				cleanup.Do(ctx, abort)
@@ -601,14 +668,19 @@ func (u *Unpacker) unpack(
 
 			// Set the uncompressed label after the uncompressed
 			// digest has been verified through apply.
-			cinfo := content.Info{
-				Digest: desc.Digest,
-				Labels: map[string]string{
-					labels.LabelUncompressed: diffIDs[i].String(),
-				},
-			}
-			if _, err := cs.Update(ctx, cinfo, "labels."+labels.LabelUncompressed); err != nil {
-				return err
+			for k, j := range applied {
+				if !setsUncompressedLabel(layers[j]) {
+					continue
+				}
+				cinfo := content.Info{
+					Digest: layers[j].Digest,
+					Labels: map[string]string{
+						labels.LabelUncompressed: uncompressed[k].String(),
+					},
+				}
+				if _, err := cs.Update(ctx, cinfo, "labels."+labels.LabelUncompressed); err != nil {
+					return err
+				}
 			}
 			return nil
 		}
@@ -628,7 +700,7 @@ func (u *Unpacker) unpack(
 			return resCh, nil
 		}
 
-		startFetch(i)
+		startFetch(plan.groupStart[i])
 
 		if err = u.acquire(ctx, u.unpackLimiter); err != nil {
 			cleanup.Do(ctx, abort)
@@ -649,17 +721,12 @@ func (u *Unpacker) unpack(
 				bottomF: commitF,
 			}
 
-			select {
-			case <-ctx.Done():
-				status.err = ctx.Err()
-			case <-fetchDone:
-				status.err = fetchErr
-			case <-fetchC[i-fetchOffset]:
-			}
-			if status.err != nil {
-				cleanup.Do(ctx, abort)
-				resCh <- status
-				return
+			for _, j := range applied {
+				if status.err = waitFetch(j); status.err != nil {
+					cleanup.Do(ctx, abort)
+					resCh <- status
+					return
+				}
 			}
 
 			// In case of parallel unpack, the parent snapshot isn't provided to the snapshotter.
@@ -667,23 +734,27 @@ func (u *Unpacker) unpack(
 			// to overlay mounts for the applier to perform whiteout conversion correctly.
 			// TODO: this is a temporary workaround until #13053 lands.
 			// See: https://github.com/containerd/containerd/issues/13030
-			if i > 0 && parallel && unpack.SnapshotterKey == "overlayfs" {
+			if parentChainID != "" && parallel && unpack.SnapshotterKey == "overlayfs" {
 				mounts = bindToOverlay(mounts)
 			}
 
-			diff, err := a.Apply(ctx, desc, mounts, unpack.ApplyOpts...)
-			if err != nil {
-				cleanup.Do(ctx, abort)
-				status.err = fmt.Errorf("failed to extract layer (%s %s) to %s as %q: %w", desc.MediaType, desc.Digest, unpack.SnapshotterKey, key, err)
-				resCh <- status
-				return
-			}
+			for k, j := range applied {
+				l := layers[j]
+				diff, err := a.Apply(ctx, l, mounts, unpack.ApplyOpts...)
+				if err != nil {
+					cleanup.Do(ctx, abort)
+					status.err = fmt.Errorf("failed to extract layer (%s %s) to %s as %q: %w", l.MediaType, l.Digest, unpack.SnapshotterKey, key, err)
+					resCh <- status
+					return
+				}
 
-			if diff.Digest != diffIDs[i] {
-				cleanup.Do(ctx, abort)
-				status.err = fmt.Errorf("wrong diff id %q calculated on extraction %q, desc %q", diff.Digest, diffIDs[i], desc.Digest)
-				resCh <- status
-				return
+				if verify := plan.verify[j]; verify != "" && diff.Digest != verify {
+					cleanup.Do(ctx, abort)
+					status.err = fmt.Errorf("wrong layer id %q calculated on extraction %q, desc %q", diff.Digest, verify, l.Digest)
+					resCh <- status
+					return
+				}
+				uncompressed[k] = diff.Digest
 			}
 
 			resCh <- status
@@ -718,9 +789,26 @@ func (u *Unpacker) unpack(
 	var (
 		statusChans []<-chan *unpackStatus
 		topErr      error
+		skipped     []int
 	)
 
 	for i, desc := range layers {
+		if isUnusedChunkIndex(desc) {
+			// This layer contributes no content and gets no snapshot (see
+			// planSnapshots), but its blob must still be persisted,
+			// for a future consumer that does understand it (e.g. a chunk
+			// store) and so that this image remains fully pushable and
+			// exportable. It is fetched with the other layers and waited on
+			// once every layer has been unpacked.
+			startFetch(plan.groupStart[i])
+			skipped = append(skipped, i)
+			continue
+		}
+		if isComposedLayer(desc) {
+			// Fetched and applied with the layer after it.
+			continue
+		}
+
 		_, layerSpan := tracing.StartSpan(ctx, tracing.Name(unpackSpanPrefix, "unpackLayer"))
 		unpackLayerStart := time.Now()
 		layerSpan.SetAttributes(
@@ -769,6 +857,12 @@ func (u *Unpacker) unpack(
 		}
 	}
 
+	for _, i := range skipped {
+		if err := waitFetch(i); err != nil {
+			return err
+		}
+	}
+
 	// In fetch-all mode, existing snapshots have no extraction waiting for downloads.
 	// Include those downloads and their errors in the unpack result.
 	if u.fetchAll && fetchDone != nil {
@@ -779,11 +873,19 @@ func (u *Unpacker) unpack(
 	}
 
 	var chainID string
-	if len(chainIDs) > 0 {
-		chainID = chainIDs[len(chainIDs)-1].String()
+	if len(layers) > 0 {
+		chainID = plan.names[len(layers)-1]
+	}
+	// The configuration of an image that uses the EROFS image layer format
+	// specification does not identify its layers, so the image's manifest
+	// references the snapshot. Another manifest with the same configuration
+	// can reference another snapshot.
+	ref := config
+	if !images.UseLegacyChainID(layers) {
+		ref = manifest
 	}
 	cinfo := content.Info{
-		Digest: config.Digest,
+		Digest: ref.Digest,
 		Labels: map[string]string{
 			"containerd.io/gc.ref.snapshot." + unpack.SnapshotterKey: chainID,
 		},
@@ -793,6 +895,7 @@ func (u *Unpacker) unpack(
 		return err
 	}
 	log.G(ctx).WithFields(log.Fields{
+		"manifest": manifest.Digest,
 		"config":   config.Digest,
 		"chainID":  chainID,
 		"parallel": parallel,
