@@ -25,7 +25,9 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/identity"
@@ -37,6 +39,7 @@ import (
 	"github.com/containerd/containerd/v2/core/diff"
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/images/imagetest"
+	"github.com/containerd/containerd/v2/core/internal/traversal"
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/remotes"
 	"github.com/containerd/containerd/v2/core/remotes/docker"
@@ -482,6 +485,39 @@ func manifestDesc(id string) ocispec.Descriptor {
 	return ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest.FromString(id), Size: 1}
 }
 
+func configDesc(cs imagetest.ContentStore, diffIDs ...digest.Digest) ocispec.Descriptor {
+	return cs.JSONObject(ocispec.MediaTypeImageConfig, ocispec.Image{
+		Platform: ocispec.Platform{OS: "linux", Architecture: "amd64"},
+		RootFS:   ocispec.RootFS{Type: "layers", DiffIDs: diffIDs},
+	}).Descriptor
+}
+
+// sharedConfigImage returns the children of manifests that all name config,
+// each with layersPerManifest distinct layers, and the manifests in order.
+func sharedConfigImage(config ocispec.Descriptor, manifests, layersPerManifest int) (children map[digest.Digest][]ocispec.Descriptor, order []ocispec.Descriptor) {
+	children = map[digest.Digest][]ocispec.Descriptor{}
+	for m := range manifests {
+		manifest := manifestDesc(fmt.Sprintf("manifest-%d", m))
+		layers := []ocispec.Descriptor{config}
+		for i := range layersPerManifest {
+			layers = append(layers, layerDesc(fmt.Sprintf("layer-%d-%d", m, i)))
+		}
+		children[manifest.Digest] = layers
+		order = append(order, manifest)
+	}
+	return children, order
+}
+
+func newSkippingUnpacker(ctx context.Context, t *testing.T, cs imagetest.ContentStore, opts ...UnpackerOpt) *Unpacker {
+	t.Helper()
+	u, err := NewUnpacker(ctx, cs.Store, append(opts, WithUnpackPlatform(Platform{
+		Snapshotter: alreadyExistsSnapshotter{},
+		Applier:     failApplier{t},
+	}))...)
+	require.NoError(t, err)
+	return u
+}
+
 // alreadyExistsSnapshotter answers every Prepare with AlreadyExists and finds
 // the chain in Stat, so unpack skips each layer without fetching it.
 type alreadyExistsSnapshotter struct{ snapshots.Snapshotter }
@@ -582,6 +618,260 @@ func TestUnpackConfigSharingManifests(t *testing.T) {
 			assert.Equal(t, tc.wantUnpacks, res.Unpacks)
 		})
 	}
+}
+
+// TestUnpackReferenceLimit verifies that the unpack handler counts every
+// child the wrapped handler returns, queued layers included, and every
+// extra copy of the layers queued under a second config.
+func TestUnpackReferenceLimit(t *testing.T) {
+	ctx := context.Background()
+	cs := imagetest.NewContentStore(ctx, t)
+
+	manifest := manifestDesc("manifest")
+
+	for _, tc := range []struct {
+		name            string
+		configs, layers int
+		visits          int
+		wantErr         error
+	}{
+		{
+			name:    "one manifest at the limit",
+			configs: 1,
+			layers:  traversal.MaxReferences - 1,
+			visits:  1,
+		},
+		{
+			name:    "one manifest over the limit",
+			configs: 1,
+			layers:  traversal.MaxReferences,
+			visits:  1,
+			wantErr: errdefs.ErrResourceExhausted,
+		},
+		{
+			name:    "visits accumulate",
+			configs: 1,
+			layers:  traversal.MaxReferences/2 - 1,
+			visits:  3,
+			wantErr: errdefs.ErrResourceExhausted,
+		},
+		{
+			// The children are within the cap. The layers queued a second
+			// time exceed it.
+			name:    "layers queued under each config",
+			configs: 2,
+			layers:  traversal.MaxReferences / 2,
+			visits:  1,
+			wantErr: errdefs.ErrResourceExhausted,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var children []ocispec.Descriptor
+			for i := range tc.configs {
+				children = append(children, ocispec.Descriptor{MediaType: ocispec.MediaTypeImageConfig, Digest: digest.FromString(fmt.Sprintf("config-%d", i)), Size: 1})
+			}
+			for i := range tc.layers {
+				children = append(children, layerDesc(fmt.Sprintf("layer-%d", i)))
+			}
+			h := images.HandlerFunc(func(context.Context, ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+				return children, nil
+			})
+
+			u := newSkippingUnpacker(ctx, t, cs)
+			wrapped := u.Unpack(h)
+			for range tc.visits - 1 {
+				_, err := wrapped.Handle(ctx, manifest)
+				require.NoError(t, err)
+			}
+			_, err := wrapped.Handle(ctx, manifest)
+			if tc.wantErr == nil {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, tc.wantErr)
+			}
+
+			_, err = u.Wait()
+			require.NoError(t, err)
+		})
+	}
+}
+
+// TestUnpackDispatchReferenceLimit verifies that Dispatch with the unpack
+// handler reaches the reference cap on the same image as Dispatch without
+// it, although the unpack handler queues the layers instead of returning
+// them.
+func TestUnpackDispatchReferenceLimit(t *testing.T) {
+	ctx := context.Background()
+	cs := imagetest.NewContentStore(ctx, t)
+
+	// Without unpack, Dispatch admits 1 index, 4,000 manifests, and 8,000
+	// configs and layers: 12,001 references. With the layers queued, it
+	// admits only 8,001.
+	const manifests = 4_000
+
+	config := configDesc(cs, digest.FromString("diff"))
+	index := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageIndex, Digest: digest.FromString("index"), Size: 1}
+	children, order := sharedConfigImage(config, manifests, 1)
+	children[index.Digest] = order
+	h := images.HandlerFunc(func(_ context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+		return children[desc.Digest], nil
+	})
+
+	require.ErrorIs(t, images.Dispatch(ctx, h, nil, index), errdefs.ErrResourceExhausted)
+
+	u := newSkippingUnpacker(ctx, t, cs)
+	err := images.Dispatch(ctx, u.Unpack(h), nil, index)
+	require.ErrorIs(t, err, errdefs.ErrResourceExhausted)
+
+	_, err = u.Wait()
+	require.NoError(t, err)
+}
+
+// TestUnpackFetchConcurrencyLimit verifies that the unpacker's concurrent
+// layer fetches stay within its limiter's capacity however many manifests
+// share the config.
+func TestUnpackFetchConcurrencyLimit(t *testing.T) {
+	ctx := context.Background()
+	cs := imagetest.NewContentStore(ctx, t)
+
+	// Together the manifests carry more layers than the default capacity.
+	const manifests, layersPerManifest = 4, 20
+
+	config := configDesc(cs, generateRandomDiffIDs(t, layersPerManifest)...)
+	children, order := sharedConfigImage(config, manifests, layersPerManifest)
+
+	for _, tc := range []struct {
+		name string
+		opts []UnpackerOpt
+		want int64
+	}{
+		{
+			name: "default",
+			want: traversal.DefaultMaxConcurrency,
+		},
+		{
+			name: "nil limiter keeps the default",
+			opts: []UnpackerOpt{WithLimiter(nil)},
+			want: traversal.DefaultMaxConcurrency,
+		},
+		{
+			name: "limiter",
+			opts: []UnpackerOpt{WithLimiter(semaphore.NewWeighted(4))},
+			want: 4,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				inFlight atomic.Int64
+				exceeded atomic.Bool
+				fetched  atomic.Int64
+				release  = make(chan struct{})
+			)
+			// Every layer fetch blocks until released. The fetches in flight
+			// then reach the capacity.
+			h := images.HandlerFunc(func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+				if images.IsLayerType(desc.MediaType) {
+					fetched.Add(1)
+					if inFlight.Add(1) > tc.want {
+						exceeded.Store(true)
+					}
+					defer inFlight.Add(-1)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				return children[desc.Digest], nil
+			})
+
+			u := newSkippingUnpacker(ctx, t, cs, tc.opts...)
+			wrapped := u.Unpack(h)
+			for _, desc := range append(order, config) {
+				_, err := wrapped.Handle(ctx, desc)
+				require.NoError(t, err)
+			}
+
+			require.Eventually(t, func() bool { return inFlight.Load() >= tc.want }, 5*time.Second, time.Millisecond)
+
+			close(release)
+			_, err := u.Wait()
+			require.NoError(t, err)
+			assert.False(t, exceeded.Load(), "fetches in flight exceeded the capacity")
+			assert.Equal(t, int64(manifests*layersPerManifest), fetched.Load())
+		})
+	}
+}
+
+// acquireOverlapLimiter records whether two callers were ever in Acquire at
+// once.
+type acquireOverlapLimiter struct {
+	*semaphore.Weighted
+	acquiring  atomic.Int64
+	overlapped atomic.Bool
+}
+
+func (l *acquireOverlapLimiter) Acquire(ctx context.Context, n int64) error {
+	if l.acquiring.Add(1) > 1 {
+		l.overlapped.Store(true)
+	}
+	defer l.acquiring.Add(-1)
+	return l.Weighted.Acquire(ctx, n)
+}
+
+// TestUnpackFetchesConfigSharingLayersTogether verifies that the layers of
+// every manifest sharing a config are fetched from one call, the unpacked
+// manifest's layers first.
+func TestUnpackFetchesConfigSharingLayersTogether(t *testing.T) {
+	ctx := context.Background()
+	cs := imagetest.NewContentStore(ctx, t)
+
+	const manifests = 100
+
+	config := configDesc(cs, digest.FromString("diff"))
+	children, order := sharedConfigImage(config, manifests, 1)
+
+	var (
+		release = make(chan struct{})
+		mu      sync.Mutex
+		fetched []digest.Digest
+	)
+	// The limiter has capacity 1. The first layer fetch holds it until
+	// released. Every later fetch waits in Acquire.
+	h := images.HandlerFunc(func(ctx context.Context, desc ocispec.Descriptor) ([]ocispec.Descriptor, error) {
+		if images.IsLayerType(desc.MediaType) {
+			mu.Lock()
+			fetched = append(fetched, desc.Digest)
+			mu.Unlock()
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return children[desc.Digest], nil
+	})
+
+	limiter := &acquireOverlapLimiter{Weighted: semaphore.NewWeighted(1)}
+	u := newSkippingUnpacker(ctx, t, cs, WithLimiter(limiter))
+	wrapped := u.Unpack(h)
+	for _, desc := range append(order, config) {
+		_, err := wrapped.Handle(ctx, desc)
+		require.NoError(t, err)
+	}
+
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(fetched) == 1
+	}, 5*time.Second, time.Millisecond)
+
+	close(release)
+	_, err := u.Wait()
+	require.NoError(t, err)
+	assert.False(t, limiter.overlapped.Load(), "two callers waited on the limiter at once")
+	require.Len(t, fetched, manifests)
+	assert.Equal(t, layerDesc("layer-0-0").Digest, fetched[0], "unpacked manifest's layer fetched first")
 }
 
 // TestPullFetchesLayersOfEveryConfigSharingManifest verifies that a pull
