@@ -50,11 +50,31 @@ message TransferOptions {
 
 ### Local containerd daemon support
 
-containerd has a single built in transfer plugin which implements most basic transfer operations. The local plugin can be configured the same way as other containerd plugins
+containerd has a single built in transfer plugin which implements most basic
+transfer operations. The local plugin can be configured under
+`[plugins."io.containerd.transfer.v1.local"]` in the containerd daemon
+configuration.
+
+#### `enforce_destination_policy`
+
+Enforces the destination policy on outbound registry HTTP requests for daemon
+transfer-service operations (including CRI transfer-service pulls and
+`ctr images pull` / `ctr images push` without `--local`). Defaults to `true`.
+Setting `enforce_destination_policy = false` selects report-only mode, which
+logs warnings and allows requests to proceed. Local CRI image pulls
+(`use_local_image_pull = true` or legacy fallback) use
+`[plugins."io.containerd.cri.v1.images"].enforce_local_pull_destination_policy`.
+
+See [`docs/destination-policy.md`](./destination-policy.md) for
+destination policy rules, error mapping, proxy handling, and affected
+topologies.
+
+```toml
+[plugins."io.containerd.transfer.v1.local"]
+  enforce_destination_policy = true
 ```
-[plugins]
-[plugins."io.containerd.transfer.v1"]
-```
+
+#### `sync_fs`
 
 Set `sync_fs` to request that the layer applier sync extracted files to the
 underlying filesystem before each unpacked snapshot is committed. This applies

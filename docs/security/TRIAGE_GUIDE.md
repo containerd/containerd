@@ -51,6 +51,7 @@ When assessing incoming security reports, containerd maintainers follow the arch
 *   **Stack Escape Reports:** Escapes originating from flaws in `runc` or the Linux kernel are referred upstream and closed as **TCB dependencies**.
 *   **Third-Party Plugin Reports:** Flaws in CNI or NRI plugins are referred to their respective plugin maintainers, as all plugins run inside the TCB.
 *   **Error Leakage Reports:** Registry token or credential leaks inside error messages are triaged as **Hardening opportunities**, not vulnerabilities.
+*   **Registry Server-Side Request Forgery (SSRF) Reports:** A report is in scope when a registry response or image content makes the daemon or `ctr`, with the destination policy enforced, downgrade from `https` to `http` or connect to a destination the policy denies. These are **Non-Vulnerabilities**: connecting to the registry named in the image reference, whatever its address; following redirects and token endpoints on public addresses or on the same kind of address as that registry; requests made with `enforce_destination_policy = false`, `enforce_local_pull_destination_policy = false`, or `ctr --disable-local-destination-policy`; the destination address of requests sent through a configured proxy; and requests by other programs that import containerd's Go packages.
 
 ## 3. CVSS Scoring Stance
 
