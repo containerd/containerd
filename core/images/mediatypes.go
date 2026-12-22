@@ -59,8 +59,18 @@ const (
 	MediaTypeImageLayerEncrypted     = ocispec.MediaTypeImageLayer + "+encrypted"
 	MediaTypeImageLayerGzipEncrypted = ocispec.MediaTypeImageLayerGzip + "+encrypted"
 
-	// EROFS media type
-	MediaTypeErofsLayer = "application/vnd.erofs.layer.v1"
+	// EROFS media types.
+	//
+	// MediaTypeErofsLayer is containerd's own EROFS layer media type, which
+	// predates the EROFS image layer format specification and is kept for
+	// images produced by earlier releases. MediaTypeErofs and MediaTypeErofsChunkIndex are
+	// defined by the EROFS image layer format specification
+	// (https://github.com/erofs/erofs-image-spec); both MediaTypeErofsLayer
+	// and MediaTypeErofs support an optional "+zstd" suffix for a
+	// zstd-compressed layer.
+	MediaTypeErofsLayer      = "application/vnd.erofs.layer.v1"
+	MediaTypeErofs           = "application/vnd.erofs"
+	MediaTypeErofsChunkIndex = "application/vnd.erofs.chunk-index.v1"
 
 	// In-toto attestation
 	MediaTypeInToto = "application/vnd.in-toto+json"
@@ -147,11 +157,31 @@ func IsLayerType(mt string) bool {
 	case MediaTypeDockerSchema2Layer, MediaTypeDockerSchema2LayerGzip,
 		MediaTypeDockerSchema2LayerForeign, MediaTypeDockerSchema2LayerForeignGzip, MediaTypeDockerSchema2LayerZstd:
 		return true
-	// Allow EROFS native layers for efficient container image distribution.
-	case MediaTypeErofsLayer:
+	// Allow EROFS native layers (and their standalone chunk-index layers, see
+	// the EROFS image layer format specification) for efficient container
+	// image distribution.
+	case MediaTypeErofsLayer, MediaTypeErofs, MediaTypeErofsChunkIndex:
 		return true
 	}
 	return false
+}
+
+// IsRootFSLayer selects layer media types and descriptors with an EROFS role.
+// The unpacker validates the selected descriptors' roles and media types.
+func IsRootFSLayer(desc ocispec.Descriptor) bool {
+	return IsLayerType(desc.MediaType) || desc.Annotations[AnnotationErofsRole] != ""
+}
+
+// RootFSLayers returns the layers of a manifest that are part of the image's
+// root filesystem (see IsRootFSLayer), in order.
+func RootFSLayers(layers []ocispec.Descriptor) []ocispec.Descriptor {
+	rootfs := make([]ocispec.Descriptor, 0, len(layers))
+	for _, l := range layers {
+		if IsRootFSLayer(l) {
+			rootfs = append(rootfs, l)
+		}
+	}
+	return rootfs
 }
 
 // IsDockerType returns true if the media type has "application/vnd.docker." prefix
