@@ -214,6 +214,4 @@ message RestoreSandboxContainer {
   // Name is the stable name of the container. It must match the name of a
   // container in the checkpoint, which is how the container is matched.
   string name = 2;
-  // Spec is the OCI runtime spec of the container in the restored sandbox.
-  google.protobuf.Any spec = 3;
 }

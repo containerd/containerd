@@ -121,8 +121,8 @@ func (f fakeSandboxController) Checkpoint(ctx context.Context, sandboxID string,
 	return sandbox.CheckpointResult{}, errdefs.ErrNotImplemented
 }
 
-func (f fakeSandboxController) Restore(ctx context.Context, sandboxID string, opts sandbox.RestoreOptions) (sandbox.RestoreResult, error) {
-	return sandbox.RestoreResult{}, errdefs.ErrNotImplemented
+func (f fakeSandboxController) Restore(ctx context.Context, sandboxID string, opts sandbox.RestoreOptions) (sandbox.ControllerInstance, error) {
+	return sandbox.ControllerInstance{}, errdefs.ErrNotImplemented
 }
 
 type fakeRuntimeService struct {

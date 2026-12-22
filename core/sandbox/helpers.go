@@ -104,11 +104,7 @@ func RestoreContainersToProto(containers []RestoreContainer) []*types.RestoreSan
 	}
 	out := make([]*types.RestoreSandboxContainer, 0, len(containers))
 	for _, c := range containers {
-		out = append(out, &types.RestoreSandboxContainer{
-			ID:   c.ID,
-			Name: c.Name,
-			Spec: typeurl.MarshalProto(c.Spec),
-		})
+		out = append(out, &types.RestoreSandboxContainer{ID: c.ID, Name: c.Name})
 	}
 	return out
 }
@@ -121,12 +117,7 @@ func RestoreContainersFromProto(containers []*types.RestoreSandboxContainer) []R
 	}
 	out := make([]RestoreContainer, 0, len(containers))
 	for _, c := range containers {
-		rc := RestoreContainer{ID: c.GetID(), Name: c.GetName()}
-		// Assigning a nil *anypb.Any would make Spec a non-nil interface.
-		if c.GetSpec() != nil {
-			rc.Spec = c.GetSpec()
-		}
-		out = append(out, rc)
+		out = append(out, RestoreContainer{ID: c.GetID(), Name: c.GetName()})
 	}
 	return out
 }

@@ -308,7 +308,6 @@ func (s *controllerService) Checkpoint(ctx context.Context, req *api.ControllerC
 	}
 	return &api.ControllerCheckpointResponse{
 		Annotations: res.Annotations,
-		Extensions:  sandbox.ExtensionsToProto(res.Extensions),
 	}, nil
 }
 
@@ -337,14 +336,12 @@ func (s *controllerService) Restore(ctx context.Context, req *api.ControllerRest
 	}
 
 	return &api.ControllerRestoreResponse{
-		SandboxID:  inst.SandboxID,
-		Pid:        inst.Pid,
-		CreatedAt:  protobuf.ToTimestamp(inst.CreatedAt),
-		Labels:     inst.Labels,
-		Address:    inst.Address,
-		Version:    inst.Version,
-		Spec:       typeurl.MarshalProto(inst.Spec),
-		Extensions: sandbox.ExtensionsToProto(inst.Extensions),
+		SandboxID: inst.SandboxID,
+		Pid:       inst.Pid,
+		CreatedAt: protobuf.ToTimestamp(inst.CreatedAt),
+		Labels:    inst.Labels,
+		Address:   inst.Address,
+		Version:   inst.Version,
 
 		Attachments: inst.Attachments,
 	}, nil

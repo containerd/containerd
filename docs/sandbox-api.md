@@ -179,14 +179,16 @@ to the shim via `SandboxService.RestoreSandbox`.
 The checkpoint can come from a different sandbox, for example on a different
 host, so container IDs can change between checkpoint and restore. Each
 container has a stable name, and restore matches the containers to the
-checkpoint by name. The restore request also carries the OCI runtime spec of
-each container, so that the runtime can check it against the checkpoint before
-the sandbox starts.
+checkpoint by name. The restore request carries the name of each container and
+its ID in the restored sandbox.
 
 The requests carry only fields that apply to all runtimes: the checkpoint
 directory, the containers, and annotations. A feature that is specific to a
-runtime or to a client goes in `extensions`, keyed by a unique name. The
-responses can return annotations and extensions in the same way.
+runtime or to a client goes in `extensions`, keyed by a unique name.
+
+The checkpoint response can return annotations. The restore response returns the
+same sandbox attachments as the start response: the mounts and namespaces for
+the containers of the sandbox.
 
 Implementing `CheckpointSandbox` and `RestoreSandbox` is optional. ttrpc answers
 a call to a method the shim does not register with gRPC `codes.Unimplemented`,

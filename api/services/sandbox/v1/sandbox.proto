@@ -239,8 +239,6 @@ message ControllerCheckpointRequest {
 message ControllerCheckpointResponse {
   // Annotations are additional key-value data about the checkpoint.
   map<string, string> annotations = 1;
-  // Extensions are optional feature data, keyed by a unique name.
-  map<string, google.protobuf.Any> extensions = 2;
 }
 
 message ControllerRestoreRequest {
@@ -268,14 +266,7 @@ message ControllerRestoreResponse {
   // it is in the form of ttrpc+unix://path/to/uds or grpc+vsock://<vsock cid>:<port>.
   string address = 5;
   uint32 version = 6;
-  // TODO: mark as deprecated in favor of attachments once it is wired on the
-  // containerd side.
-  google.protobuf.Any spec = 7;
-  // Extensions are optional feature data, keyed by a unique name.
-  //
-  // TODO: mark as deprecated. No runtime sets it and no caller reads it.
-  map<string, google.protobuf.Any> extensions = 8;
   // Attachments are the sandbox-level mounts and namespaces. The caller, such
   // as CRI, uses them for each container of the sandbox.
-  containerd.types.SandboxAttachments attachments = 9;
+  containerd.types.SandboxAttachments attachments = 7;
 }

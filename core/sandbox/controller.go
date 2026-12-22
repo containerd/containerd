@@ -136,8 +136,6 @@ type CheckpointOptions struct {
 type CheckpointResult struct {
 	// Annotations are additional key-value data about the checkpoint.
 	Annotations map[string]string
-	// Extensions are optional feature data, keyed by a unique name.
-	Extensions map[string]typeurl.Any
 }
 
 // RestoreContainer maps a container in a checkpoint to a container in the
@@ -149,8 +147,6 @@ type RestoreContainer struct {
 	// Name is the stable name of the container. It must match the name of a
 	// container in the checkpoint.
 	Name string
-	// Spec is the OCI runtime spec of the container in the restored sandbox.
-	Spec typeurl.Any
 }
 
 // RestoreOptions are the parameters of Controller.Restore.
@@ -164,13 +160,6 @@ type RestoreOptions struct {
 	// Annotations are additional key-value options for the restore.
 	Annotations map[string]string
 	// Extensions are optional features, keyed by a unique name.
-	Extensions map[string]typeurl.Any
-}
-
-// RestoreResult is the result of Controller.Restore.
-type RestoreResult struct {
-	ControllerInstance
-	// Extensions are optional feature data, keyed by a unique name.
 	Extensions map[string]typeurl.Any
 }
 
@@ -206,7 +195,7 @@ type Controller interface {
 	// Restore starts a created sandbox from a checkpoint. It is called in place
 	// of Start. The checkpoint can come from a different sandbox. Controllers
 	// that do not support checkpoints return errdefs.ErrNotImplemented.
-	Restore(ctx context.Context, sandboxID string, opts RestoreOptions) (RestoreResult, error)
+	Restore(ctx context.Context, sandboxID string, opts RestoreOptions) (ControllerInstance, error)
 }
 
 type ControllerInstance struct {
