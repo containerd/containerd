@@ -197,6 +197,7 @@ version = 3
     image_pull_progress_timeout = '5m0s'
     image_pull_with_sync_fs = false
     stats_collect_period = 10
+    enforce_local_pull_destination_policy = true
 
     [plugins.'io.containerd.cri.v1.images'.pinned_images]
       sandbox = 'registry.k8s.io/pause:3.10'
@@ -690,6 +691,8 @@ server = "https://192.168.12.34:5000"
 ```
 
 See [`docs/hosts.md`](https://github.com/containerd/containerd/blob/main/docs/hosts.md) for the further information.
+
+`enforce_local_pull_destination_policy` under `[plugins."io.containerd.cri.v1.images"]` (default `true`) enforces the destination policy on outbound registry HTTP requests for CRI image pulls. Setting `enforce_local_pull_destination_policy = false` selects report-only mode, which logs warnings and allows requests to proceed. Requests denied directly by the destination policy fail with gRPC `FailedPrecondition`. Fallback paths may return `NotFound` or another fallback error. See [`docs/destination-policy.md`](../destination-policy.md) for scheme and IP address class rules, proxy handling, and affected topologies.
 
 ## Untrusted Workload
 

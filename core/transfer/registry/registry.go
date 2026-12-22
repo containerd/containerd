@@ -33,6 +33,7 @@ import (
 	"github.com/containerd/containerd/v2/core/transfer"
 	"github.com/containerd/containerd/v2/core/transfer/plugins"
 	tstreaming "github.com/containerd/containerd/v2/core/transfer/streaming"
+	"github.com/containerd/containerd/v2/internal/netpolicy"
 	"github.com/containerd/log"
 	"github.com/containerd/typeurl/v2"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -111,10 +112,11 @@ func NewOCIRegistry(ctx context.Context, ref string, opts ...Opt) (*OCIRegistry,
 	if ropts.defaultScheme != "" {
 		hostOptions.DefaultScheme = ropts.defaultScheme
 	}
-	resolver := docker.NewResolver(docker.ResolverOptions{
-		Hosts:   config.ConfigureHosts(ctx, hostOptions),
-		Headers: ropts.headers,
-	})
+	mode := netpolicy.ModeFromContext(ctx)
+	resolver, err := newRegistryResolver(config.ConfigureHosts(ctx, hostOptions), ropts.headers, mode)
+	if err != nil {
+		return nil, err
+	}
 	return &OCIRegistry{
 		reference:     ref,
 		headers:       ropts.headers,
@@ -160,6 +162,21 @@ func (r *OCIRegistry) String() string {
 
 func (r *OCIRegistry) Image() string {
 	return r.reference
+}
+
+func newRegistryResolver(hosts docker.RegistryHosts, headers http.Header, mode netpolicy.Mode) (remotes.Resolver, error) {
+	opts := docker.ResolverOptions{
+		Hosts:   hosts,
+		Headers: headers,
+	}
+	if mode != netpolicy.ModeDisabled {
+		descURLClient, err := netpolicy.DescriptorURLClient(mode != netpolicy.ModeReportOnly)
+		if err != nil {
+			return nil, err
+		}
+		opts.DescriptorURLClient = descURLClient
+	}
+	return docker.NewResolver(opts), nil
 }
 
 func (r *OCIRegistry) Resolve(ctx context.Context) (name string, desc ocispec.Descriptor, err error) {
@@ -297,10 +314,12 @@ func (r *OCIRegistry) UnmarshalAny(ctx context.Context, sm streaming.StreamGette
 	}
 
 	r.reference = s.Reference
-	r.resolver = docker.NewResolver(docker.ResolverOptions{
-		Hosts:   config.ConfigureHosts(ctx, hostOptions),
-		Headers: r.headers,
-	})
+	mode := netpolicy.ModeFromContext(ctx)
+	resolver, err := newRegistryResolver(config.ConfigureHosts(ctx, hostOptions), r.headers, mode)
+	if err != nil {
+		return err
+	}
+	r.resolver = resolver
 
 	return nil
 }

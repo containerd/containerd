@@ -322,6 +322,12 @@ type ImageConfig struct {
 
 	// StatsCollectPeriod is the period (in seconds) of snapshots stats collection.
 	StatsCollectPeriod int `toml:"stats_collect_period" json:"statsCollectPeriod"`
+
+	// EnforceLocalPullDestinationPolicy controls whether destination IP address and
+	// scheme policy is enforced on outbound registry HTTP requests during local
+	// CRI image pulls. If false, policy denials are logged at warning level and the
+	// requests are allowed. A nil pointer defaults to true.
+	EnforceLocalPullDestinationPolicy *bool `toml:"enforce_local_pull_destination_policy" json:"enforceLocalPullDestinationPolicy"`
 }
 
 // RuntimeConfig contains toml config related to CRI plugin,
