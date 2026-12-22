@@ -316,3 +316,34 @@ func TestImageStore(t *testing.T) {
 		})
 	}
 }
+
+func TestInternalStorePreservesUnnormalizedReferences(t *testing.T) {
+	assert := assertlib.New(t)
+	s := &store{
+		images:     make(map[string]Image),
+		digestSet:  digestset.NewSet(),
+		pinnedRefs: make(map[string]sets.Set[string]),
+	}
+
+	id := "sha256:221177c6082a88ea4f6240ab2450d540955ac6f4d5454f0e15751b653ebda165"
+	canonical := "us-central1-docker.pkg.dev/k8s-artifacts-prod/images/pause:3.7"
+	short := "app:dev"
+
+	for _, ref := range []string{id, canonical, short} {
+		assert.NoError(s.add(Image{
+			ID:         id,
+			ChainID:    "test-chain-id",
+			References: []string{ref},
+			Size:       10,
+		}))
+	}
+
+	got, err := s.get(id)
+	assert.NoError(err)
+	assert.Equal([]string{canonical, id, short}, got.References)
+
+	s.delete(id, short)
+	got, err = s.get(id)
+	assert.NoError(err)
+	assert.Equal([]string{canonical, id}, got.References)
+}

@@ -215,7 +215,8 @@ func (c *criService) mutateImageMount(
 // one is available. A requested digest is exact; the config digest alias and
 // repo digests avoid resolving a mutable tag again after LocalResolve.
 func imageVolumeReference(requestedRef, imageID string, references []string) string {
-	for _, ref := range references {
+	_, repoDigests := util.ParseImageReferences(references)
+	for _, ref := range repoDigests {
 		if ref == requestedRef && strings.Contains(ref, "@") {
 			return ref
 		}
@@ -225,7 +226,6 @@ func imageVolumeReference(requestedRef, imageID string, references []string) str
 			return ref
 		}
 	}
-	_, repoDigests := util.ParseImageReferences(references)
 	for _, ref := range repoDigests {
 		if strings.Contains(ref, "@") {
 			return ref
