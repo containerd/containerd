@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"testing"
@@ -28,7 +29,11 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/containerd/containerd/v2/core/content"
+	"github.com/containerd/containerd/v2/core/images"
+	"github.com/containerd/containerd/v2/core/images/converter"
+	"github.com/containerd/containerd/v2/pkg/labels"
 	"github.com/containerd/containerd/v2/plugins/content/local"
+	"github.com/containerd/platforms"
 )
 
 // sequentialStore returns readers which only support sequential reads.
@@ -92,5 +97,129 @@ func TestLayerConvertFuncReadsSequentially(t *testing.T) {
 	}
 	if want := digest.FromBytes(uncompressed); newDesc.Digest != want {
 		t.Errorf("digest = %s, want %s", newDesc.Digest, want)
+	}
+}
+
+// TestLayerConvertFuncSkipsErofs verifies that EROFS and chunk-index layers,
+// compressed or not, are left as they are.
+func TestLayerConvertFuncSkipsErofs(t *testing.T) {
+	ctx := context.Background()
+	cs, err := local.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, mt := range []string{
+		images.MediaTypeErofs,
+		images.MediaTypeErofs + "+zstd",
+		images.MediaTypeErofsLayer + "+zstd",
+		images.MediaTypeErofsChunkIndex,
+	} {
+		b := []byte("not a tar archive")
+		desc := ocispec.Descriptor{MediaType: mt, Digest: digest.FromBytes(b), Size: int64(len(b))}
+		if err := content.WriteBlob(ctx, cs, desc.Digest.String(), bytes.NewReader(b), desc); err != nil {
+			t.Fatal(err)
+		}
+		got, err := LayerConvertFunc(ctx, cs, desc)
+		if err != nil {
+			t.Errorf("LayerConvertFunc(%s) returned error: %v", mt, err)
+		}
+		if got != nil {
+			t.Errorf("LayerConvertFunc(%s) = %+v, want no conversion", mt, got)
+		}
+	}
+}
+
+// TestLayerConvertFuncSkipsDeviceLayers verifies that a device layer of the
+// EROFS image layer format specification is left as it is, whatever its
+// media type: the media type of a decompressed device would still describe
+// the compressed blob.
+func TestLayerConvertFuncSkipsDeviceLayers(t *testing.T) {
+	ctx := context.Background()
+	cs, err := local.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, mt := range []string{
+		"application/vnd.oci.image.layer.device+zstd",
+		ocispec.MediaTypeImageLayerGzip,
+	} {
+		if !images.IsLayerType(mt) {
+			t.Fatalf("%s is not a layer type", mt)
+		}
+		b := []byte("device " + mt)
+		desc := ocispec.Descriptor{
+			MediaType:   mt,
+			Digest:      digest.FromBytes(b),
+			Size:        int64(len(b)),
+			Annotations: map[string]string{images.AnnotationErofsRole: images.ErofsRoleDevice},
+		}
+		if err := content.WriteBlob(ctx, cs, desc.Digest.String(), bytes.NewReader(b), desc); err != nil {
+			t.Fatal(err)
+		}
+		got, err := LayerConvertFunc(ctx, cs, desc)
+		if err != nil {
+			t.Errorf("LayerConvertFunc(%s) returned error: %v", mt, err)
+		}
+		if got != nil {
+			t.Errorf("LayerConvertFunc(%s) = %+v, want no conversion", mt, got)
+		}
+	}
+}
+
+// TestConvertManifestSkipsDeviceLayers verifies that converting a manifest
+// does not read a device layer to find its DiffID. A raw device is opaque
+// data: one that starts with the gzip magic number is not a gzip stream.
+func TestConvertManifestSkipsDeviceLayers(t *testing.T) {
+	ctx := context.Background()
+	cs, err := local.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(mediaType string, b []byte) ocispec.Descriptor {
+		t.Helper()
+		desc := ocispec.Descriptor{MediaType: mediaType, Digest: digest.FromBytes(b), Size: int64(len(b))}
+		if err := content.WriteBlob(ctx, cs, desc.Digest.String(), bytes.NewReader(b), desc); err != nil {
+			t.Fatal(err)
+		}
+		return desc
+	}
+	writeJSON := func(mediaType string, v any) ocispec.Descriptor {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return write(mediaType, b)
+	}
+
+	device := write("application/octet-stream", append([]byte{0x1f, 0x8b, 0x08}, []byte("opaque device data, not a gzip stream")...))
+	device.Annotations = map[string]string{images.AnnotationErofsRole: images.ErofsRoleDevice}
+	meta := write(images.MediaTypeErofs, []byte("erofs metadata"))
+	config := writeJSON(ocispec.MediaTypeImageConfig, ocispec.Image{
+		Platform: ocispec.Platform{OS: "linux", Architecture: "amd64"},
+		RootFS:   ocispec.RootFS{Type: "layers"},
+	})
+	manifest := writeJSON(ocispec.MediaTypeImageManifest, ocispec.Manifest{
+		MediaType: ocispec.MediaTypeImageManifest,
+		Config:    config,
+		Layers:    []ocispec.Descriptor{device, meta},
+	})
+
+	convert := converter.DefaultIndexConvertFunc(LayerConvertFunc, false, platforms.All)
+	newDesc, err := convert(ctx, cs, manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newDesc != nil {
+		t.Errorf("manifest was converted to %v, want it unchanged", newDesc)
+	}
+	info, err := cs.Info(ctx, device.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := info.Labels[labels.LabelUncompressed]; ok {
+		t.Errorf("device blob has label %s=%s", labels.LabelUncompressed, v)
 	}
 }

@@ -170,6 +170,12 @@ func (c *defaultConverter) convertManifest(ctx context.Context, cs content.Store
 	var mu sync.Mutex
 	eg, ctx2 := errgroup.WithContext(ctx)
 	for i, l := range manifest.Layers {
+		// An EROFS device layer is opaque data that is applied according
+		// to its descriptor, and a standalone chunk index is an opaque index
+		// of the layer before it, so both are carried over unchanged.
+		if l.Annotations[images.AnnotationErofsRole] == images.ErofsRoleDevice || l.MediaType == images.MediaTypeErofsChunkIndex {
+			continue
+		}
 		oldDiffID, err := images.GetDiffID(ctx, cs, l)
 		if err != nil {
 			return nil, err
