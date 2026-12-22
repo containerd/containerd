@@ -85,7 +85,7 @@ func (c *Client) Install(ctx context.Context, image Image, opts ...InstallOpts) 
 			}
 			if result && !config.Replace {
 				if strings.HasPrefix(filepath.Base(hdr.Name), ".wh.") {
-					return false, fmt.Errorf("cannot replace %s in %s", hdr.Name, path)
+					return false, fmt.Errorf("cannot apply whiteout %q in %q: replacement is disabled", hdr.Name, path)
 				}
 				if _, err := os.Lstat(filepath.Join(path, hdr.Name)); err == nil {
 					return false, fmt.Errorf("cannot replace %s in %s", hdr.Name, path)
