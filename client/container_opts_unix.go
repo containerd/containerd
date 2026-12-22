@@ -122,16 +122,35 @@ func withRemappedSnapshotBase(id string, i Image, uidmaps, gidmaps []specs.Linux
 
 func remapRootFS(ctx context.Context, mounts []mount.Mount, idMap userns.IDMap) error {
 	return mount.WithTempMount(ctx, mounts, func(root string) error {
-		return filepath.Walk(root, chown(ctx, idMap))
+		return filepath.Walk(root, chown(ctx, idMap, make(map[inode]struct{})))
 	})
 }
 
-func chown(ctx context.Context, idMap userns.IDMap) filepath.WalkFunc {
+// inode identifies a file by device and inode number, to recognize hard-linked paths
+// that refer to the same on-disk file.
+type inode struct {
+	dev, ino uint64
+}
+
+// chown remaps path ownership into the host ID range. seenHardlinks tracks the
+// inodes of hard-linked regular files that have already been remapped: filepath.Walk
+// visits every path to a hard-linked inode, and by the second visit the file's uid/gid
+// is already in the host range, so re-running it through idMap.ToHost would reject it
+// as out of the container's ID range. Once an inode has been remapped through any of
+// its paths, later paths to the same inode are left alone.
+func chown(ctx context.Context, idMap userns.IDMap, seenHardlinks map[inode]struct{}) filepath.WalkFunc {
 	return func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
 		stat := info.Sys().(*syscall.Stat_t)
+		if info.Mode().IsRegular() && stat.Nlink > 1 {
+			key := inode{dev: uint64(stat.Dev), ino: stat.Ino}
+			if _, ok := seenHardlinks[key]; ok {
+				return nil
+			}
+			seenHardlinks[key] = struct{}{}
+		}
 		h, cerr := idMap.ToHost(userns.User{Uid: stat.Uid, Gid: stat.Gid})
 		if cerr != nil {
 			return cerr
