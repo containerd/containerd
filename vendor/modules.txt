@@ -147,7 +147,7 @@ github.com/cloudflare/circl/sign/ed448
 # github.com/containerd/btrfs/v2 v2.0.0
 ## explicit; go 1.19
 github.com/containerd/btrfs/v2
-# github.com/containerd/callscreen v0.0.0-20261215062406-b93818dcae5a
+# github.com/containerd/callscreen v0.1.0
 ## explicit; go 1.25.0
 github.com/containerd/callscreen
 # github.com/containerd/cgroups/v3 v3.1.3
