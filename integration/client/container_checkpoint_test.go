@@ -32,6 +32,7 @@ import (
 	. "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/oci"
+	"github.com/containerd/errdefs"
 )
 
 const (
@@ -589,4 +590,37 @@ func TestCheckpointOnPauseStatus(t *testing.T) {
 	}
 
 	<-statusC
+}
+
+func TestCheckpointRejectsRuntimePath(t *testing.T) {
+	client, err := newClient(t, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	var (
+		ctx, cancel = testContext(t)
+		id          = t.Name()
+	)
+	defer cancel()
+
+	image, err := client.GetImage(ctx, testImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	container, err := client.NewContainer(ctx, id,
+		WithNewSnapshot(id, image),
+		WithNewSpec(oci.WithImageConfig(image), oci.WithProcessArgs("sleep", "30")),
+		WithRuntime("/nonexistent/containerd-shim-runc-v2", nil),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer container.Delete(ctx, WithSnapshotCleanup)
+
+	_, err = container.Checkpoint(ctx, testCheckpointName+"runtime-path", WithCheckpointRuntime)
+	if !errdefs.IsInvalidArgument(err) {
+		t.Fatalf("expected invalid argument for a container with a runtime path, got %v", err)
+	}
 }
