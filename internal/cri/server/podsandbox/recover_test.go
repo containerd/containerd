@@ -215,11 +215,13 @@ func sandboxExtension(id string) map[string]typeurl.Any {
 	}
 }
 
-// recordStore is a sandbox store that holds the records of a test.
+// recordStore is a sandbox store that holds the records of a test and the
+// field paths of its last update.
 type recordStore struct {
 	coresandbox.Store
-	records map[string]coresandbox.Sandbox
-	getErr  error
+	records    map[string]coresandbox.Sandbox
+	getErr     error
+	fieldpaths []string
 }
 
 func (s *recordStore) Get(_ context.Context, id string) (coresandbox.Sandbox, error) {
@@ -233,8 +235,9 @@ func (s *recordStore) Get(_ context.Context, id string) (coresandbox.Sandbox, er
 	return record, nil
 }
 
-func (s *recordStore) Update(_ context.Context, record coresandbox.Sandbox, _ ...string) (coresandbox.Sandbox, error) {
+func (s *recordStore) Update(_ context.Context, record coresandbox.Sandbox, fieldpaths ...string) (coresandbox.Sandbox, error) {
 	s.records[record.ID] = record
+	s.fieldpaths = fieldpaths
 	return record, nil
 }
 
@@ -322,6 +325,57 @@ func TestRecoverContainerProcessLabel(t *testing.T) {
 	assert.Equal(t, label, recovered("old"))
 	// A stored label is kept.
 	assert.Equal(t, "system_u:system_r:container_t:s0:c3,c4", recovered("stored"))
+}
+
+func TestRecoverContainerSpec(t *testing.T) {
+	controller := &Controller{
+		config: criconfig.Config{},
+		store:  NewStore(),
+	}
+	stored, err := typeurl.MarshalAny(&oci.Spec{Hostname: "stored"})
+	require.NoError(t, err)
+	store := &recordStore{records: map[string]coresandbox.Sandbox{
+		"old":      {ID: "old"},
+		"stored":   {ID: "stored", Spec: stored},
+		"notready": {ID: "notready"},
+	}}
+	controller.client = newRecordClient(t, store)
+	withSpec := func(id string) *fakeContainer {
+		cntr := runningSandboxContainer(id)
+		spec, err := typeurl.MarshalAny(&oci.Spec{Hostname: id})
+		require.NoError(t, err)
+		cntr.c.Spec = spec
+		cntr.t.waitExitCh = make(chan struct{})
+		t.Cleanup(func() { close(cntr.t.waitExitCh) })
+		return cntr
+	}
+
+	// A record written by 2.0 through 2.2 gets the spec of the pause container.
+	require.NoError(t, controller.recoverContainer(t.Context(), withSpec("old")))
+	assert.Contains(t, store.fieldpaths, "spec")
+	require.NotNil(t, store.records["old"].Spec)
+	var spec oci.Spec
+	require.NoError(t, typeurl.UnmarshalTo(store.records["old"].Spec, &spec))
+	assert.Equal(t, "old", spec.Hostname)
+	assert.Equal(t, sandbox.StateReady, controller.store.Get("old").Status.Get().State)
+
+	// A stored spec is kept.
+	require.NoError(t, controller.recoverContainer(t.Context(), withSpec("stored")))
+	assert.Same(t, stored, store.records["stored"].Spec)
+
+	// A sandbox that is not ready gets the spec too.
+	notReady := withSpec("notready")
+	notReady.taskErr = errdefs.ErrNotFound
+	require.NoError(t, controller.recoverContainer(t.Context(), notReady))
+	assert.NotNil(t, store.records["notready"].Spec)
+	assert.Equal(t, sandbox.StateNotReady, controller.store.Get("notready").Status.Get().State)
+
+	// A failed update does not change the state of a sandbox that is not ready.
+	store.getErr = errors.New("store error")
+	failed := withSpec("failed")
+	failed.taskErr = errdefs.ErrNotFound
+	require.NoError(t, controller.recoverContainer(t.Context(), failed))
+	assert.Equal(t, sandbox.StateNotReady, controller.store.Get("failed").Status.Get().State)
 }
 
 func TestRecoverContainer(t *testing.T) {
