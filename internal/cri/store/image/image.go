@@ -158,12 +158,6 @@ func (s *Store) getImage(ctx context.Context, i images.Image, platform platforms
 	if platform == nil {
 		platform = s.platform
 	}
-	diffIDs, err := i.RootFS(ctx, s.provider, platform)
-	if err != nil {
-		return nil, fmt.Errorf("get image diffIDs: %w", err)
-	}
-	chainID := imageidentity.ChainID(diffIDs)
-
 	size, err := usage.CalculateImageUsage(ctx, i, s.provider, usage.WithManifestLimit(platform, 1), usage.WithManifestUsage())
 	if err != nil {
 		return nil, fmt.Errorf("get image compressed resource size: %w", err)
@@ -184,6 +178,8 @@ func (s *Store) getImage(ctx context.Context, i images.Image, platform platforms
 	if err := json.Unmarshal(blob, &spec); err != nil {
 		return nil, fmt.Errorf("unmarshal image config %s: %w", blob, err)
 	}
+
+	chainID := imageidentity.ChainID(spec.RootFS.DiffIDs)
 
 	pinned := i.Labels[labels.PinnedImageLabelKey] == labels.PinnedImageLabelValue
 

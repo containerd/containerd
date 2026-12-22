@@ -50,6 +50,12 @@ type Image interface {
 	// Unpack unpacks the image's content into a snapshot
 	Unpack(context.Context, string, ...UnpackOpt) error
 	// RootFS returns the unpacked diffids that make up images rootfs.
+	//
+	// Deprecated: The ChainID of RootFS only names the unpacked snapshot of an
+	// image whose layers all have an entry in rootfs.diff_ids and are all
+	// stacked, such as an image of tar layers. Use
+	// [images.Image.RootFSSnapshot] on Metadata to find the snapshot of any
+	// image.
 	RootFS(ctx context.Context) ([]digest.Digest, error)
 	// Size returns the total size of the image's packed resources.
 	Size(ctx context.Context) (int64, error)
@@ -166,7 +172,11 @@ func (i *image) RootFS(ctx context.Context) ([]digest.Digest, error) {
 	}
 
 	provider := i.client.ContentStore()
-	diffIDs, err := i.i.RootFS(ctx, provider, i.platform)
+	desc, err := i.i.Config(ctx, provider, i.platform)
+	if err != nil {
+		return nil, err
+	}
+	diffIDs, err := images.RootFS(ctx, provider, desc)
 	if err != nil {
 		return nil, err
 	}
@@ -211,12 +221,19 @@ func (i *image) IsUnpacked(ctx context.Context, snapshotterName string) (bool, e
 		return false, err
 	}
 
-	diffs, err := i.RootFS(ctx)
+	snapshotterName, err = i.client.resolveSnapshotterName(ctx, snapshotterName)
 	if err != nil {
 		return false, err
 	}
+	name, err := rootFSSnapshot(ctx, i, snapshotterName)
+	if err != nil {
+		if errdefs.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
 
-	if _, err := sn.Stat(ctx, identity.ChainID(diffs).String()); err != nil {
+	if _, err := sn.Stat(ctx, name); err != nil {
 		if errdefs.IsNotFound(err) {
 			return false, nil
 		}
@@ -462,4 +479,11 @@ func (i *image) ContentStore() content.Store {
 
 func (i *image) Platform() platforms.MatchComparer {
 	return i.platform
+}
+
+// rootFSSnapshot returns the name of the snapshot that holds the unpacked
+// root filesystem of i in snapshotter.
+func rootFSSnapshot(ctx context.Context, i Image, snapshotter string) (string, error) {
+	m := i.Metadata()
+	return m.RootFSSnapshot(ctx, i.ContentStore(), i.Platform(), snapshotter)
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
 	digest "github.com/opencontainers/go-digest"
+	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
@@ -113,12 +114,48 @@ func (image *Image) Config(ctx context.Context, provider content.Provider, platf
 //
 // These are used to verify that a set of layers unpacked to the expected
 // values.
+//
+// Deprecated: RootFS returns the rootfs.diff_ids of the image configuration.
+// Their ChainID only names the unpacked snapshot of an image whose layers all
+// have an entry there and are all stacked, such as an image of tar layers. Use
+// [Image.RootFSSnapshot] to find the snapshot of any image.
 func (image *Image) RootFS(ctx context.Context, provider content.Provider, platform platforms.MatchComparer) ([]digest.Digest, error) {
 	desc, err := image.Config(ctx, provider, platform)
 	if err != nil {
 		return nil, err
 	}
 	return RootFS(ctx, provider, desc)
+}
+
+// RootFSSnapshot returns the name of the snapshot that holds the image's
+// root filesystem once it is unpacked with snapshotter. For an image that uses
+// the legacy ChainID (see UseLegacyChainID), it is the ChainID of the DiffIDs
+// in the image configuration. Any other image's snapshots are named by the
+// unpacker, which records the name in the
+// "containerd.io/gc.ref.snapshot.<snapshotter>" label of the image's
+// manifest. RootFSSnapshot returns ErrNotFound if such an image has not been
+// unpacked with snapshotter.
+func (image *Image) RootFSSnapshot(ctx context.Context, store content.InfoReaderProvider, platform platforms.MatchComparer, snapshotter string) (string, error) {
+	desc, manifest, err := resolveManifest(ctx, store, image.Target, platform)
+	if err != nil {
+		return "", err
+	}
+	if UseLegacyChainID(RootFSLayers(manifest.Layers)) {
+		diffIDs, err := RootFS(ctx, store, manifest.Config)
+		if err != nil {
+			return "", err
+		}
+		return identity.ChainID(diffIDs).String(), nil
+	}
+
+	info, err := store.Info(ctx, desc.Digest)
+	if err != nil {
+		return "", err
+	}
+	if name := info.Labels["containerd.io/gc.ref.snapshot."+snapshotter]; name != "" {
+		return name, nil
+	}
+	return "", fmt.Errorf("image %s is not unpacked with snapshotter %q: %w", image.Name, snapshotter, errdefs.ErrNotFound)
 }
 
 // Size returns the total size of an image's packed resources.
@@ -134,7 +171,7 @@ func (image *Image) Size(ctx context.Context, provider content.Provider, platfor
 }
 
 type platformManifest struct {
-	p *ocispec.Platform
+	d ocispec.Descriptor
 	m *ocispec.Manifest
 }
 
@@ -152,6 +189,18 @@ type platformManifest struct {
 // to return a manifest descriptor or decide that we want to bring the API in
 // this direction because this abstraction is not needed.
 func Manifest(ctx context.Context, provider content.Provider, image ocispec.Descriptor, platform platforms.MatchComparer) (ocispec.Manifest, error) {
+	_, manifest, err := resolveManifest(ctx, provider, image, platform)
+	return manifest, err
+}
+
+// ManifestDescriptor returns the descriptor of the manifest that Manifest
+// resolves from the image for the given platform.
+func ManifestDescriptor(ctx context.Context, provider content.Provider, image ocispec.Descriptor, platform platforms.MatchComparer) (ocispec.Descriptor, error) {
+	desc, _, err := resolveManifest(ctx, provider, image, platform)
+	return desc, err
+}
+
+func resolveManifest(ctx context.Context, provider content.Provider, image ocispec.Descriptor, platform platforms.MatchComparer) (ocispec.Descriptor, ocispec.Manifest, error) {
 	var (
 		limit    = 1
 		m        []platformManifest
@@ -192,7 +241,7 @@ func Manifest(ctx context.Context, provider content.Provider, image ocispec.Desc
 			}
 
 			m = append(m, platformManifest{
-				p: desc.Platform,
+				d: desc,
 				m: &manifest,
 			})
 
@@ -242,7 +291,7 @@ func Manifest(ctx context.Context, provider content.Provider, image ocispec.Desc
 		}
 		return nil, fmt.Errorf("unexpected media type %v for %v: %w", desc.MediaType, desc.Digest, errdefs.ErrNotFound)
 	}), image); err != nil {
-		return ocispec.Manifest{}, err
+		return ocispec.Descriptor{}, ocispec.Manifest{}, err
 	}
 
 	if len(m) == 0 {
@@ -250,9 +299,9 @@ func Manifest(ctx context.Context, provider content.Provider, image ocispec.Desc
 		if wasIndex {
 			err = fmt.Errorf("no match for platform in manifest %v: %w", image.Digest, errdefs.ErrNotFound)
 		}
-		return ocispec.Manifest{}, err
+		return ocispec.Descriptor{}, ocispec.Manifest{}, err
 	}
-	return *m[0].m, nil
+	return m[0].d, *m[0].m, nil
 }
 
 // Config resolves the image configuration descriptor using a content provided
