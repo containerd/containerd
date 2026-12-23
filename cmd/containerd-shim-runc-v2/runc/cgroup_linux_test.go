@@ -24,6 +24,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/containerd/cgroups/v3"
 )
 
 func TestResolveCgroupsPath(t *testing.T) {
@@ -36,6 +38,7 @@ func TestResolveCgroupsPath(t *testing.T) {
 		{name: "absolute", input: "/foo/bar", want: "/foo/bar"},
 		{name: "systemd system slice", input: "system.slice:docker:1234", want: "/system.slice/docker-1234.scope"},
 		{name: "systemd user slice", input: "user-1000.slice:docker:1234", want: "/user.slice/user-1000.slice/docker-1234.scope"},
+		{name: "systemd root slice", input: "-.slice:docker:1234", want: "/docker-1234.scope"},
 		{name: "empty", input: "", wantErr: true},
 		{name: "relative", input: "foo/bar", wantErr: true},
 		{name: "two parts", input: "system.slice:docker", wantErr: true},
@@ -61,6 +64,7 @@ func TestResolveCgroupsPath(t *testing.T) {
 
 func TestSliceToPath(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
+		{"-.slice", ""},
 		{"system.slice", "system.slice"},
 		{"user-1000.slice", "user.slice/user-1000.slice"},
 		{"foo-bar-baz.slice", "foo.slice/foo-bar.slice/foo-bar-baz.slice"},
@@ -100,7 +104,36 @@ func TestProcessCgroupPath(t *testing.T) {
 	}
 }
 
+func TestParseProcessCgroupPath(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+		want string
+	}{
+		{name: "v1 root", data: "12:hugetlb:/\n11:perf_event:/\n", want: "/"},
+		{name: "v1 path", data: "10:memory:/docker/abc\n9:pids:/docker/abc\n", want: "/docker/abc"},
+		{name: "unified", data: "0::/system.slice/foo.scope\n", want: "/system.slice/foo.scope"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseProcessCgroupPath(tc.data, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("expected %q, got %q", tc.want, got)
+			}
+		})
+	}
+
+	if _, err := parseProcessCgroupPath("", 1); err == nil {
+		t.Fatal("expected error for empty cgroup file")
+	}
+}
+
 func TestLoadStatsCgroupErrors(t *testing.T) {
+	if cgroups.Mode() != cgroups.Unified {
+		t.Skip("requires cgroup v2")
+	}
 	tmp := t.TempDir()
 
 	// Missing config.json.

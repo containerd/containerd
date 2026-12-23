@@ -27,7 +27,6 @@ import (
 	"strings"
 
 	"github.com/containerd/cgroups/v3"
-	"github.com/containerd/cgroups/v3/cgroup1"
 	cgroupsv2 "github.com/containerd/cgroups/v3/cgroup2"
 )
 
@@ -36,6 +35,9 @@ import (
 // not exist, or if the init process is not under the resolved root. Callers
 // should fall back to loadProcessCgroup on error.
 func loadStatsCgroup(ctx context.Context, bundle string, pid int) (cg any, err error) {
+	if cgroups.Mode() != cgroups.Unified {
+		return nil, errors.New("spec-based stats cgroup requires cgroup v2")
+	}
 	spec, err := readSpec(bundle)
 	if err != nil {
 		return nil, err
@@ -57,11 +59,7 @@ func loadStatsCgroup(ctx context.Context, bundle string, pid int) (cg any, err e
 	if !isUnder(path, initPath) {
 		return nil, fmt.Errorf("init cgroup %q is not under container cgroup %q", initPath, path)
 	}
-	if cgroups.Mode() == cgroups.Unified {
-		cg, err = cgroupsv2.Load(path)
-	} else {
-		cg, err = cgroup1.Load(cgroup1.StaticPath(path))
-	}
+	cg, err = cgroupsv2.Load(path)
 	if err != nil {
 		return nil, err
 	}
@@ -90,6 +88,9 @@ func resolveCgroupsPath(p string) (string, error) {
 // cgroup path, "user.slice/user-1000.slice". Simple slices such as
 // "system.slice" are returned unchanged.
 func sliceToPath(slice string) string {
+	if slice == "-.slice" {
+		return ""
+	}
 	if !strings.HasSuffix(slice, ".slice") || !strings.Contains(slice, "-") {
 		return slice
 	}
@@ -115,9 +116,16 @@ func processCgroupPath(pid int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+	return parseProcessCgroupPath(string(data), pid)
+}
+
+// parseProcessCgroupPath parses the contents of /proc/<pid>/cgroup and returns
+// the first non-empty cgroup path. A v1 process can legitimately be in "/" in
+// every hierarchy, so "/" is a valid result.
+func parseProcessCgroupPath(data string, pid int) (string, error) {
+	for line := range strings.SplitSeq(strings.TrimSpace(data), "\n") {
 		parts := strings.SplitN(line, ":", 3)
-		if len(parts) == 3 && parts[2] != "" && parts[2] != "/" {
+		if len(parts) == 3 && parts[2] != "" {
 			return parts[2], nil
 		}
 	}
