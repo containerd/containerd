@@ -20,7 +20,8 @@ RUN apt-get update && export DEBIAN_FRONTEND=noninteractive \
         gperf \
         dmsetup \
         bc \
-        software-properties-common \
+        curl \
+        gnupg \
         libseccomp-dev \
         xfsprogs \
         lsof \
@@ -32,10 +33,9 @@ RUN apt-get update && export DEBIAN_FRONTEND=noninteractive \
         acl \
     && rm -rf /var/lib/apt/lists/*
 
-RUN add-apt-repository -y ppa:criu/ppa \
-    && apt-get update \
-    && apt-get install -y criu \
-    && rm -rf /var/lib/apt/lists/*
+COPY script/setup/install-criu /tmp/install-criu
+RUN /tmp/install-criu \
+    && rm -rf /tmp/install-criu /var/lib/apt/lists/*
 
 RUN setfacl -PRdm u::rwx,g::rx,o::rx /tmp
 

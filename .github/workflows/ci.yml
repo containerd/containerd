@@ -494,10 +494,7 @@ jobs:
       # Disable criu testing on arm64 until we can solve the consistent failures of restore testing
       - if: matrix.os != 'ubuntu-24.04-arm'
         name: Install criu
-        run: |
-          sudo add-apt-repository -y ppa:criu/ppa
-          sudo apt-get update
-          sudo apt-get install -y criu
+        run: script/setup/install-criu
 
       # "apt-get install erofs-utils" installs an older version (1.7.1 as of 2025-09-18)
       # Build and install erofs-utils 1.8.10 from source to get a newer version

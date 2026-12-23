@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+
+#   Copyright The containerd Authors.
+
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+
+#       http://www.apache.org/licenses/LICENSE-2.0
+
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+
+
+#
+# Installs criu on Ubuntu from the criu project's repository on the
+# openSUSE Build Service
+#
+set -eu -o pipefail
+
+set -x
+
+CRIU_REPO="https://download.opensuse.org/repositories/devel:/tools:/criu/xUbuntu_$(. /etc/os-release && echo "${VERSION_ID}")"
+
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL "${CRIU_REPO}/Release.key" | sudo gpg --dearmor --yes -o /etc/apt/keyrings/criu.gpg
+echo "deb [signed-by=/etc/apt/keyrings/criu.gpg] ${CRIU_REPO}/ /" | sudo tee /etc/apt/sources.list.d/criu.list
+sudo apt-get update
+sudo apt-get install -y criu
