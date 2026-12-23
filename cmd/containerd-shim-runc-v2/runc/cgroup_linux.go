@@ -78,8 +78,12 @@ func resolveCgroupsPath(p string) (string, error) {
 		return filepath.Clean(p), nil
 	}
 	parts := strings.Split(p, ":")
-	if len(parts) == 3 && parts[0] != "" && parts[1] != "" && parts[2] != "" {
-		slicePath, err := sliceToPath(parts[0])
+	if len(parts) == 3 && parts[1] != "" && parts[2] != "" {
+		slice := parts[0]
+		if slice == "" {
+			slice = "system.slice"
+		}
+		slicePath, err := sliceToPath(slice)
 		if err != nil {
 			return "", err
 		}
@@ -97,6 +101,9 @@ func resolveCgroupsPath(p string) (string, error) {
 // systemd's ExpandSlice, including the root slice "-.slice" mapping to "".
 func sliceToPath(slice string) (string, error) {
 	const suffix = ".slice"
+	if slice == "-" {
+		return "", nil
+	}
 	if len(slice) < len(suffix) || !strings.HasSuffix(slice, suffix) {
 		return "", fmt.Errorf("invalid slice name: %s", slice)
 	}

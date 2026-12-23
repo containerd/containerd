@@ -39,6 +39,8 @@ func TestResolveCgroupsPath(t *testing.T) {
 		{name: "systemd system slice", input: "system.slice:docker:1234", want: "/system.slice/docker-1234.scope"},
 		{name: "systemd user slice", input: "user-1000.slice:docker:1234", want: "/user.slice/user-1000.slice/docker-1234.scope"},
 		{name: "systemd root slice", input: "-.slice:docker:1234", want: "/docker-1234.scope"},
+		{name: "systemd root slice dash", input: "-:runc:foo", want: "/runc-foo.scope"},
+		{name: "systemd empty slice", input: ":runc:foo", want: "/system.slice/runc-foo.scope"},
 		{name: "systemd slice unit", input: "foo.slice:runc:foo-bar.slice", want: "/foo.slice/foo-bar.slice"},
 		{name: "systemd nested slice component", input: "foo.slice-bar.slice:docker:1234", want: "/foo.slice.slice/foo.slice-bar.slice/docker-1234.scope"},
 		{name: "empty", input: "", wantErr: true},
@@ -68,6 +70,7 @@ func TestResolveCgroupsPath(t *testing.T) {
 func TestSliceToPath(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"-.slice", ""},
+		{"-", ""},
 		{"system.slice", "system.slice"},
 		{"user-1000.slice", "user.slice/user-1000.slice"},
 		{"foo-bar-baz.slice", "foo.slice/foo-bar.slice/foo-bar-baz.slice"},
