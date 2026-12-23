@@ -44,7 +44,7 @@ func checkWritableLoopAttachment(path string) error {
 	for _, entry := range entries {
 		loopName := filepath.Base(filepath.Dir(filepath.Dir(entry)))
 		loopDev := filepath.Join(devDir, loopName)
-		if attached, ro := inspectLoopDevice(loopDev, filepath.Join("/sys/block", loopName, "ro"), uint64(st.Dev), st.Ino); attached && !ro {
+		if attached, ro := inspectLoopDevice(loopDev, filepath.Join("/sys/block", loopName, "ro"), st.Dev, st.Ino); attached && !ro {
 			return fmt.Errorf("block file %s is still attached to writable loop device %s: %w", path, loopDev, errdefs.ErrFailedPrecondition)
 		}
 	}
