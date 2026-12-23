@@ -127,6 +127,36 @@ func TestShouldCleanupShim(t *testing.T) {
 	}
 }
 
+func TestShimStateLive(t *testing.T) {
+	live := func(status runtimeapi.Status) runtimeapi.State {
+		return runtimeapi.State{Status: status, Pid: uint32(os.Getpid())}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		state runtimeapi.State
+		want  bool
+	}{
+		{name: "created with live pid", state: live(runtimeapi.CreatedStatus), want: true},
+		{name: "running with live pid", state: live(runtimeapi.RunningStatus), want: true},
+		{name: "pausing with live pid", state: live(runtimeapi.PausingStatus), want: true},
+		{name: "paused with live pid", state: live(runtimeapi.PausedStatus), want: true},
+		{name: "stopped", state: live(runtimeapi.StoppedStatus), want: false},
+		{name: "deleted", state: live(runtimeapi.DeletedStatus), want: false},
+		{name: "running without pid", state: runtimeapi.State{Status: runtimeapi.RunningStatus}, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, shimStateLive(tc.state))
+		})
+	}
+
+	if runtime.GOOS == "linux" {
+		// A running task whose recorded pid no longer exists must not be
+		// reported as live.
+		require.False(t, shimStateLive(runtimeapi.State{Status: runtimeapi.RunningStatus, Pid: 1 << 31}))
+	}
+}
+
 func TestLoadShimKeepsBundleWhenBinaryMissing(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("uses the unix shim log")

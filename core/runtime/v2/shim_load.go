@@ -191,7 +191,18 @@ func (m *ShimManager) loadShim(ctx context.Context, bundle *Bundle) error {
 
 	_, sgetErr := m.sandboxStore.Get(ctx, id)
 	pInfo, pidErr := shim.Pids(ctx)
-	if shouldCleanupShim(sgetErr, pidErr, pInfo) {
+	leaked := shouldCleanupShim(sgetErr, pidErr, pInfo)
+	if leaked && shimAlive(ctx, shim) {
+		// Pids() reflects the container's cgroup (cgroup.procs). A cgroup
+		// manager such as systemd can move the init pid out from under a live
+		// process - for example while reconciling unit scopes - leaving the
+		// container's cgroup empty without the process having exited. Check the
+		// shim's own task state, which does not depend on cgroup membership,
+		// before declaring the shim leaked and orphaning the container.
+		log.G(ctx).WithField("id", id).Info("shim process is alive but has no pids in cgroup, keeping shim registered")
+		leaked = false
+	}
+	if leaked {
 		logEntry := log.G(ctx).WithField("id", id)
 		if pidErr != nil {
 			logEntry = logEntry.WithError(pidErr)
@@ -218,6 +229,40 @@ func shouldCleanupShim(sgetErr, pidErr error, pInfo []runtimeapi.ProcessInfo) bo
 	return errors.Is(sgetErr, errdefs.ErrNotFound) &&
 		(errors.Is(pidErr, errdefs.ErrNotFound) ||
 			(pidErr == nil && len(pInfo) == 0))
+}
+
+// shimAlive reports whether the shim's own task state, as opposed to the
+// container's cgroup reported by Pids(), indicates a process that is still
+// alive. State() is answered by the runtime and does not depend on cgroup
+// membership, so it is not fooled by a cgroup manager moving the init pid out
+// of the container's cgroup.
+func shimAlive(ctx context.Context, shim *shimTask) bool {
+	state, err := shim.State(ctx)
+	if err != nil {
+		return false
+	}
+	return shimStateLive(state)
+}
+
+// shimStateLive reports whether state describes a task process that is still
+// present. The status excludes Stopped and Deleted; on Linux the recorded pid
+// is additionally required to still exist under /proc.
+func shimStateLive(state runtimeapi.State) bool {
+	switch state.Status {
+	case runtimeapi.CreatedStatus, runtimeapi.RunningStatus, runtimeapi.PausingStatus, runtimeapi.PausedStatus:
+	default:
+		return false
+	}
+	if state.Pid == 0 {
+		return false
+	}
+	if runtime.GOOS != "linux" {
+		// There is no portable liveness re-check here; trust the
+		// runtime-reported state.
+		return true
+	}
+	_, err := os.Stat(fmt.Sprintf("/proc/%d", state.Pid))
+	return err == nil
 }
 
 func loadShimTask(ctx context.Context, bundle *Bundle, onClose func()) (_ *shimTask, retErr error) {
