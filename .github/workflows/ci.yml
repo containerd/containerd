@@ -286,68 +286,7 @@ jobs:
 
       - uses: ./src/github.com/containerd/containerd/.github/actions/install-go
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: kubernetes-sigs/cri-tools
-          path: src/github.com/kubernetes-sigs/cri-tools
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Set env
-        run: |
-          echo "GOPATH=${{ github.workspace }}" >> $GITHUB_ENV
-          echo "${{ github.workspace }}/bin" >> $GITHUB_PATH
-          echo "${{ github.workspace }}/src/github.com/containerd/containerd/bin" >> $GITHUB_PATH
-          echo "${{ github.workspace }}/src/github.com/kubernetes-sigs/cri-tools/build/bin/windows/amd64" >> $GITHUB_PATH
-          echo "CRITOOLS_VERSION=$(cat script/setup/critools-version)" >> $GITHUB_ENV
-
-      - run: script/setup/install-dev-tools
-
-      - name: Binaries
-        shell: bash
-        env:
-          CGO_ENABLED: 1
-        run: |
-          set -o xtrace
-          mingw32-make.exe binaries
-          cd ../../kubernetes-sigs/cri-tools
-          git checkout "${CRITOOLS_VERSION}"
-          make critest
-
-      # Docker creates the "nat" HNS network that install-cni-windows needs, but
-      # on windows-2022 it intermittently fails to start. Start it explicitly.
-      # https://github.com/actions/runner-images/issues/13729#issuecomment-4183956802
-      - name: Ensure Docker is running
-        shell: powershell
-        run: |
-          Start-Service -Name "docker"
-
-      - run: script/setup/install-cni-windows
-
-      - env:
-          TEST_IMAGE_LIST: ${{github.workspace}}/repolist.toml
-          CRI_TEST_IMAGES: ${{github.workspace}}/cri-test-images.yaml
-          BUSYBOX_TESTING_IMAGE_REF: "registry.k8s.io/e2e-test-images/busybox:1.29-2"
-          RESOURCE_CONSUMER_TESTING_IMAGE_REF: "registry.k8s.io/e2e-test-images/resource-consumer:1.10"
-          WEBSERVER_TESTING_IMAGE_REF: "registry.k8s.io/e2e-test-images/nginx:1.14-2"
-        run: |
-          cat > "${{ env.TEST_IMAGE_LIST }}" << EOF
-          busybox = "${{ env.BUSYBOX_TESTING_IMAGE_REF }}"
-          ResourceConsumer = "${{ env.RESOURCE_CONSUMER_TESTING_IMAGE_REF }}"
-          EOF
-          cat > "${{ env.CRI_TEST_IMAGES }}" << EOF
-          defaultTestContainerImage: ${{ env.BUSYBOX_TESTING_IMAGE_REF }}
-          webServerTestImage: ${{ env.WEBSERVER_TESTING_IMAGE_REF }}
-          EOF
-
-      - name: Get crictl tool
-        shell: powershell
-        run: |
-          # Get critctl tool. Used for cri-integration tests
-          $CRICTL_DOWNLOAD_URL="https://github.com/kubernetes-sigs/cri-tools/releases/download/$env:CRITOOLS_VERSION/crictl-$env:CRITOOLS_VERSION-windows-amd64.tar.gz"
-          curl.exe -L $CRICTL_DOWNLOAD_URL -o c:\crictl.tar.gz
-          tar -xvf c:\crictl.tar.gz
-          mv crictl.exe "${{ github.workspace }}/bin/crictl.exe" # Move crictl somewhere in path
+      - uses: ./src/github.com/containerd/containerd/.github/actions/windows-setup
 
       - run: script/setup/install-gotestsum
       - run: script/setup/install-teststat
@@ -394,6 +333,96 @@ jobs:
           TESTFILE: ${{github.workspace}}/test-integration-parallel-gotest.json
         if: success()
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: TestResults ${{ matrix.os }} ${{ matrix.cgroup_driver }}
+          path: |
+            ${{github.workspace}}/*-junit.xml
+            ${{github.workspace}}/*-gotest.json
+
+  # Separate from integration-windows so that the two run in parallel.
+  cri-windows:
+    name: Windows CRI Integration
+    if: github.event_name != 'merge_group'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    needs: [project, linters, protos, man]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022]
+        cgroup_driver: [cgroupfs]
+
+    defaults:
+      run:
+        shell: bash
+        working-directory: src/github.com/containerd/containerd
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src/github.com/containerd/containerd
+          persist-credentials: false
+
+      - uses: ./src/github.com/containerd/containerd/.github/actions/install-go
+
+      - uses: ./src/github.com/containerd/containerd/.github/actions/windows-setup
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kubernetes-sigs/cri-tools
+          path: src/github.com/kubernetes-sigs/cri-tools
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Build critest
+        env:
+          CGO_ENABLED: 1
+        run: |
+          set -o xtrace
+          CRITOOLS_VERSION=$(cat script/setup/critools-version)
+          echo "CRITOOLS_VERSION=${CRITOOLS_VERSION}" >> $GITHUB_ENV
+          echo "${{ github.workspace }}/src/github.com/kubernetes-sigs/cri-tools/build/bin/windows/amd64" >> $GITHUB_PATH
+          cd ../../kubernetes-sigs/cri-tools
+          git checkout "${CRITOOLS_VERSION}"
+          make critest
+
+      # Docker creates the "nat" HNS network that install-cni-windows needs, but
+      # on windows-2022 it intermittently fails to start. Start it explicitly.
+      # https://github.com/actions/runner-images/issues/13729#issuecomment-4183956802
+      - name: Ensure Docker is running
+        shell: powershell
+        run: |
+          Start-Service -Name "docker"
+
+      - run: script/setup/install-cni-windows
+
+      - env:
+          TEST_IMAGE_LIST: ${{github.workspace}}/repolist.toml
+          CRI_TEST_IMAGES: ${{github.workspace}}/cri-test-images.yaml
+          BUSYBOX_TESTING_IMAGE_REF: "registry.k8s.io/e2e-test-images/busybox:1.29-2"
+          RESOURCE_CONSUMER_TESTING_IMAGE_REF: "registry.k8s.io/e2e-test-images/resource-consumer:1.10"
+          WEBSERVER_TESTING_IMAGE_REF: "registry.k8s.io/e2e-test-images/nginx:1.14-2"
+        run: |
+          cat > "${{ env.TEST_IMAGE_LIST }}" << EOF
+          busybox = "${{ env.BUSYBOX_TESTING_IMAGE_REF }}"
+          ResourceConsumer = "${{ env.RESOURCE_CONSUMER_TESTING_IMAGE_REF }}"
+          EOF
+          cat > "${{ env.CRI_TEST_IMAGES }}" << EOF
+          defaultTestContainerImage: ${{ env.BUSYBOX_TESTING_IMAGE_REF }}
+          webServerTestImage: ${{ env.WEBSERVER_TESTING_IMAGE_REF }}
+          EOF
+
+      - name: Get crictl tool
+        shell: powershell
+        run: |
+          # Get critctl tool. Used for cri-integration tests
+          $CRICTL_DOWNLOAD_URL="https://github.com/kubernetes-sigs/cri-tools/releases/download/$env:CRITOOLS_VERSION/crictl-$env:CRITOOLS_VERSION-windows-amd64.tar.gz"
+          curl.exe -L $CRICTL_DOWNLOAD_URL -o c:\crictl.tar.gz
+          tar -xvf c:\crictl.tar.gz
+          mv crictl.exe "${{ github.workspace }}/bin/crictl.exe" # Move crictl somewhere in path
+
       - name: CRI Integration Test
         env:
           TEST_IMAGE_LIST: ${{github.workspace}}/repolist.toml
@@ -427,11 +456,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: TestResults ${{ matrix.os }} ${{ matrix.cgroup_driver }}
-          path: |
-            ${{github.workspace}}/*-junit.xml
-            ${{github.workspace}}/*-gotest.json
-            ${{github.workspace}}/report/*.log
+          name: CRI TestResults ${{ matrix.os }} ${{ matrix.cgroup_driver }}
+          path: ${{github.workspace}}/report/*.log
+          if-no-files-found: ignore
 
   integration-linux:
     name: Linux Integration
@@ -1050,7 +1077,7 @@ jobs:
     name: Report required job statuses
     runs-on: ubuntu-24.04
     # List job dependencies which are required to pass status checks in order to be merged via merge queue.
-    needs: [linters, project, protos, man, crossbuild, binaries, integration-linux, integration-windows, integration-runsc, tests-cri-in-userns, tests-unit-in-userns, tests-mac-os, node-e2e]
+    needs: [linters, project, protos, man, crossbuild, binaries, integration-linux, integration-windows, cri-windows, integration-runsc, tests-cri-in-userns, tests-unit-in-userns, tests-mac-os, node-e2e]
     if: ${{ always() }}
     steps:
       - run: exit 1

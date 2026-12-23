@@ -1,0 +1,25 @@
+name: "Set up Windows integration tests"
+description: "Set up the environment and build containerd for the Windows integration jobs"
+
+runs:
+  using: composite
+  steps:
+    - name: Set env
+      shell: bash
+      run: |
+        echo "GOPATH=${{ github.workspace }}" >> $GITHUB_ENV
+        echo "${{ github.workspace }}/bin" >> $GITHUB_PATH
+        echo "${{ github.workspace }}/src/github.com/containerd/containerd/bin" >> $GITHUB_PATH
+
+    - shell: bash
+      working-directory: src/github.com/containerd/containerd
+      run: script/setup/install-dev-tools
+
+    - name: Binaries
+      shell: bash
+      working-directory: src/github.com/containerd/containerd
+      env:
+        CGO_ENABLED: 1
+      run: |
+        set -o xtrace
+        mingw32-make.exe binaries
