@@ -313,14 +313,10 @@ func TestConfigFromRequest(t *testing.T) {
 		assert.False(t, cfg.UserNS)
 	})
 
-	t.Run("unsupported sysctls", func(t *testing.T) {
-		for key, wantErr := range map[string]error{
-			"user.max_user_namespaces": errdefs.ErrNotImplemented,
-			"vm.swappiness":            errdefs.ErrInvalidArgument,
-			".":                        errdefs.ErrInvalidArgument,
-		} {
+	t.Run("rejected sysctls", func(t *testing.T) {
+		for _, key := range []string{"user.max_user_namespaces", "vm.swappiness", "."} {
 			_, err := ConfigFromRequest(createRequest(t, testSandboxConfig(), sysctls(map[string]string{key: "10"})))
-			assert.ErrorIs(t, err, wantErr, key)
+			assert.ErrorIs(t, err, errdefs.ErrInvalidArgument, key)
 		}
 	})
 
@@ -467,9 +463,9 @@ func FuzzSysctlKey(f *testing.F) {
 
 func TestValidateSysctl(t *testing.T) {
 	for _, tc := range []struct {
-		key                  string
-		hostNetwork, hostIPC bool
-		dotted               string
+		key                          string
+		hostNetwork, hostIPC, userNS bool
+		dotted                       string
 	}{
 		{key: "net.ipv4.ip_forward", dotted: "net.ipv4.ip_forward"},
 		{key: "kernel.shm_rmid_forced", dotted: "kernel.shm_rmid_forced"},
@@ -483,8 +479,9 @@ func TestValidateSysctl(t *testing.T) {
 		// host IPC namespace.
 		{key: "kernel.shm_rmid_forced", hostNetwork: true, dotted: "kernel.shm_rmid_forced"},
 		{key: "net.ipv4.ip_forward", hostIPC: true, dotted: "net.ipv4.ip_forward"},
+		{key: "user.max_user_namespaces", userNS: true, dotted: "user.max_user_namespaces"},
 	} {
-		dotted, err := validateSysctl(tc.key, tc.hostNetwork, tc.hostIPC)
+		dotted, err := validateSysctl(tc.key, tc.hostNetwork, tc.hostIPC, tc.userNS)
 		require.NoError(t, err, "key %q", tc.key)
 		assert.Equal(t, tc.dotted, dotted, "key %q", tc.key)
 	}
@@ -509,11 +506,11 @@ func TestValidateSysctl(t *testing.T) {
 		{key: "kernel.shm_next_id", wantErr: errdefs.ErrInvalidArgument},
 		{key: "kernel.msg_next_id", wantErr: errdefs.ErrInvalidArgument},
 		{key: "net/ipv4/conf/eth0.100/rp_filter", wantErr: errdefs.ErrNotImplemented},
-		{key: "user.max_user_namespaces", wantErr: errdefs.ErrNotImplemented},
+		{key: "user.max_user_namespaces", wantErr: errdefs.ErrInvalidArgument},
 		{key: "vm.swappiness", wantErr: errdefs.ErrInvalidArgument},
 		{key: "net.\x00", wantErr: errdefs.ErrInvalidArgument},
 	} {
-		_, err := validateSysctl(tc.key, tc.hostNetwork, tc.hostIPC)
+		_, err := validateSysctl(tc.key, tc.hostNetwork, tc.hostIPC, false)
 		assert.ErrorIs(t, err, tc.wantErr, "key %q, host network %v, host IPC %v", tc.key, tc.hostNetwork, tc.hostIPC)
 	}
 }
