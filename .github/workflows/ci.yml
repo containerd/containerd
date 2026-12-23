@@ -471,7 +471,7 @@ jobs:
       # Build the shim with tracing enabled, so that the integration suite
       # covers trace context propagation to runc and the OCI hooks.
       BUILDTAGS: shim_tracing
-      RUST_SHIM_VERSION: "0.2.0"
+      RUST_SHIM_VERSION: "0.3.0"
       RUST_TOOLCHAIN: "1.91"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
