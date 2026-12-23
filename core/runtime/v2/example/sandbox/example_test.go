@@ -22,6 +22,7 @@ import (
 	"time"
 
 	sandboxapi "github.com/containerd/containerd/api/runtime/sandbox/v1"
+	"github.com/containerd/containerd/api/types"
 )
 
 type testShutdownService struct {
@@ -57,7 +58,7 @@ func TestSandboxLifecycle(t *testing.T) {
 	_, err := svc.CreateSandbox(ctx, &sandboxapi.CreateSandboxRequest{
 		SandboxID:   "sandbox-1",
 		BundlePath:  "/tmp/bundle",
-		NetnsPath:   "/var/run/netns/test",
+		Sandbox:     &types.Sandbox{Config: &types.SandboxConfig{NetnsPath: "/var/run/netns/test"}},
 		Annotations: map[string]string{"example": "true"},
 	})
 	if err != nil {
@@ -96,6 +97,10 @@ func TestSandboxLifecycle(t *testing.T) {
 	}
 	if got := statusResp.GetInfo()["annotation.example"]; got != "true" {
 		t.Fatalf("SandboxStatus annotation.example = %q, want true", got)
+	}
+
+	if got := statusResp.GetInfo()["netns"]; got != "/var/run/netns/test" {
+		t.Fatalf("SandboxStatus netns = %q, want /var/run/netns/test", got)
 	}
 
 	waitDone := make(chan *sandboxapi.WaitSandboxResponse, 1)

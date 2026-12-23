@@ -17,6 +17,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -65,8 +66,8 @@ func (s *remoteSandboxController) Create(ctx context.Context, sandboxInfo sandbo
 	_, err := s.client.Create(ctx, &api.ControllerCreateRequest{
 		SandboxID:   sandboxInfo.ID,
 		Rootfs:      mount.ToProto(options.Rootfs),
-		Options:     typeurl.MarshalProto(options.Options),
-		NetnsPath:   options.NetNSPath,
+		Options:     typeurl.MarshalProto(options.Options),                        //nolint:staticcheck // deprecated, kept for backward compatibility
+		NetnsPath:   cmp.Or(options.NetNSPath, sandboxInfo.Config.GetNetnsPath()), //nolint:staticcheck // deprecated, kept for backward compatibility
 		Annotations: options.Annotations,
 		Sandbox:     apiSandbox,
 		Sandboxer:   s.sandboxerName,
@@ -94,7 +95,7 @@ func (s *remoteSandboxController) Start(ctx context.Context, sandboxID string) (
 		Labels:    resp.GetLabels(),
 		Address:   resp.GetAddress(),
 		Version:   resp.GetVersion(),
-		Spec:      resp.GetSpec(),
+		Spec:      resp.GetSpec(), //nolint:staticcheck // deprecated, used by podsandbox/ and by controllers that return no attachments
 
 		Attachments: resp.GetAttachments(),
 	}, nil
@@ -202,7 +203,7 @@ func (s *remoteSandboxController) Status(ctx context.Context, sandboxID string, 
 		Info:      resp.GetInfo(),
 		CreatedAt: protobuf.FromTimestampOrZero(resp.GetCreatedAt()),
 		ExitedAt:  protobuf.FromTimestampOrZero(resp.GetExitedAt()),
-		Extra:     resp.GetExtra(),
+		Extra:     resp.GetExtra(), //nolint:staticcheck // deprecated, kept for backward compatibility
 		Address:   resp.GetAddress(),
 		Version:   resp.GetVersion(),
 	}, nil

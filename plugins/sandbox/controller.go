@@ -17,6 +17,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -183,8 +184,8 @@ func (c *controllerLocal) Create(ctx context.Context, info sandbox.Sandbox, opts
 		SandboxID:   sandboxID,
 		BundlePath:  shim.Bundle(),
 		Rootfs:      mount.ToProto(coptions.Rootfs),
-		Options:     typeurl.MarshalProto(coptions.Options),
-		NetnsPath:   coptions.NetNSPath,
+		Options:     typeurl.MarshalProto(coptions.Options),                 //nolint:staticcheck // deprecated, kept for backward compatibility
+		NetnsPath:   cmp.Or(coptions.NetNSPath, info.Config.GetNetnsPath()), //nolint:staticcheck // deprecated, kept for backward compatibility
 		Annotations: coptions.Annotations,
 		Sandbox:     sandbox.ToProto(&info),
 	}); err != nil {
@@ -218,7 +219,7 @@ func (c *controllerLocal) Start(ctx context.Context, sandboxID string) (sandbox.
 		Address:   address,
 		Version:   uint32(version),
 		CreatedAt: resp.GetCreatedAt().AsTime(),
-		Spec:      resp.GetSpec(),
+		Spec:      resp.GetSpec(), //nolint:staticcheck // deprecated, used by podsandbox/ and by controllers that return no attachments
 
 		Attachments: resp.GetAttachments(),
 	}, nil
@@ -343,7 +344,7 @@ func (c *controllerLocal) Status(ctx context.Context, sandboxID string, verbose 
 		Info:      resp.GetInfo(),
 		CreatedAt: protobuf.FromTimestampOrZero(resp.GetCreatedAt()),
 		ExitedAt:  protobuf.FromTimestampOrZero(resp.GetExitedAt()),
-		Extra:     resp.GetExtra(),
+		Extra:     resp.GetExtra(), //nolint:staticcheck // deprecated, kept for backward compatibility
 		Address:   address,
 		Version:   uint32(version),
 	}, nil

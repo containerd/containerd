@@ -80,13 +80,19 @@ var restoredAttachments = &types.SandboxAttachments{
 	LinuxNamespaces: []*types.LinuxNamespace{{Type: "ipc", Scope: types.LinuxNamespace_SCOPE_SANDBOX, Path: "/ns/ipc"}},
 }
 
-// fakeControllerClient records the checkpoint and restore requests. Calling
-// any other method panics on the nil embedded client.
+// fakeControllerClient records the create, checkpoint and restore requests.
+// Calling any other method panics on the nil embedded client.
 type fakeControllerClient struct {
 	api.ControllerClient
+	create     *api.ControllerCreateRequest
 	checkpoint *api.ControllerCheckpointRequest
 	restore    *api.ControllerRestoreRequest
 	err        error
+}
+
+func (f *fakeControllerClient) Create(_ context.Context, req *api.ControllerCreateRequest, _ ...grpc.CallOption) (*api.ControllerCreateResponse, error) {
+	f.create = req
+	return &api.ControllerCreateResponse{SandboxID: req.GetSandboxID()}, f.err
 }
 
 func (f *fakeControllerClient) Checkpoint(_ context.Context, req *api.ControllerCheckpointRequest, _ ...grpc.CallOption) (*api.ControllerCheckpointResponse, error) {
@@ -114,6 +120,22 @@ func (f *fakeControllerClient) Restore(_ context.Context, req *api.ControllerRes
 
 		Attachments: restoredAttachments,
 	}, nil
+}
+
+// A controller of an older release reads only the deprecated field.
+func TestCreateNetNSPath(t *testing.T) {
+	client := &fakeControllerClient{}
+	c := NewSandboxController(client, "remote")
+	info := sandbox.Sandbox{ID: "sb", Config: &types.SandboxConfig{NetnsPath: "/var/run/netns/config"}}
+
+	require.NoError(t, c.Create(context.Background(), info))
+	assert.Equal(t, "/var/run/netns/config", client.create.GetNetnsPath())
+
+	require.NoError(t, c.Create(context.Background(), info, sandbox.WithNetNSPath("/var/run/netns/option")))
+	assert.Equal(t, "/var/run/netns/option", client.create.GetNetnsPath())
+
+	require.NoError(t, c.Create(context.Background(), sandbox.Sandbox{ID: "sb"}))
+	assert.Empty(t, client.create.GetNetnsPath())
 }
 
 func TestCheckpoint(t *testing.T) {

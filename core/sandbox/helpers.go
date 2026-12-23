@@ -40,7 +40,7 @@ func ToProto(sandbox *Sandbox) *types.Sandbox {
 		CreatedAt:  protobuf.ToTimestamp(sandbox.CreatedAt),
 		UpdatedAt:  protobuf.ToTimestamp(sandbox.UpdatedAt),
 		Extensions: extensions,
-		Spec:       typeurl.MarshalProto(sandbox.Spec),
+		Spec:       typeurl.MarshalProto(sandbox.Spec), //nolint:staticcheck // deprecated, used by podsandbox/ and by controllers that return no attachments
 		Config:     sandbox.Config,
 	}
 }
@@ -61,7 +61,7 @@ func FromProto(sandboxpb *types.Sandbox) Sandbox {
 		ID:         sandboxpb.SandboxID,
 		Labels:     sandboxpb.Labels,
 		Runtime:    runtime,
-		Spec:       sandboxpb.Spec,
+		Spec:       sandboxpb.Spec, //nolint:staticcheck // deprecated, used by podsandbox/ and by controllers that return no attachments
 		Sandboxer:  sandboxpb.Sandboxer,
 		CreatedAt:  protobuf.FromTimestamp(sandboxpb.CreatedAt),
 		UpdatedAt:  protobuf.FromTimestamp(sandboxpb.UpdatedAt),

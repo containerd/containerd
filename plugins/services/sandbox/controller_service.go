@@ -130,8 +130,8 @@ func (s *controllerService) Create(ctx context.Context, req *api.ControllerCreat
 		sb = sandbox.Sandbox{ID: req.GetSandboxID()}
 	}
 	err = ctrl.Create(ctx, sb,
-		sandbox.WithOptions(req.GetOptions()),
-		sandbox.WithNetNSPath(req.GetNetnsPath()),
+		sandbox.WithOptions(req.GetOptions()),     //nolint:staticcheck // deprecated, kept for backward compatibility
+		sandbox.WithNetNSPath(req.GetNetnsPath()), //nolint:staticcheck // deprecated, kept for backward compatibility
 		sandbox.WithRootFS(mount.FromProto(req.GetRootfs())),
 		sandbox.WithAnnotations(req.GetAnnotations()),
 	)
@@ -179,7 +179,7 @@ func (s *controllerService) Start(ctx context.Context, req *api.ControllerStartR
 		Labels:    inst.Labels,
 		Address:   inst.Address,
 		Version:   inst.Version,
-		Spec:      typeurl.MarshalProto(inst.Spec),
+		Spec:      typeurl.MarshalProto(inst.Spec), //nolint:staticcheck // deprecated, used by podsandbox/ and by controllers that return no attachments
 
 		Attachments: inst.Attachments,
 	}, nil
@@ -245,7 +245,7 @@ func (s *controllerService) Status(ctx context.Context, req *api.ControllerStatu
 		Version:   cstatus.Version,
 		CreatedAt: protobuf.ToTimestamp(cstatus.CreatedAt),
 		ExitedAt:  protobuf.ToTimestamp(cstatus.ExitedAt),
-		Extra:     extra,
+		Extra:     extra, //nolint:staticcheck // deprecated, kept for backward compatibility
 	}, nil
 }
 

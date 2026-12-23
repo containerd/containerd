@@ -143,7 +143,7 @@ func (s *exampleService) CreateSandbox(ctx context.Context, req *sandboxapi.Crea
 	s.sandboxes[req.GetSandboxID()] = &sandboxState{
 		id:          req.GetSandboxID(),
 		bundlePath:  req.GetBundlePath(),
-		netnsPath:   req.GetNetnsPath(),
+		netnsPath:   req.GetSandbox().GetConfig().GetNetnsPath(),
 		annotations: copied,
 		state:       "SANDBOX_NOTREADY",
 		createdAt:   time.Now().UTC(),

@@ -41,9 +41,8 @@ message Sandbox {
   // Spec is sandbox configuration (kin of OCI runtime spec), spec's data will be written to a config.json file in the
   // bundle directory (similary to OCI spec).
   //
-  // TODO: mark as deprecated in favor of config once it is wired on the
-  // containerd side.
-  google.protobuf.Any spec = 3;
+  // Deprecated: use `config` instead.
+  google.protobuf.Any spec = 3 [deprecated = true];
   // Labels provides an area to include arbitrary data on containers.
   map<string, string> labels = 4;
   // CreatedAt is the time the container was first created.
