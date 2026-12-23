@@ -41,20 +41,16 @@ message Sandbox {
   // Spec is sandbox configuration (kin of OCI runtime spec), spec's data will be written to a config.json file in the
   // bundle directory (similary to OCI spec).
   //
-  // TODO: mark as deprecated in favor of config once it is wired on the
-  // containerd side.
-  google.protobuf.Any spec = 3;
+  // Deprecated: use `config` instead.
+  google.protobuf.Any spec = 3 [deprecated = true];
   // Labels provides an area to include arbitrary data on containers.
   map<string, string> labels = 4;
   // CreatedAt is the time the container was first created.
   google.protobuf.Timestamp created_at = 5;
   // UpdatedAt is the last time the container was mutated.
   google.protobuf.Timestamp updated_at = 6;
-  // Extensions specify additional requested sandbox configuration,
-  // conditionally passed based on advertised capabilities. Shims should
-  // implement and apply the requested configuration for advertised
-  // capabilities, or fail the request. Shims may ignore unrecognized keys
-  // that are distinct from advertised capabilities.
+  // Extensions are client-specified data stored with the sandbox, keyed by a
+  // unique name. A shim ignores an extension that it does not recognize.
   map<string, google.protobuf.Any> extensions = 7;
   // Config specifies the requested sandbox configuration.
   SandboxConfig config = 8;
@@ -185,8 +181,7 @@ message SandboxAttachments {
 
 // RuncSandboxConfig holds the options that apply only to a runtime that uses
 // the namespaces of the host kernel. It is carried in Sandbox.extensions
-// under the key "containerd.types.RuncSandboxConfig". To receive it from
-// containerd, a shim must advertise CAPABILITY_RUNC_SANDBOX_CONFIG.
+// under the key "containerd.types.RuncSandboxConfig".
 message RuncSandboxConfig {
   // Sysctls are a set of key value pairs that are set for the sandbox on
   // start, as resolved by the caller.
@@ -214,6 +209,4 @@ message RestoreSandboxContainer {
   // Name is the stable name of the container. It must match the name of a
   // container in the checkpoint, which is how the container is matched.
   string name = 2;
-  // Spec is the OCI runtime spec of the container in the restored sandbox.
-  google.protobuf.Any spec = 3;
 }

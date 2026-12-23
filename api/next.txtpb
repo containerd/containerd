@@ -25303,10 +25303,6 @@ file: {
       name: "CAPABILITY_SANDBOX_CONFIG"
       number: 1
     }
-    value: {
-      name: "CAPABILITY_RUNC_SANDBOX_CONFIG"
-      number: 2
-    }
   }
   options: {
     go_package: "github.com/containerd/containerd/api/runtime/bootstrap/v1;bootstrap"
@@ -25315,7 +25311,7 @@ file: {
     location: {
       span: 33
       span: 0
-      span: 147
+      span: 142
       span: 1
     }
     location: {
@@ -26308,7 +26304,7 @@ file: {
       path: 1
       span: 136
       span: 0
-      span: 147
+      span: 142
       span: 1
       leading_comments: " Capability defines optional features that can be negotiated between\n containerd and shims.\n"
     }
@@ -26378,36 +26374,6 @@ file: {
       span: 141
       span: 30
       span: 31
-    }
-    location: {
-      path: 5
-      path: 1
-      path: 2
-      path: 2
-      span: 146
-      span: 2
-      span: 37
-      leading_comments: " CAPABILITY_RUNC_SANDBOX_CONFIG is an optional capability set by a shim\n that supports runc-style sandboxes, which use the namespaces of the host\n kernel. It tells containerd to provide RuncSandboxConfig to the shim in\n Sandbox.extensions. This capability implies CAPABILITY_SANDBOX_CONFIG.\n"
-    }
-    location: {
-      path: 5
-      path: 1
-      path: 2
-      path: 2
-      path: 1
-      span: 146
-      span: 2
-      span: 32
-    }
-    location: {
-      path: 5
-      path: 1
-      path: 2
-      path: 2
-      path: 2
-      span: 146
-      span: 35
-      span: 36
     }
   }
   syntax: "proto3"
@@ -26994,6 +26960,9 @@ file: {
       type: TYPE_MESSAGE
       type_name: ".google.protobuf.Any"
       json_name: "spec"
+      options: {
+        deprecated: true
+      }
     }
     field: {
       name: "labels"
@@ -27429,14 +27398,6 @@ file: {
       type: TYPE_STRING
       json_name: "name"
     }
-    field: {
-      name: "spec"
-      number: 3
-      label: LABEL_OPTIONAL
-      type: TYPE_MESSAGE
-      type_name: ".google.protobuf.Any"
-      json_name: "spec"
-    }
   }
   options: {
     go_package: "github.com/containerd/containerd/api/types;types"
@@ -27445,7 +27406,7 @@ file: {
     location: {
       span: 16
       span: 0
-      span: 218
+      span: 211
       span: 1
     }
     location: {
@@ -27500,7 +27461,7 @@ file: {
       path: 0
       span: 28
       span: 0
-      span: 62
+      span: 58
       span: 1
       leading_comments: " Sandbox represents a sandbox metadata object that keeps all info required by controller to\n work with a particular instance.\n"
     }
@@ -27713,10 +27674,10 @@ file: {
       path: 0
       path: 2
       path: 2
-      span: 45
+      span: 44
       span: 2
-      span: 31
-      leading_comments: " Spec is sandbox configuration (kin of OCI runtime spec), spec's data will be written to a config.json file in the\n bundle directory (similary to OCI spec).\n\n TODO: mark as deprecated in favor of config once it is wired on the\n containerd side.\n"
+      span: 51
+      leading_comments: " Spec is sandbox configuration (kin of OCI runtime spec), spec's data will be written to a config.json file in the\n bundle directory (similary to OCI spec).\n\n Deprecated: use `config` instead.\n"
     }
     location: {
       path: 4
@@ -27724,7 +27685,7 @@ file: {
       path: 2
       path: 2
       path: 6
-      span: 45
+      span: 44
       span: 2
       span: 21
     }
@@ -27734,7 +27695,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 45
+      span: 44
       span: 22
       span: 26
     }
@@ -27744,7 +27705,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 45
+      span: 44
       span: 29
       span: 30
     }
@@ -27752,8 +27713,29 @@ file: {
       path: 4
       path: 0
       path: 2
+      path: 2
+      path: 8
+      span: 44
+      span: 31
+      span: 50
+    }
+    location: {
+      path: 4
+      path: 0
+      path: 2
+      path: 2
+      path: 8
       path: 3
-      span: 47
+      span: 44
+      span: 32
+      span: 49
+    }
+    location: {
+      path: 4
+      path: 0
+      path: 2
+      path: 3
+      span: 46
       span: 2
       span: 33
       leading_comments: " Labels provides an area to include arbitrary data on containers.\n"
@@ -27764,7 +27746,7 @@ file: {
       path: 2
       path: 3
       path: 6
-      span: 47
+      span: 46
       span: 2
       span: 21
     }
@@ -27774,7 +27756,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 47
+      span: 46
       span: 22
       span: 28
     }
@@ -27784,7 +27766,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 47
+      span: 46
       span: 31
       span: 32
     }
@@ -27793,7 +27775,7 @@ file: {
       path: 0
       path: 2
       path: 4
-      span: 49
+      span: 48
       span: 2
       span: 43
       leading_comments: " CreatedAt is the time the container was first created.\n"
@@ -27804,7 +27786,7 @@ file: {
       path: 2
       path: 4
       path: 6
-      span: 49
+      span: 48
       span: 2
       span: 27
     }
@@ -27814,7 +27796,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 49
+      span: 48
       span: 28
       span: 38
     }
@@ -27824,7 +27806,7 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 49
+      span: 48
       span: 41
       span: 42
     }
@@ -27833,7 +27815,7 @@ file: {
       path: 0
       path: 2
       path: 5
-      span: 51
+      span: 50
       span: 2
       span: 43
       leading_comments: " UpdatedAt is the last time the container was mutated.\n"
@@ -27844,7 +27826,7 @@ file: {
       path: 2
       path: 5
       path: 6
-      span: 51
+      span: 50
       span: 2
       span: 27
     }
@@ -27854,7 +27836,7 @@ file: {
       path: 2
       path: 5
       path: 1
-      span: 51
+      span: 50
       span: 28
       span: 38
     }
@@ -27864,7 +27846,7 @@ file: {
       path: 2
       path: 5
       path: 3
-      span: 51
+      span: 50
       span: 41
       span: 42
     }
@@ -27873,10 +27855,10 @@ file: {
       path: 0
       path: 2
       path: 6
-      span: 57
+      span: 53
       span: 2
       span: 50
-      leading_comments: " Extensions specify additional requested sandbox configuration,\n conditionally passed based on advertised capabilities. Shims should\n implement and apply the requested configuration for advertised\n capabilities, or fail the request. Shims may ignore unrecognized keys\n that are distinct from advertised capabilities.\n"
+      leading_comments: " Extensions are client-specified data stored with the sandbox, keyed by a\n unique name. A shim ignores an extension that it does not recognize.\n"
     }
     location: {
       path: 4
@@ -27884,7 +27866,7 @@ file: {
       path: 2
       path: 6
       path: 6
-      span: 57
+      span: 53
       span: 2
       span: 34
     }
@@ -27894,7 +27876,7 @@ file: {
       path: 2
       path: 6
       path: 1
-      span: 57
+      span: 53
       span: 35
       span: 45
     }
@@ -27904,7 +27886,7 @@ file: {
       path: 2
       path: 6
       path: 3
-      span: 57
+      span: 53
       span: 48
       span: 49
     }
@@ -27913,7 +27895,7 @@ file: {
       path: 0
       path: 2
       path: 7
-      span: 59
+      span: 55
       span: 2
       span: 27
       leading_comments: " Config specifies the requested sandbox configuration.\n"
@@ -27924,7 +27906,7 @@ file: {
       path: 2
       path: 7
       path: 6
-      span: 59
+      span: 55
       span: 2
       span: 15
     }
@@ -27934,7 +27916,7 @@ file: {
       path: 2
       path: 7
       path: 1
-      span: 59
+      span: 55
       span: 16
       span: 22
     }
@@ -27944,7 +27926,7 @@ file: {
       path: 2
       path: 7
       path: 3
-      span: 59
+      span: 55
       span: 25
       span: 26
     }
@@ -27953,7 +27935,7 @@ file: {
       path: 0
       path: 2
       path: 8
-      span: 61
+      span: 57
       span: 2
       span: 24
       leading_comments: " Sandboxer is the name of the sandbox controller who manages the sandbox.\n"
@@ -27964,7 +27946,7 @@ file: {
       path: 2
       path: 8
       path: 5
-      span: 61
+      span: 57
       span: 2
       span: 8
     }
@@ -27974,7 +27956,7 @@ file: {
       path: 2
       path: 8
       path: 1
-      span: 61
+      span: 57
       span: 9
       span: 18
     }
@@ -27984,16 +27966,16 @@ file: {
       path: 2
       path: 8
       path: 3
-      span: 61
+      span: 57
       span: 21
       span: 23
     }
     location: {
       path: 4
       path: 1
-      span: 67
+      span: 63
       span: 0
-      span: 100
+      span: 96
       span: 1
       leading_comments: " SandboxConfig describes the requested sandbox. Its fields apply to every\n kind of runtime. A runtime uses its default for an unset field. Options\n that apply to only one kind of runtime are carried in Sandbox.extensions.\n"
     }
@@ -28001,7 +27983,7 @@ file: {
       path: 4
       path: 1
       path: 1
-      span: 67
+      span: 63
       span: 8
       span: 21
     }
@@ -28010,7 +27992,7 @@ file: {
       path: 1
       path: 2
       path: 0
-      span: 69
+      span: 65
       span: 2
       span: 22
       leading_comments: " Hostname configures the sandbox's hostname.\n"
@@ -28021,7 +28003,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 69
+      span: 65
       span: 2
       span: 8
     }
@@ -28031,7 +28013,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 69
+      span: 65
       span: 9
       span: 17
     }
@@ -28041,7 +28023,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 69
+      span: 65
       span: 20
       span: 21
     }
@@ -28050,9 +28032,9 @@ file: {
       path: 1
       path: 3
       path: 0
-      span: 71
+      span: 67
       span: 2
-      span: 78
+      span: 74
       span: 3
     }
     location: {
@@ -28061,7 +28043,7 @@ file: {
       path: 3
       path: 0
       path: 1
-      span: 71
+      span: 67
       span: 10
       span: 13
     }
@@ -28072,7 +28054,7 @@ file: {
       path: 0
       path: 2
       path: 0
-      span: 73
+      span: 69
       span: 4
       span: 32
       leading_comments: " Servers is the list of DNS servers.\n"
@@ -28085,7 +28067,7 @@ file: {
       path: 2
       path: 0
       path: 4
-      span: 73
+      span: 69
       span: 4
       span: 12
     }
@@ -28097,7 +28079,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 73
+      span: 69
       span: 13
       span: 19
     }
@@ -28109,7 +28091,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 73
+      span: 69
       span: 20
       span: 27
     }
@@ -28121,7 +28103,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 73
+      span: 69
       span: 30
       span: 31
     }
@@ -28132,7 +28114,7 @@ file: {
       path: 0
       path: 2
       path: 1
-      span: 75
+      span: 71
       span: 4
       span: 33
       leading_comments: " Searches is the list of DNS search domains.\n"
@@ -28145,7 +28127,7 @@ file: {
       path: 2
       path: 1
       path: 4
-      span: 75
+      span: 71
       span: 4
       span: 12
     }
@@ -28157,7 +28139,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 75
+      span: 71
       span: 13
       span: 19
     }
@@ -28169,7 +28151,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 75
+      span: 71
       span: 20
       span: 28
     }
@@ -28181,7 +28163,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 75
+      span: 71
       span: 31
       span: 32
     }
@@ -28192,7 +28174,7 @@ file: {
       path: 0
       path: 2
       path: 2
-      span: 77
+      span: 73
       span: 4
       span: 32
       leading_comments: " Options is the list of DNS options.\n"
@@ -28205,7 +28187,7 @@ file: {
       path: 2
       path: 2
       path: 4
-      span: 77
+      span: 73
       span: 4
       span: 12
     }
@@ -28217,7 +28199,7 @@ file: {
       path: 2
       path: 2
       path: 5
-      span: 77
+      span: 73
       span: 13
       span: 19
     }
@@ -28229,7 +28211,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 77
+      span: 73
       span: 20
       span: 27
     }
@@ -28241,7 +28223,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 77
+      span: 73
       span: 30
       span: 31
     }
@@ -28250,7 +28232,7 @@ file: {
       path: 1
       path: 2
       path: 1
-      span: 81
+      span: 77
       span: 2
       span: 14
       leading_comments: " DNS configures the resolver of the sandbox. An empty DNS message requests\n an empty resolver configuration.\n"
@@ -28261,7 +28243,7 @@ file: {
       path: 2
       path: 1
       path: 6
-      span: 81
+      span: 77
       span: 2
       span: 5
     }
@@ -28271,7 +28253,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 81
+      span: 77
       span: 6
       span: 9
     }
@@ -28281,7 +28263,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 81
+      span: 77
       span: 12
       span: 13
     }
@@ -28290,9 +28272,9 @@ file: {
       path: 1
       path: 3
       path: 1
-      span: 83
+      span: 79
       span: 2
-      span: 91
+      span: 87
       span: 3
     }
     location: {
@@ -28301,7 +28283,7 @@ file: {
       path: 3
       path: 1
       path: 1
-      span: 83
+      span: 79
       span: 10
       span: 19
     }
@@ -28312,7 +28294,7 @@ file: {
       path: 1
       path: 2
       path: 0
-      span: 85
+      span: 81
       span: 4
       span: 41
       leading_comments: " CPULimitMillis is the CPU limit (in thousandths of a CPU).\n"
@@ -28325,7 +28307,7 @@ file: {
       path: 2
       path: 0
       path: 4
-      span: 85
+      span: 81
       span: 4
       span: 12
     }
@@ -28337,7 +28319,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 85
+      span: 81
       span: 13
       span: 19
     }
@@ -28349,7 +28331,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 85
+      span: 81
       span: 20
       span: 36
     }
@@ -28361,7 +28343,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 85
+      span: 81
       span: 39
       span: 40
     }
@@ -28372,7 +28354,7 @@ file: {
       path: 1
       path: 2
       path: 1
-      span: 87
+      span: 83
       span: 4
       span: 43
       leading_comments: " MemoryLimitBytes is the memory limit (in bytes).\n"
@@ -28385,7 +28367,7 @@ file: {
       path: 2
       path: 1
       path: 4
-      span: 87
+      span: 83
       span: 4
       span: 12
     }
@@ -28397,7 +28379,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 87
+      span: 83
       span: 13
       span: 19
     }
@@ -28409,7 +28391,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 87
+      span: 83
       span: 20
       span: 38
     }
@@ -28421,7 +28403,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 87
+      span: 83
       span: 41
       span: 42
     }
@@ -28432,7 +28414,7 @@ file: {
       path: 1
       path: 2
       path: 2
-      span: 90
+      span: 86
       span: 4
       span: 35
       leading_comments: " CPUShares is the relative weight (ratio) vs. other cgroups with CPU\n shares.\n"
@@ -28445,7 +28427,7 @@ file: {
       path: 2
       path: 2
       path: 4
-      span: 90
+      span: 86
       span: 4
       span: 12
     }
@@ -28457,7 +28439,7 @@ file: {
       path: 2
       path: 2
       path: 5
-      span: 90
+      span: 86
       span: 13
       span: 19
     }
@@ -28469,7 +28451,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 90
+      span: 86
       span: 20
       span: 30
     }
@@ -28481,7 +28463,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 90
+      span: 86
       span: 33
       span: 34
     }
@@ -28490,7 +28472,7 @@ file: {
       path: 1
       path: 2
       path: 2
-      span: 94
+      span: 90
       span: 2
       span: 26
       leading_comments: " Resources are the aggregate resource limits of the workload in the\n sandbox.\n"
@@ -28501,7 +28483,7 @@ file: {
       path: 2
       path: 2
       path: 6
-      span: 94
+      span: 90
       span: 2
       span: 11
     }
@@ -28511,7 +28493,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 94
+      span: 90
       span: 12
       span: 21
     }
@@ -28521,7 +28503,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 94
+      span: 90
       span: 24
       span: 25
     }
@@ -28530,7 +28512,7 @@ file: {
       path: 1
       path: 2
       path: 3
-      span: 97
+      span: 93
       span: 2
       span: 24
       leading_comments: " NetnsPath is the path to the network namespace of the sandbox.\n"
@@ -28541,7 +28523,7 @@ file: {
       path: 2
       path: 3
       path: 5
-      span: 97
+      span: 93
       span: 2
       span: 8
     }
@@ -28551,7 +28533,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 97
+      span: 93
       span: 9
       span: 19
     }
@@ -28561,7 +28543,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 97
+      span: 93
       span: 22
       span: 23
     }
@@ -28570,7 +28552,7 @@ file: {
       path: 1
       path: 2
       path: 4
-      span: 99
+      span: 95
       span: 2
       span: 31
       leading_comments: " Linux is the configuration applicable on Linux only.\n"
@@ -28581,7 +28563,7 @@ file: {
       path: 2
       path: 4
       path: 6
-      span: 99
+      span: 95
       span: 2
       span: 20
     }
@@ -28591,7 +28573,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 99
+      span: 95
       span: 21
       span: 26
     }
@@ -28601,16 +28583,16 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 99
+      span: 95
       span: 29
       span: 30
     }
     location: {
       path: 4
       path: 2
-      span: 103
+      span: 99
       span: 0
-      span: 137
+      span: 133
       span: 1
       leading_comments: " LinuxSandboxConfig is the Linux-specific part of SandboxConfig.\n"
     }
@@ -28618,7 +28600,7 @@ file: {
       path: 4
       path: 2
       path: 1
-      span: 103
+      span: 99
       span: 8
       span: 26
     }
@@ -28627,7 +28609,7 @@ file: {
       path: 2
       path: 2
       path: 0
-      span: 106
+      span: 102
       span: 2
       span: 32
       leading_comments: " HostCgroupParent specifies the path to the host cgroup that is the\n parent of the cgroups of the sandbox.\n"
@@ -28638,7 +28620,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 106
+      span: 102
       span: 2
       span: 8
     }
@@ -28648,7 +28630,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 106
+      span: 102
       span: 9
       span: 27
     }
@@ -28658,7 +28640,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 106
+      span: 102
       span: 30
       span: 31
     }
@@ -28667,7 +28649,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 109
+      span: 105
       span: 2
       span: 35
       leading_comments: " SELinuxProcessLabel specifies the SELinux context that the sandbox\n process is run as.\n"
@@ -28678,7 +28660,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 109
+      span: 105
       span: 2
       span: 8
     }
@@ -28688,7 +28670,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 109
+      span: 105
       span: 9
       span: 30
     }
@@ -28698,7 +28680,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 109
+      span: 105
       span: 33
       span: 34
     }
@@ -28707,7 +28689,7 @@ file: {
       path: 2
       path: 2
       path: 2
-      span: 112
+      span: 108
       span: 2
       span: 33
       leading_comments: " SELinuxMountLabel specifies the SELinux context for the mounts in the\n sandbox.\n"
@@ -28718,7 +28700,7 @@ file: {
       path: 2
       path: 2
       path: 5
-      span: 112
+      span: 108
       span: 2
       span: 8
     }
@@ -28728,7 +28710,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 112
+      span: 108
       span: 9
       span: 28
     }
@@ -28738,7 +28720,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 112
+      span: 108
       span: 31
       span: 32
     }
@@ -28747,7 +28729,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 117
+      span: 113
       span: 2
       span: 41
       leading_comments: " Namespaces specifies the scope of each namespace type for the containers\n of the sandbox. The runtime uses its default for an unlisted type. A\n \"network\" entry does not carry a path. The path of the network namespace\n is SandboxConfig.netns_path.\n"
@@ -28758,7 +28740,7 @@ file: {
       path: 2
       path: 3
       path: 4
-      span: 117
+      span: 113
       span: 2
       span: 10
     }
@@ -28768,7 +28750,7 @@ file: {
       path: 2
       path: 3
       path: 6
-      span: 117
+      span: 113
       span: 11
       span: 25
     }
@@ -28778,7 +28760,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 117
+      span: 113
       span: 26
       span: 36
     }
@@ -28788,7 +28770,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 117
+      span: 113
       span: 39
       span: 40
     }
@@ -28797,9 +28779,9 @@ file: {
       path: 2
       path: 3
       path: 0
-      span: 120
+      span: 116
       span: 2
-      span: 128
+      span: 124
       span: 3
       leading_comments: " IDMapping specifies UID/GID mappings.\n"
     }
@@ -28809,7 +28791,7 @@ file: {
       path: 3
       path: 0
       path: 1
-      span: 120
+      span: 116
       span: 10
       span: 19
     }
@@ -28820,7 +28802,7 @@ file: {
       path: 0
       path: 2
       path: 0
-      span: 122
+      span: 118
       span: 4
       span: 28
       leading_comments: " ContainerID is the starting UID/GID in the user namespace.\n"
@@ -28833,7 +28815,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 122
+      span: 118
       span: 4
       span: 10
     }
@@ -28845,7 +28827,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 122
+      span: 118
       span: 11
       span: 23
     }
@@ -28857,7 +28839,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 122
+      span: 118
       span: 26
       span: 27
     }
@@ -28868,7 +28850,7 @@ file: {
       path: 0
       path: 2
       path: 1
-      span: 125
+      span: 121
       span: 4
       span: 23
       leading_comments: " HostID is the starting UID/GID on the host to be mapped to\n container_id.\n"
@@ -28881,7 +28863,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 125
+      span: 121
       span: 4
       span: 10
     }
@@ -28893,7 +28875,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 125
+      span: 121
       span: 11
       span: 18
     }
@@ -28905,7 +28887,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 125
+      span: 121
       span: 21
       span: 22
     }
@@ -28916,7 +28898,7 @@ file: {
       path: 0
       path: 2
       path: 2
-      span: 127
+      span: 123
       span: 4
       span: 20
       leading_comments: " Size is the number of IDs to be mapped.\n"
@@ -28929,7 +28911,7 @@ file: {
       path: 2
       path: 2
       path: 5
-      span: 127
+      span: 123
       span: 4
       span: 10
     }
@@ -28941,7 +28923,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 127
+      span: 123
       span: 11
       span: 15
     }
@@ -28953,7 +28935,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 127
+      span: 123
       span: 18
       span: 19
     }
@@ -28962,7 +28944,7 @@ file: {
       path: 2
       path: 2
       path: 4
-      span: 130
+      span: 126
       span: 2
       span: 38
       leading_comments: " UIDMappings specifies user mappings for supporting user namespaces.\n"
@@ -28973,7 +28955,7 @@ file: {
       path: 2
       path: 4
       path: 4
-      span: 130
+      span: 126
       span: 2
       span: 10
     }
@@ -28983,7 +28965,7 @@ file: {
       path: 2
       path: 4
       path: 6
-      span: 130
+      span: 126
       span: 11
       span: 20
     }
@@ -28993,7 +28975,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 130
+      span: 126
       span: 21
       span: 33
     }
@@ -29003,7 +28985,7 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 130
+      span: 126
       span: 36
       span: 37
     }
@@ -29012,7 +28994,7 @@ file: {
       path: 2
       path: 2
       path: 5
-      span: 132
+      span: 128
       span: 2
       span: 38
       leading_comments: " GIDMappings specifies group mappings for supporting user namespaces.\n"
@@ -29023,7 +29005,7 @@ file: {
       path: 2
       path: 5
       path: 4
-      span: 132
+      span: 128
       span: 2
       span: 10
     }
@@ -29033,7 +29015,7 @@ file: {
       path: 2
       path: 5
       path: 6
-      span: 132
+      span: 128
       span: 11
       span: 20
     }
@@ -29043,7 +29025,7 @@ file: {
       path: 2
       path: 5
       path: 1
-      span: 132
+      span: 128
       span: 21
       span: 33
     }
@@ -29053,7 +29035,7 @@ file: {
       path: 2
       path: 5
       path: 3
-      span: 132
+      span: 128
       span: 36
       span: 37
     }
@@ -29062,7 +29044,7 @@ file: {
       path: 2
       path: 2
       path: 6
-      span: 136
+      span: 132
       span: 2
       span: 41
       leading_comments: " DevShmSizeBytes is the size of /dev/shm (in bytes). /dev/shm follows the\n scope of the \"ipc\" namespace.\n"
@@ -29073,7 +29055,7 @@ file: {
       path: 2
       path: 6
       path: 4
-      span: 136
+      span: 132
       span: 2
       span: 10
     }
@@ -29083,7 +29065,7 @@ file: {
       path: 2
       path: 6
       path: 5
-      span: 136
+      span: 132
       span: 11
       span: 17
     }
@@ -29093,7 +29075,7 @@ file: {
       path: 2
       path: 6
       path: 1
-      span: 136
+      span: 132
       span: 18
       span: 36
     }
@@ -29103,16 +29085,16 @@ file: {
       path: 2
       path: 6
       path: 3
-      span: 136
+      span: 132
       span: 39
       span: 40
     }
     location: {
       path: 4
       path: 3
-      span: 141
+      span: 137
       span: 0
-      span: 166
+      span: 162
       span: 1
       leading_comments: " LinuxNamespace is the configuration for a Linux namespace of a sandbox. A\n type appears at most once in a list.\n"
     }
@@ -29120,7 +29102,7 @@ file: {
       path: 4
       path: 3
       path: 1
-      span: 141
+      span: 137
       span: 8
       span: 22
     }
@@ -29129,7 +29111,7 @@ file: {
       path: 3
       path: 2
       path: 0
-      span: 143
+      span: 139
       span: 2
       span: 18
       leading_comments: " Type is the type of namespace, such as \"pid\" or \"ipc\".\n"
@@ -29140,7 +29122,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 143
+      span: 139
       span: 2
       span: 8
     }
@@ -29150,7 +29132,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 143
+      span: 139
       span: 9
       span: 13
     }
@@ -29160,7 +29142,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 143
+      span: 139
       span: 16
       span: 17
     }
@@ -29169,9 +29151,9 @@ file: {
       path: 3
       path: 4
       path: 0
-      span: 147
+      span: 143
       span: 2
-      span: 155
+      span: 151
       span: 3
       leading_comments: " Scope specifies which containers of a sandbox share a namespace. A\n runtime rejects an entry with SCOPE_UNSPECIFIED.\n"
     }
@@ -29181,7 +29163,7 @@ file: {
       path: 4
       path: 0
       path: 1
-      span: 147
+      span: 143
       span: 7
       span: 12
     }
@@ -29192,7 +29174,7 @@ file: {
       path: 0
       path: 2
       path: 0
-      span: 148
+      span: 144
       span: 4
       span: 26
     }
@@ -29204,7 +29186,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 148
+      span: 144
       span: 4
       span: 21
     }
@@ -29216,7 +29198,7 @@ file: {
       path: 2
       path: 0
       path: 2
-      span: 148
+      span: 144
       span: 24
       span: 25
     }
@@ -29227,7 +29209,7 @@ file: {
       path: 0
       path: 2
       path: 1
-      span: 150
+      span: 146
       span: 4
       span: 22
       leading_comments: " SCOPE_SANDBOX shares the namespace among the containers of the sandbox.\n"
@@ -29240,7 +29222,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 150
+      span: 146
       span: 4
       span: 17
     }
@@ -29252,7 +29234,7 @@ file: {
       path: 2
       path: 1
       path: 2
-      span: 150
+      span: 146
       span: 20
       span: 21
     }
@@ -29263,7 +29245,7 @@ file: {
       path: 0
       path: 2
       path: 2
-      span: 152
+      span: 148
       span: 4
       span: 24
       leading_comments: " SCOPE_CONTAINER gives each container a namespace of its own.\n"
@@ -29276,7 +29258,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 152
+      span: 148
       span: 4
       span: 19
     }
@@ -29288,7 +29270,7 @@ file: {
       path: 2
       path: 2
       path: 2
-      span: 152
+      span: 148
       span: 22
       span: 23
     }
@@ -29299,7 +29281,7 @@ file: {
       path: 0
       path: 2
       path: 3
-      span: 154
+      span: 150
       span: 4
       span: 19
       leading_comments: " SCOPE_NODE uses the namespace of the node.\n"
@@ -29312,7 +29294,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 154
+      span: 150
       span: 4
       span: 14
     }
@@ -29324,7 +29306,7 @@ file: {
       path: 2
       path: 3
       path: 2
-      span: 154
+      span: 150
       span: 17
       span: 18
     }
@@ -29333,7 +29315,7 @@ file: {
       path: 3
       path: 2
       path: 1
-      span: 156
+      span: 152
       span: 2
       span: 18
     }
@@ -29343,7 +29325,7 @@ file: {
       path: 2
       path: 1
       path: 6
-      span: 156
+      span: 152
       span: 2
       span: 7
     }
@@ -29353,7 +29335,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 156
+      span: 152
       span: 8
       span: 13
     }
@@ -29363,7 +29345,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 156
+      span: 152
       span: 16
       span: 17
     }
@@ -29372,7 +29354,7 @@ file: {
       path: 3
       path: 2
       path: 2
-      span: 165
+      span: 161
       span: 2
       span: 18
       leading_comments: " Path is a path to a namespace of the same type. It is used with\n SCOPE_SANDBOX. In SandboxConfig, the sandbox joins the existing namespace\n at Path. The runtime creates a namespace when Path is empty. A \"user\"\n entry with an empty Path, in a sandbox with SandboxConfig.netns_path set,\n is the user namespace that owns that network namespace. In\n SandboxAttachments, the runtime sets Path for each SCOPE_SANDBOX entry.\n Each container joins that namespace.\n"
@@ -29383,7 +29365,7 @@ file: {
       path: 2
       path: 2
       path: 5
-      span: 165
+      span: 161
       span: 2
       span: 8
     }
@@ -29393,7 +29375,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 165
+      span: 161
       span: 9
       span: 13
     }
@@ -29403,16 +29385,16 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 165
+      span: 161
       span: 16
       span: 17
     }
     location: {
       path: 4
       path: 4
-      span: 172
+      span: 168
       span: 0
-      span: 183
+      span: 179
       span: 1
       leading_comments: " SandboxAttachments are the sandbox-level mounts and namespaces. A runtime\n reports them to the caller, such as CRI, which uses them for each container\n of the sandbox. A runtime that supports attachments sets the message even\n when it is empty.\n"
     }
@@ -29420,7 +29402,7 @@ file: {
       path: 4
       path: 4
       path: 1
-      span: 172
+      span: 168
       span: 8
       span: 26
     }
@@ -29429,7 +29411,7 @@ file: {
       path: 4
       path: 2
       path: 0
-      span: 178
+      span: 174
       span: 2
       span: 28
       leading_comments: " Mounts are the runtime-supplied files and directories for each\n container. Each mount has type \"bind\", an absolute source on the host,\n and a unique absolute target in the container. The runtime leaves the\n mount options empty. The caller sets them. A container's own mount at the\n same target takes precedence.\n"
@@ -29440,7 +29422,7 @@ file: {
       path: 2
       path: 0
       path: 4
-      span: 178
+      span: 174
       span: 2
       span: 10
     }
@@ -29450,7 +29432,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 178
+      span: 174
       span: 11
       span: 16
     }
@@ -29460,7 +29442,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 178
+      span: 174
       span: 17
       span: 23
     }
@@ -29470,7 +29452,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 178
+      span: 174
       span: 26
       span: 27
     }
@@ -29479,7 +29461,7 @@ file: {
       path: 4
       path: 2
       path: 1
-      span: 182
+      span: 178
       span: 2
       span: 47
       leading_comments: " LinuxNamespaces specify which namespace of each type a container uses.\n It is empty for a runtime that does not use the namespaces of the host\n kernel.\n"
@@ -29490,7 +29472,7 @@ file: {
       path: 2
       path: 1
       path: 4
-      span: 182
+      span: 178
       span: 2
       span: 10
     }
@@ -29500,7 +29482,7 @@ file: {
       path: 2
       path: 1
       path: 6
-      span: 182
+      span: 178
       span: 11
       span: 25
     }
@@ -29510,7 +29492,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 182
+      span: 178
       span: 26
       span: 42
     }
@@ -29520,24 +29502,24 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 182
+      span: 178
       span: 45
       span: 46
     }
     location: {
       path: 4
       path: 5
-      span: 189
+      span: 184
       span: 0
-      span: 195
+      span: 190
       span: 1
-      leading_comments: " RuncSandboxConfig holds the options that apply only to a runtime that uses\n the namespaces of the host kernel. It is carried in Sandbox.extensions\n under the key \"containerd.types.RuncSandboxConfig\". To receive it from\n containerd, a shim must advertise CAPABILITY_RUNC_SANDBOX_CONFIG.\n"
+      leading_comments: " RuncSandboxConfig holds the options that apply only to a runtime that uses\n the namespaces of the host kernel. It is carried in Sandbox.extensions\n under the key \"containerd.types.RuncSandboxConfig\".\n"
     }
     location: {
       path: 4
       path: 5
       path: 1
-      span: 189
+      span: 184
       span: 8
       span: 25
     }
@@ -29546,7 +29528,7 @@ file: {
       path: 5
       path: 2
       path: 0
-      span: 192
+      span: 187
       span: 2
       span: 34
       leading_comments: " Sysctls are a set of key value pairs that are set for the sandbox on\n start, as resolved by the caller.\n"
@@ -29557,7 +29539,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 192
+      span: 187
       span: 2
       span: 21
     }
@@ -29567,7 +29549,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 192
+      span: 187
       span: 22
       span: 29
     }
@@ -29577,7 +29559,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 192
+      span: 187
       span: 32
       span: 33
     }
@@ -29586,7 +29568,7 @@ file: {
       path: 5
       path: 2
       path: 1
-      span: 194
+      span: 189
       span: 2
       span: 35
       leading_comments: " OOMScoreAdj specifies an oom_score_adj for the sandbox process.\n"
@@ -29597,7 +29579,7 @@ file: {
       path: 2
       path: 1
       path: 4
-      span: 194
+      span: 189
       span: 2
       span: 10
     }
@@ -29607,7 +29589,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 194
+      span: 189
       span: 11
       span: 16
     }
@@ -29617,7 +29599,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 194
+      span: 189
       span: 17
       span: 30
     }
@@ -29627,16 +29609,16 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 194
+      span: 189
       span: 33
       span: 34
     }
     location: {
       path: 4
       path: 6
-      span: 198
+      span: 193
       span: 0
-      span: 205
+      span: 200
       span: 1
       leading_comments: " CheckpointSandboxContainer selects a container to include in a checkpoint.\n"
     }
@@ -29644,7 +29626,7 @@ file: {
       path: 4
       path: 6
       path: 1
-      span: 198
+      span: 193
       span: 8
       span: 34
     }
@@ -29653,7 +29635,7 @@ file: {
       path: 6
       path: 2
       path: 0
-      span: 201
+      span: 196
       span: 2
       span: 16
       leading_comments: " ID is the ID of the container in the sandbox. It selects the container\n to checkpoint. IDs are not kept across checkpoint and restore.\n"
@@ -29664,7 +29646,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 201
+      span: 196
       span: 2
       span: 8
     }
@@ -29674,7 +29656,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 201
+      span: 196
       span: 9
       span: 11
     }
@@ -29684,7 +29666,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 201
+      span: 196
       span: 14
       span: 15
     }
@@ -29693,7 +29675,7 @@ file: {
       path: 6
       path: 2
       path: 1
-      span: 204
+      span: 199
       span: 2
       span: 18
       leading_comments: " Name is the stable name of the container. The checkpoint records it,\n and RestoreSandboxContainer.name must match it on restore.\n"
@@ -29704,7 +29686,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 204
+      span: 199
       span: 2
       span: 8
     }
@@ -29714,7 +29696,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 204
+      span: 199
       span: 9
       span: 13
     }
@@ -29724,16 +29706,16 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 204
+      span: 199
       span: 16
       span: 17
     }
     location: {
       path: 4
       path: 7
-      span: 209
+      span: 204
       span: 0
-      span: 218
+      span: 211
       span: 1
       leading_comments: " RestoreSandboxContainer maps a container in a checkpoint to a container\n in the restored sandbox.\n"
     }
@@ -29741,7 +29723,7 @@ file: {
       path: 4
       path: 7
       path: 1
-      span: 209
+      span: 204
       span: 8
       span: 31
     }
@@ -29750,7 +29732,7 @@ file: {
       path: 7
       path: 2
       path: 0
-      span: 212
+      span: 207
       span: 2
       span: 16
       leading_comments: " ID is the ID of the container in the restored sandbox. It can be\n different from the ID at checkpoint time.\n"
@@ -29761,7 +29743,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 212
+      span: 207
       span: 2
       span: 8
     }
@@ -29771,7 +29753,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 212
+      span: 207
       span: 9
       span: 11
     }
@@ -29781,7 +29763,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 212
+      span: 207
       span: 14
       span: 15
     }
@@ -29790,7 +29772,7 @@ file: {
       path: 7
       path: 2
       path: 1
-      span: 215
+      span: 210
       span: 2
       span: 18
       leading_comments: " Name is the stable name of the container. It must match the name of a\n container in the checkpoint, which is how the container is matched.\n"
@@ -29801,7 +29783,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 215
+      span: 210
       span: 2
       span: 8
     }
@@ -29811,7 +29793,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 215
+      span: 210
       span: 9
       span: 13
     }
@@ -29821,49 +29803,9 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 215
+      span: 210
       span: 16
       span: 17
-    }
-    location: {
-      path: 4
-      path: 7
-      path: 2
-      path: 2
-      span: 217
-      span: 2
-      span: 31
-      leading_comments: " Spec is the OCI runtime spec of the container in the restored sandbox.\n"
-    }
-    location: {
-      path: 4
-      path: 7
-      path: 2
-      path: 2
-      path: 6
-      span: 217
-      span: 2
-      span: 21
-    }
-    location: {
-      path: 4
-      path: 7
-      path: 2
-      path: 2
-      path: 1
-      span: 217
-      span: 22
-      span: 26
-    }
-    location: {
-      path: 4
-      path: 7
-      path: 2
-      path: 2
-      path: 3
-      span: 217
-      span: 29
-      span: 30
     }
   }
   syntax: "proto3"
@@ -29919,6 +29861,9 @@ file: {
       type: TYPE_MESSAGE
       type_name: ".google.protobuf.Any"
       json_name: "options"
+      options: {
+        deprecated: true
+      }
     }
     field: {
       name: "netns_path"
@@ -29926,6 +29871,9 @@ file: {
       label: LABEL_OPTIONAL
       type: TYPE_STRING
       json_name: "netnsPath"
+      options: {
+        deprecated: true
+      }
     }
     field: {
       name: "annotations"
@@ -30001,6 +29949,9 @@ file: {
       type: TYPE_MESSAGE
       type_name: ".google.protobuf.Any"
       json_name: "spec"
+      options: {
+        deprecated: true
+      }
     }
     field: {
       name: "attachments"
@@ -30221,6 +30172,9 @@ file: {
       type: TYPE_MESSAGE
       type_name: ".google.protobuf.Any"
       json_name: "extra"
+      options: {
+        deprecated: true
+      }
     }
     nested_type: {
       name: "InfoEntry"
@@ -30382,14 +30336,6 @@ file: {
       type_name: ".containerd.runtime.sandbox.v1.CheckpointSandboxResponse.AnnotationsEntry"
       json_name: "annotations"
     }
-    field: {
-      name: "extensions"
-      number: 2
-      label: LABEL_REPEATED
-      type: TYPE_MESSAGE
-      type_name: ".containerd.runtime.sandbox.v1.CheckpointSandboxResponse.ExtensionsEntry"
-      json_name: "extensions"
-    }
     nested_type: {
       name: "AnnotationsEntry"
       field: {
@@ -30404,27 +30350,6 @@ file: {
         number: 2
         label: LABEL_OPTIONAL
         type: TYPE_STRING
-        json_name: "value"
-      }
-      options: {
-        map_entry: true
-      }
-    }
-    nested_type: {
-      name: "ExtensionsEntry"
-      field: {
-        name: "key"
-        number: 1
-        label: LABEL_OPTIONAL
-        type: TYPE_STRING
-        json_name: "key"
-      }
-      field: {
-        name: "value"
-        number: 2
-        label: LABEL_OPTIONAL
-        type: TYPE_MESSAGE
-        type_name: ".google.protobuf.Any"
         json_name: "value"
       }
       options: {
@@ -30532,49 +30457,12 @@ file: {
       json_name: "createdAt"
     }
     field: {
-      name: "spec"
-      number: 3
-      label: LABEL_OPTIONAL
-      type: TYPE_MESSAGE
-      type_name: ".google.protobuf.Any"
-      json_name: "spec"
-    }
-    field: {
-      name: "extensions"
-      number: 4
-      label: LABEL_REPEATED
-      type: TYPE_MESSAGE
-      type_name: ".containerd.runtime.sandbox.v1.RestoreSandboxResponse.ExtensionsEntry"
-      json_name: "extensions"
-    }
-    field: {
       name: "attachments"
-      number: 5
+      number: 3
       label: LABEL_OPTIONAL
       type: TYPE_MESSAGE
       type_name: ".containerd.types.SandboxAttachments"
       json_name: "attachments"
-    }
-    nested_type: {
-      name: "ExtensionsEntry"
-      field: {
-        name: "key"
-        number: 1
-        label: LABEL_OPTIONAL
-        type: TYPE_STRING
-        json_name: "key"
-      }
-      field: {
-        name: "value"
-        number: 2
-        label: LABEL_OPTIONAL
-        type: TYPE_MESSAGE
-        type_name: ".google.protobuf.Any"
-        json_name: "value"
-      }
-      options: {
-        map_entry: true
-      }
     }
   }
   service: {
@@ -30647,7 +30535,7 @@ file: {
     location: {
       span: 16
       span: 0
-      span: 241
+      span: 227
       span: 1
     }
     location: {
@@ -31220,7 +31108,7 @@ file: {
       path: 0
       span: 82
       span: 0
-      span: 97
+      span: 95
       span: 1
     }
     location: {
@@ -31363,10 +31251,10 @@ file: {
       path: 0
       path: 2
       path: 3
-      span: 88
+      span: 87
       span: 2
-      span: 34
-      leading_comments: " TODO: mark as deprecated in favor of sandbox.config once it is wired on\n the containerd side.\n"
+      span: 54
+      leading_comments: " Deprecated: use `sandbox.config` instead.\n"
     }
     location: {
       path: 4
@@ -31374,7 +31262,7 @@ file: {
       path: 2
       path: 3
       path: 6
-      span: 88
+      span: 87
       span: 2
       span: 21
     }
@@ -31384,7 +31272,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 88
+      span: 87
       span: 22
       span: 29
     }
@@ -31394,7 +31282,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 88
+      span: 87
       span: 32
       span: 33
     }
@@ -31402,11 +31290,32 @@ file: {
       path: 4
       path: 0
       path: 2
+      path: 3
+      path: 8
+      span: 87
+      span: 34
+      span: 53
+    }
+    location: {
       path: 4
-      span: 91
+      path: 0
+      path: 2
+      path: 3
+      path: 8
+      path: 3
+      span: 87
+      span: 35
+      span: 52
+    }
+    location: {
+      path: 4
+      path: 0
+      path: 2
+      path: 4
+      span: 89
       span: 2
-      span: 24
-      leading_comments: " TODO: mark as deprecated in favor of sandbox.config.netns_path once it\n is wired on the containerd side.\n"
+      span: 44
+      leading_comments: " Deprecated: use `sandbox.config.netns_path` instead.\n"
     }
     location: {
       path: 4
@@ -31414,7 +31323,7 @@ file: {
       path: 2
       path: 4
       path: 5
-      span: 91
+      span: 89
       span: 2
       span: 8
     }
@@ -31424,7 +31333,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 91
+      span: 89
       span: 9
       span: 19
     }
@@ -31434,7 +31343,7 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 91
+      span: 89
       span: 22
       span: 23
     }
@@ -31442,8 +31351,29 @@ file: {
       path: 4
       path: 0
       path: 2
+      path: 4
+      path: 8
+      span: 89
+      span: 24
+      span: 43
+    }
+    location: {
+      path: 4
+      path: 0
+      path: 2
+      path: 4
+      path: 8
+      path: 3
+      span: 89
+      span: 25
+      span: 42
+    }
+    location: {
+      path: 4
+      path: 0
+      path: 2
       path: 5
-      span: 92
+      span: 90
       span: 2
       span: 38
     }
@@ -31453,7 +31383,7 @@ file: {
       path: 2
       path: 5
       path: 6
-      span: 92
+      span: 90
       span: 2
       span: 21
     }
@@ -31463,7 +31393,7 @@ file: {
       path: 2
       path: 5
       path: 1
-      span: 92
+      span: 90
       span: 22
       span: 33
     }
@@ -31473,7 +31403,7 @@ file: {
       path: 2
       path: 5
       path: 3
-      span: 92
+      span: 90
       span: 36
       span: 37
     }
@@ -31482,7 +31412,7 @@ file: {
       path: 0
       path: 2
       path: 6
-      span: 96
+      span: 94
       span: 2
       span: 39
       leading_comments: " Sandbox is the sandbox metadata object as stored by containerd, including\n its config and extensions. Its sandbox_id is the same as sandbox_id of\n the request.\n"
@@ -31493,7 +31423,7 @@ file: {
       path: 2
       path: 6
       path: 6
-      span: 96
+      span: 94
       span: 2
       span: 26
     }
@@ -31503,7 +31433,7 @@ file: {
       path: 2
       path: 6
       path: 1
-      span: 96
+      span: 94
       span: 27
       span: 34
     }
@@ -31513,14 +31443,14 @@ file: {
       path: 2
       path: 6
       path: 3
-      span: 96
+      span: 94
       span: 37
       span: 38
     }
     location: {
       path: 4
       path: 1
-      span: 99
+      span: 97
       span: 0
       span: 32
     }
@@ -31528,23 +31458,23 @@ file: {
       path: 4
       path: 1
       path: 1
-      span: 99
+      span: 97
       span: 8
       span: 29
     }
     location: {
       path: 4
       path: 2
-      span: 101
+      span: 99
       span: 0
-      span: 103
+      span: 101
       span: 1
     }
     location: {
       path: 4
       path: 2
       path: 1
-      span: 101
+      span: 99
       span: 8
       span: 27
     }
@@ -31553,7 +31483,7 @@ file: {
       path: 2
       path: 2
       path: 0
-      span: 102
+      span: 100
       span: 2
       span: 24
     }
@@ -31563,7 +31493,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 102
+      span: 100
       span: 2
       span: 8
     }
@@ -31573,7 +31503,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 102
+      span: 100
       span: 9
       span: 19
     }
@@ -31583,23 +31513,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 102
+      span: 100
       span: 22
       span: 23
     }
     location: {
       path: 4
       path: 3
-      span: 105
+      span: 103
       span: 0
-      span: 114
+      span: 111
       span: 1
     }
     location: {
       path: 4
       path: 3
       path: 1
-      span: 105
+      span: 103
       span: 8
       span: 28
     }
@@ -31608,7 +31538,7 @@ file: {
       path: 3
       path: 2
       path: 0
-      span: 106
+      span: 104
       span: 2
       span: 17
     }
@@ -31618,7 +31548,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 106
+      span: 104
       span: 2
       span: 8
     }
@@ -31628,7 +31558,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 106
+      span: 104
       span: 9
       span: 12
     }
@@ -31638,7 +31568,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 106
+      span: 104
       span: 15
       span: 16
     }
@@ -31647,7 +31577,7 @@ file: {
       path: 3
       path: 2
       path: 1
-      span: 107
+      span: 105
       span: 2
       span: 43
     }
@@ -31657,7 +31587,7 @@ file: {
       path: 2
       path: 1
       path: 6
-      span: 107
+      span: 105
       span: 2
       span: 27
     }
@@ -31667,7 +31597,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 107
+      span: 105
       span: 28
       span: 38
     }
@@ -31677,7 +31607,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 107
+      span: 105
       span: 41
       span: 42
     }
@@ -31686,10 +31616,10 @@ file: {
       path: 3
       path: 2
       path: 2
-      span: 110
+      span: 107
       span: 2
-      span: 31
-      leading_comments: " TODO: mark as deprecated in favor of attachments once it is wired on the\n containerd side.\n"
+      span: 51
+      leading_comments: " Deprecated: use `attachments` instead.\n"
     }
     location: {
       path: 4
@@ -31697,7 +31627,7 @@ file: {
       path: 2
       path: 2
       path: 6
-      span: 110
+      span: 107
       span: 2
       span: 21
     }
@@ -31707,7 +31637,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 110
+      span: 107
       span: 22
       span: 26
     }
@@ -31717,7 +31647,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 110
+      span: 107
       span: 29
       span: 30
     }
@@ -31725,8 +31655,29 @@ file: {
       path: 4
       path: 3
       path: 2
+      path: 2
+      path: 8
+      span: 107
+      span: 31
+      span: 50
+    }
+    location: {
+      path: 4
       path: 3
-      span: 113
+      path: 2
+      path: 2
+      path: 8
+      path: 3
+      span: 107
+      span: 32
+      span: 49
+    }
+    location: {
+      path: 4
+      path: 3
+      path: 2
+      path: 3
+      span: 110
       span: 2
       span: 54
       leading_comments: " Attachments are the sandbox-level mounts and namespaces. The caller, such\n as CRI, uses them for each container of the sandbox.\n"
@@ -31737,7 +31688,7 @@ file: {
       path: 2
       path: 3
       path: 6
-      span: 113
+      span: 110
       span: 2
       span: 37
     }
@@ -31747,7 +31698,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 113
+      span: 110
       span: 38
       span: 49
     }
@@ -31757,23 +31708,23 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 113
+      span: 110
       span: 52
       span: 53
     }
     location: {
       path: 4
       path: 4
-      span: 116
+      span: 113
       span: 0
-      span: 118
+      span: 115
       span: 1
     }
     location: {
       path: 4
       path: 4
       path: 1
-      span: 116
+      span: 113
       span: 8
       span: 23
     }
@@ -31782,7 +31733,7 @@ file: {
       path: 4
       path: 2
       path: 0
-      span: 117
+      span: 114
       span: 2
       span: 24
     }
@@ -31792,7 +31743,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 117
+      span: 114
       span: 2
       span: 8
     }
@@ -31802,7 +31753,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 117
+      span: 114
       span: 9
       span: 19
     }
@@ -31812,23 +31763,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 117
+      span: 114
       span: 22
       span: 23
     }
     location: {
       path: 4
       path: 5
-      span: 120
+      span: 117
       span: 0
-      span: 122
+      span: 119
       span: 1
     }
     location: {
       path: 4
       path: 5
       path: 1
-      span: 120
+      span: 117
       span: 8
       span: 24
     }
@@ -31837,7 +31788,7 @@ file: {
       path: 5
       path: 2
       path: 0
-      span: 121
+      span: 118
       span: 2
       span: 41
     }
@@ -31847,7 +31798,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 121
+      span: 118
       span: 2
       span: 27
     }
@@ -31857,7 +31808,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 121
+      span: 118
       span: 28
       span: 36
     }
@@ -31867,23 +31818,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 121
+      span: 118
       span: 39
       span: 40
     }
     location: {
       path: 4
       path: 6
-      span: 124
+      span: 121
       span: 0
-      span: 127
+      span: 124
       span: 1
     }
     location: {
       path: 4
       path: 6
       path: 1
-      span: 124
+      span: 121
       span: 8
       span: 26
     }
@@ -31892,7 +31843,7 @@ file: {
       path: 6
       path: 2
       path: 0
-      span: 125
+      span: 122
       span: 2
       span: 24
     }
@@ -31902,7 +31853,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 125
+      span: 122
       span: 2
       span: 8
     }
@@ -31912,7 +31863,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 125
+      span: 122
       span: 9
       span: 19
     }
@@ -31922,7 +31873,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 125
+      span: 122
       span: 22
       span: 23
     }
@@ -31931,7 +31882,7 @@ file: {
       path: 6
       path: 2
       path: 1
-      span: 126
+      span: 123
       span: 2
       span: 26
     }
@@ -31941,7 +31892,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 126
+      span: 123
       span: 2
       span: 8
     }
@@ -31951,7 +31902,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 126
+      span: 123
       span: 9
       span: 21
     }
@@ -31961,14 +31912,14 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 126
+      span: 123
       span: 24
       span: 25
     }
     location: {
       path: 4
       path: 7
-      span: 129
+      span: 126
       span: 0
       span: 30
     }
@@ -31976,23 +31927,23 @@ file: {
       path: 4
       path: 7
       path: 1
-      span: 129
+      span: 126
       span: 8
       span: 27
     }
     location: {
       path: 4
       path: 8
-      span: 131
+      span: 128
       span: 0
-      span: 143
+      span: 140
       span: 1
     }
     location: {
       path: 4
       path: 8
       path: 1
-      span: 131
+      span: 128
       span: 8
       span: 28
     }
@@ -32001,7 +31952,7 @@ file: {
       path: 8
       path: 2
       path: 0
-      span: 132
+      span: 129
       span: 2
       span: 24
     }
@@ -32011,7 +31962,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 132
+      span: 129
       span: 2
       span: 8
     }
@@ -32021,7 +31972,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 132
+      span: 129
       span: 9
       span: 19
     }
@@ -32031,7 +31982,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 132
+      span: 129
       span: 22
       span: 23
     }
@@ -32040,7 +31991,7 @@ file: {
       path: 8
       path: 2
       path: 1
-      span: 134
+      span: 131
       span: 2
       span: 56
       leading_comments: " Deprecated: not set by containerd, use `sandbox` instead.\n"
@@ -32051,7 +32002,7 @@ file: {
       path: 2
       path: 1
       path: 6
-      span: 134
+      span: 131
       span: 2
       span: 21
     }
@@ -32061,7 +32012,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 134
+      span: 131
       span: 22
       span: 31
     }
@@ -32071,7 +32022,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 134
+      span: 131
       span: 34
       span: 35
     }
@@ -32081,7 +32032,7 @@ file: {
       path: 2
       path: 1
       path: 8
-      span: 134
+      span: 131
       span: 36
       span: 55
     }
@@ -32092,7 +32043,7 @@ file: {
       path: 1
       path: 8
       path: 3
-      span: 134
+      span: 131
       span: 37
       span: 54
     }
@@ -32101,7 +32052,7 @@ file: {
       path: 8
       path: 2
       path: 2
-      span: 136
+      span: 133
       span: 2
       span: 58
       leading_comments: " Deprecated: not set by containerd, use `sandbox` instead.\n"
@@ -32112,7 +32063,7 @@ file: {
       path: 2
       path: 2
       path: 6
-      span: 136
+      span: 133
       span: 2
       span: 21
     }
@@ -32122,7 +32073,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 136
+      span: 133
       span: 22
       span: 33
     }
@@ -32132,7 +32083,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 136
+      span: 133
       span: 36
       span: 37
     }
@@ -32142,7 +32093,7 @@ file: {
       path: 2
       path: 2
       path: 8
-      span: 136
+      span: 133
       span: 38
       span: 57
     }
@@ -32153,7 +32104,7 @@ file: {
       path: 2
       path: 8
       path: 3
-      span: 136
+      span: 133
       span: 39
       span: 56
     }
@@ -32162,10 +32113,10 @@ file: {
       path: 8
       path: 2
       path: 3
-      span: 139
+      span: 136
       span: 2
       span: 39
-      leading_comments: " Sandbox is the updated sandbox metadata object as stored by containerd,\n including its labels, spec and extensions.\n"
+      leading_comments: " Sandbox is the updated sandbox metadata object as stored by containerd,\n including its labels, config and extensions.\n"
     }
     location: {
       path: 4
@@ -32173,7 +32124,7 @@ file: {
       path: 2
       path: 3
       path: 6
-      span: 139
+      span: 136
       span: 2
       span: 26
     }
@@ -32183,7 +32134,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 139
+      span: 136
       span: 27
       span: 34
     }
@@ -32193,7 +32144,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 139
+      span: 136
       span: 37
       span: 38
     }
@@ -32202,7 +32153,7 @@ file: {
       path: 8
       path: 2
       path: 4
-      span: 142
+      span: 139
       span: 2
       span: 29
       leading_comments: " Fields are the fieldpaths of `sandbox` that have been updated.\n An empty list means the whole object should be considered updated.\n"
@@ -32213,7 +32164,7 @@ file: {
       path: 2
       path: 4
       path: 4
-      span: 142
+      span: 139
       span: 2
       span: 10
     }
@@ -32223,7 +32174,7 @@ file: {
       path: 2
       path: 4
       path: 5
-      span: 142
+      span: 139
       span: 11
       span: 17
     }
@@ -32233,7 +32184,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 142
+      span: 139
       span: 18
       span: 24
     }
@@ -32243,23 +32194,23 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 142
+      span: 139
       span: 27
       span: 28
     }
     location: {
       path: 4
       path: 9
-      span: 145
+      span: 142
       span: 0
-      span: 147
+      span: 144
       span: 1
     }
     location: {
       path: 4
       path: 9
       path: 1
-      span: 145
+      span: 142
       span: 8
       span: 26
     }
@@ -32268,7 +32219,7 @@ file: {
       path: 9
       path: 2
       path: 0
-      span: 146
+      span: 143
       span: 2
       span: 24
     }
@@ -32278,7 +32229,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 146
+      span: 143
       span: 2
       span: 8
     }
@@ -32288,7 +32239,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 146
+      span: 143
       span: 9
       span: 19
     }
@@ -32298,23 +32249,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 146
+      span: 143
       span: 22
       span: 23
     }
     location: {
       path: 4
       path: 10
-      span: 149
+      span: 146
       span: 0
-      span: 152
+      span: 149
       span: 1
     }
     location: {
       path: 4
       path: 10
       path: 1
-      span: 149
+      span: 146
       span: 8
       span: 27
     }
@@ -32323,7 +32274,7 @@ file: {
       path: 10
       path: 2
       path: 0
-      span: 150
+      span: 147
       span: 2
       span: 25
     }
@@ -32333,7 +32284,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 150
+      span: 147
       span: 2
       span: 8
     }
@@ -32343,7 +32294,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 150
+      span: 147
       span: 9
       span: 20
     }
@@ -32353,7 +32304,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 150
+      span: 147
       span: 23
       span: 24
     }
@@ -32362,7 +32313,7 @@ file: {
       path: 10
       path: 2
       path: 1
-      span: 151
+      span: 148
       span: 2
       span: 42
     }
@@ -32372,7 +32323,7 @@ file: {
       path: 2
       path: 1
       path: 6
-      span: 151
+      span: 148
       span: 2
       span: 27
     }
@@ -32382,7 +32333,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 151
+      span: 148
       span: 28
       span: 37
     }
@@ -32392,14 +32343,14 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 151
+      span: 148
       span: 40
       span: 41
     }
     location: {
       path: 4
       path: 11
-      span: 154
+      span: 151
       span: 0
       span: 32
     }
@@ -32407,23 +32358,23 @@ file: {
       path: 4
       path: 11
       path: 1
-      span: 154
+      span: 151
       span: 8
       span: 29
     }
     location: {
       path: 4
       path: 12
-      span: 156
+      span: 153
       span: 0
-      span: 159
+      span: 156
       span: 1
     }
     location: {
       path: 4
       path: 12
       path: 1
-      span: 156
+      span: 153
       span: 8
       span: 28
     }
@@ -32432,7 +32383,7 @@ file: {
       path: 12
       path: 2
       path: 0
-      span: 157
+      span: 154
       span: 2
       span: 24
     }
@@ -32442,7 +32393,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 157
+      span: 154
       span: 2
       span: 8
     }
@@ -32452,7 +32403,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 157
+      span: 154
       span: 9
       span: 19
     }
@@ -32462,7 +32413,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 157
+      span: 154
       span: 22
       span: 23
     }
@@ -32471,7 +32422,7 @@ file: {
       path: 12
       path: 2
       path: 1
-      span: 158
+      span: 155
       span: 2
       span: 19
     }
@@ -32481,7 +32432,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 158
+      span: 155
       span: 2
       span: 6
     }
@@ -32491,7 +32442,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 158
+      span: 155
       span: 7
       span: 14
     }
@@ -32501,23 +32452,23 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 158
+      span: 155
       span: 17
       span: 18
     }
     location: {
       path: 4
       path: 13
-      span: 161
+      span: 158
       span: 0
-      span: 170
+      span: 167
       span: 1
     }
     location: {
       path: 4
       path: 13
       path: 1
-      span: 161
+      span: 158
       span: 8
       span: 29
     }
@@ -32526,7 +32477,7 @@ file: {
       path: 13
       path: 2
       path: 0
-      span: 162
+      span: 159
       span: 2
       span: 24
     }
@@ -32536,7 +32487,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 162
+      span: 159
       span: 2
       span: 8
     }
@@ -32546,7 +32497,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 162
+      span: 159
       span: 9
       span: 19
     }
@@ -32556,7 +32507,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 162
+      span: 159
       span: 22
       span: 23
     }
@@ -32565,7 +32516,7 @@ file: {
       path: 13
       path: 2
       path: 1
-      span: 163
+      span: 160
       span: 2
       span: 17
     }
@@ -32575,7 +32526,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 163
+      span: 160
       span: 2
       span: 8
     }
@@ -32585,7 +32536,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 163
+      span: 160
       span: 9
       span: 12
     }
@@ -32595,7 +32546,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 163
+      span: 160
       span: 15
       span: 16
     }
@@ -32604,7 +32555,7 @@ file: {
       path: 13
       path: 2
       path: 2
-      span: 164
+      span: 161
       span: 2
       span: 19
     }
@@ -32614,7 +32565,7 @@ file: {
       path: 2
       path: 2
       path: 5
-      span: 164
+      span: 161
       span: 2
       span: 8
     }
@@ -32624,7 +32575,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 164
+      span: 161
       span: 9
       span: 14
     }
@@ -32634,7 +32585,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 164
+      span: 161
       span: 17
       span: 18
     }
@@ -32643,7 +32594,7 @@ file: {
       path: 13
       path: 2
       path: 3
-      span: 165
+      span: 162
       span: 2
       span: 31
     }
@@ -32653,7 +32604,7 @@ file: {
       path: 2
       path: 3
       path: 6
-      span: 165
+      span: 162
       span: 2
       span: 21
     }
@@ -32663,7 +32614,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 165
+      span: 162
       span: 22
       span: 26
     }
@@ -32673,7 +32624,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 165
+      span: 162
       span: 29
       span: 30
     }
@@ -32682,7 +32633,7 @@ file: {
       path: 13
       path: 2
       path: 4
-      span: 166
+      span: 163
       span: 2
       span: 43
     }
@@ -32692,7 +32643,7 @@ file: {
       path: 2
       path: 4
       path: 6
-      span: 166
+      span: 163
       span: 2
       span: 27
     }
@@ -32702,7 +32653,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 166
+      span: 163
       span: 28
       span: 38
     }
@@ -32712,7 +32663,7 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 166
+      span: 163
       span: 41
       span: 42
     }
@@ -32721,7 +32672,7 @@ file: {
       path: 13
       path: 2
       path: 5
-      span: 167
+      span: 164
       span: 2
       span: 42
     }
@@ -32731,7 +32682,7 @@ file: {
       path: 2
       path: 5
       path: 6
-      span: 167
+      span: 164
       span: 2
       span: 27
     }
@@ -32741,7 +32692,7 @@ file: {
       path: 2
       path: 5
       path: 1
-      span: 167
+      span: 164
       span: 28
       span: 37
     }
@@ -32751,7 +32702,7 @@ file: {
       path: 2
       path: 5
       path: 3
-      span: 167
+      span: 164
       span: 40
       span: 41
     }
@@ -32760,10 +32711,10 @@ file: {
       path: 13
       path: 2
       path: 6
-      span: 169
+      span: 166
       span: 2
-      span: 32
-      leading_comments: " TODO: mark as deprecated. containerd does not use it.\n"
+      span: 52
+      leading_comments: " Deprecated: containerd does not use it.\n"
     }
     location: {
       path: 4
@@ -32771,7 +32722,7 @@ file: {
       path: 2
       path: 6
       path: 6
-      span: 169
+      span: 166
       span: 2
       span: 21
     }
@@ -32781,7 +32732,7 @@ file: {
       path: 2
       path: 6
       path: 1
-      span: 169
+      span: 166
       span: 22
       span: 27
     }
@@ -32791,23 +32742,44 @@ file: {
       path: 2
       path: 6
       path: 3
-      span: 169
+      span: 166
       span: 30
       span: 31
     }
     location: {
       path: 4
+      path: 13
+      path: 2
+      path: 6
+      path: 8
+      span: 166
+      span: 32
+      span: 51
+    }
+    location: {
+      path: 4
+      path: 13
+      path: 2
+      path: 6
+      path: 8
+      path: 3
+      span: 166
+      span: 33
+      span: 50
+    }
+    location: {
+      path: 4
       path: 14
-      span: 172
+      span: 169
       span: 0
-      span: 174
+      span: 171
       span: 1
     }
     location: {
       path: 4
       path: 14
       path: 1
-      span: 172
+      span: 169
       span: 8
       span: 19
     }
@@ -32816,7 +32788,7 @@ file: {
       path: 14
       path: 2
       path: 0
-      span: 173
+      span: 170
       span: 2
       span: 24
     }
@@ -32826,7 +32798,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 173
+      span: 170
       span: 2
       span: 8
     }
@@ -32836,7 +32808,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 173
+      span: 170
       span: 9
       span: 19
     }
@@ -32846,14 +32818,14 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 173
+      span: 170
       span: 22
       span: 23
     }
     location: {
       path: 4
       path: 15
-      span: 176
+      span: 173
       span: 0
       span: 23
     }
@@ -32861,23 +32833,23 @@ file: {
       path: 4
       path: 15
       path: 1
-      span: 176
+      span: 173
       span: 8
       span: 20
     }
     location: {
       path: 4
       path: 16
-      span: 178
+      span: 175
       span: 0
-      span: 180
+      span: 177
       span: 1
     }
     location: {
       path: 4
       path: 16
       path: 1
-      span: 178
+      span: 175
       span: 8
       span: 30
     }
@@ -32886,7 +32858,7 @@ file: {
       path: 16
       path: 2
       path: 0
-      span: 179
+      span: 176
       span: 2
       span: 24
     }
@@ -32896,7 +32868,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 179
+      span: 176
       span: 2
       span: 8
     }
@@ -32906,7 +32878,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 179
+      span: 176
       span: 9
       span: 19
     }
@@ -32916,14 +32888,14 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 179
+      span: 176
       span: 22
       span: 23
     }
     location: {
       path: 4
       path: 17
-      span: 182
+      span: 179
       span: 0
       span: 34
     }
@@ -32931,23 +32903,23 @@ file: {
       path: 4
       path: 17
       path: 1
-      span: 182
+      span: 179
       span: 8
       span: 31
     }
     location: {
       path: 4
       path: 18
-      span: 184
+      span: 181
       span: 0
-      span: 186
+      span: 183
       span: 1
     }
     location: {
       path: 4
       path: 18
       path: 1
-      span: 184
+      span: 181
       span: 8
       span: 29
     }
@@ -32956,7 +32928,7 @@ file: {
       path: 18
       path: 2
       path: 0
-      span: 185
+      span: 182
       span: 2
       span: 24
     }
@@ -32966,7 +32938,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 185
+      span: 182
       span: 2
       span: 8
     }
@@ -32976,7 +32948,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 185
+      span: 182
       span: 9
       span: 19
     }
@@ -32986,23 +32958,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 185
+      span: 182
       span: 22
       span: 23
     }
     location: {
       path: 4
       path: 19
-      span: 188
+      span: 185
       span: 0
-      span: 190
+      span: 187
       span: 1
     }
     location: {
       path: 4
       path: 19
       path: 1
-      span: 188
+      span: 185
       span: 8
       span: 30
     }
@@ -33011,7 +32983,7 @@ file: {
       path: 19
       path: 2
       path: 0
-      span: 189
+      span: 186
       span: 2
       span: 38
     }
@@ -33021,7 +32993,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 189
+      span: 186
       span: 2
       span: 25
     }
@@ -33031,7 +33003,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 189
+      span: 186
       span: 26
       span: 33
     }
@@ -33041,23 +33013,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 189
+      span: 186
       span: 36
       span: 37
     }
     location: {
       path: 4
       path: 20
-      span: 192
+      span: 189
       span: 0
-      span: 203
+      span: 200
       span: 1
     }
     location: {
       path: 4
       path: 20
       path: 1
-      span: 192
+      span: 189
       span: 8
       span: 32
     }
@@ -33066,7 +33038,7 @@ file: {
       path: 20
       path: 2
       path: 0
-      span: 193
+      span: 190
       span: 2
       span: 24
     }
@@ -33076,7 +33048,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 193
+      span: 190
       span: 2
       span: 8
     }
@@ -33086,7 +33058,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 193
+      span: 190
       span: 9
       span: 19
     }
@@ -33096,7 +33068,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 193
+      span: 190
       span: 22
       span: 23
     }
@@ -33105,7 +33077,7 @@ file: {
       path: 20
       path: 2
       path: 1
-      span: 196
+      span: 193
       span: 2
       span: 18
       leading_comments: " Path is an existing, empty local directory. The shim writes the\n checkpoint to this directory and does not write outside it.\n"
@@ -33116,7 +33088,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 196
+      span: 193
       span: 2
       span: 8
     }
@@ -33126,7 +33098,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 196
+      span: 193
       span: 9
       span: 13
     }
@@ -33136,7 +33108,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 196
+      span: 193
       span: 16
       span: 17
     }
@@ -33145,7 +33117,7 @@ file: {
       path: 20
       path: 2
       path: 2
-      span: 198
+      span: 195
       span: 2
       span: 70
       leading_comments: " Containers are the containers to include in the checkpoint.\n"
@@ -33156,7 +33128,7 @@ file: {
       path: 2
       path: 2
       path: 4
-      span: 198
+      span: 195
       span: 2
       span: 10
     }
@@ -33166,7 +33138,7 @@ file: {
       path: 2
       path: 2
       path: 6
-      span: 198
+      span: 195
       span: 11
       span: 54
     }
@@ -33176,7 +33148,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 198
+      span: 195
       span: 55
       span: 65
     }
@@ -33186,7 +33158,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 198
+      span: 195
       span: 68
       span: 69
     }
@@ -33195,7 +33167,7 @@ file: {
       path: 20
       path: 2
       path: 3
-      span: 200
+      span: 197
       span: 2
       span: 38
       leading_comments: " Annotations are additional key-value options for the checkpoint.\n"
@@ -33206,7 +33178,7 @@ file: {
       path: 2
       path: 3
       path: 6
-      span: 200
+      span: 197
       span: 2
       span: 21
     }
@@ -33216,7 +33188,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 200
+      span: 197
       span: 22
       span: 33
     }
@@ -33226,7 +33198,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 200
+      span: 197
       span: 36
       span: 37
     }
@@ -33235,7 +33207,7 @@ file: {
       path: 20
       path: 2
       path: 4
-      span: 202
+      span: 199
       span: 2
       span: 50
       leading_comments: " Extensions are optional features, keyed by a unique name.\n"
@@ -33246,7 +33218,7 @@ file: {
       path: 2
       path: 4
       path: 6
-      span: 202
+      span: 199
       span: 2
       span: 34
     }
@@ -33256,7 +33228,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 202
+      span: 199
       span: 35
       span: 45
     }
@@ -33266,23 +33238,23 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 202
+      span: 199
       span: 48
       span: 49
     }
     location: {
       path: 4
       path: 21
-      span: 205
+      span: 202
       span: 0
-      span: 210
+      span: 205
       span: 1
     }
     location: {
       path: 4
       path: 21
       path: 1
-      span: 205
+      span: 202
       span: 8
       span: 33
     }
@@ -33291,7 +33263,7 @@ file: {
       path: 21
       path: 2
       path: 0
-      span: 207
+      span: 204
       span: 2
       span: 38
       leading_comments: " Annotations are additional key-value data about the checkpoint.\n"
@@ -33302,7 +33274,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 207
+      span: 204
       span: 2
       span: 21
     }
@@ -33312,7 +33284,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 207
+      span: 204
       span: 22
       span: 33
     }
@@ -33322,63 +33294,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 207
+      span: 204
       span: 36
       span: 37
     }
     location: {
       path: 4
-      path: 21
-      path: 2
-      path: 1
-      span: 209
-      span: 2
-      span: 50
-      leading_comments: " Extensions are optional feature data, keyed by a unique name.\n"
-    }
-    location: {
-      path: 4
-      path: 21
-      path: 2
-      path: 1
-      path: 6
-      span: 209
-      span: 2
-      span: 34
-    }
-    location: {
-      path: 4
-      path: 21
-      path: 2
-      path: 1
-      path: 1
-      span: 209
-      span: 35
-      span: 45
-    }
-    location: {
-      path: 4
-      path: 21
-      path: 2
-      path: 1
-      path: 3
-      span: 209
-      span: 48
-      span: 49
-    }
-    location: {
-      path: 4
       path: 22
-      span: 212
+      span: 207
       span: 0
-      span: 226
+      span: 219
       span: 1
     }
     location: {
       path: 4
       path: 22
       path: 1
-      span: 212
+      span: 207
       span: 8
       span: 29
     }
@@ -33387,7 +33319,7 @@ file: {
       path: 22
       path: 2
       path: 0
-      span: 213
+      span: 208
       span: 2
       span: 24
     }
@@ -33397,7 +33329,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 213
+      span: 208
       span: 2
       span: 8
     }
@@ -33407,7 +33339,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 213
+      span: 208
       span: 9
       span: 19
     }
@@ -33417,7 +33349,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 213
+      span: 208
       span: 22
       span: 23
     }
@@ -33426,7 +33358,7 @@ file: {
       path: 22
       path: 2
       path: 1
-      span: 216
+      span: 211
       span: 2
       span: 18
       leading_comments: " Path is a directory that CheckpointSandbox wrote. The shim does not\n change the files in this directory.\n"
@@ -33437,7 +33369,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 216
+      span: 211
       span: 2
       span: 8
     }
@@ -33447,7 +33379,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 216
+      span: 211
       span: 9
       span: 13
     }
@@ -33457,7 +33389,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 216
+      span: 211
       span: 16
       span: 17
     }
@@ -33466,10 +33398,10 @@ file: {
       path: 22
       path: 2
       path: 2
-      span: 221
+      span: 214
       span: 2
       span: 67
-      leading_comments: " Containers are the containers to restore into the sandbox. Their names\n must be the same set as the container names in the checkpoint. The\n shim returns an error if a container does not agree with the\n checkpoint.\n"
+      leading_comments: " Containers are the containers to restore into the sandbox. Their names\n must be the same set as the container names in the checkpoint.\n"
     }
     location: {
       path: 4
@@ -33477,7 +33409,7 @@ file: {
       path: 2
       path: 2
       path: 4
-      span: 221
+      span: 214
       span: 2
       span: 10
     }
@@ -33487,7 +33419,7 @@ file: {
       path: 2
       path: 2
       path: 6
-      span: 221
+      span: 214
       span: 11
       span: 51
     }
@@ -33497,7 +33429,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 221
+      span: 214
       span: 52
       span: 62
     }
@@ -33507,7 +33439,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 221
+      span: 214
       span: 65
       span: 66
     }
@@ -33516,7 +33448,7 @@ file: {
       path: 22
       path: 2
       path: 3
-      span: 223
+      span: 216
       span: 2
       span: 38
       leading_comments: " Annotations are additional key-value options for the restore.\n"
@@ -33527,7 +33459,7 @@ file: {
       path: 2
       path: 3
       path: 6
-      span: 223
+      span: 216
       span: 2
       span: 21
     }
@@ -33537,7 +33469,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 223
+      span: 216
       span: 22
       span: 33
     }
@@ -33547,7 +33479,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 223
+      span: 216
       span: 36
       span: 37
     }
@@ -33556,7 +33488,7 @@ file: {
       path: 22
       path: 2
       path: 4
-      span: 225
+      span: 218
       span: 2
       span: 50
       leading_comments: " Extensions are optional features, keyed by a unique name.\n"
@@ -33567,7 +33499,7 @@ file: {
       path: 2
       path: 4
       path: 6
-      span: 225
+      span: 218
       span: 2
       span: 34
     }
@@ -33577,7 +33509,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 225
+      span: 218
       span: 35
       span: 45
     }
@@ -33587,23 +33519,23 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 225
+      span: 218
       span: 48
       span: 49
     }
     location: {
       path: 4
       path: 23
-      span: 228
+      span: 221
       span: 0
-      span: 241
+      span: 227
       span: 1
     }
     location: {
       path: 4
       path: 23
       path: 1
-      span: 228
+      span: 221
       span: 8
       span: 30
     }
@@ -33612,7 +33544,7 @@ file: {
       path: 23
       path: 2
       path: 0
-      span: 229
+      span: 222
       span: 2
       span: 17
     }
@@ -33622,7 +33554,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 229
+      span: 222
       span: 2
       span: 8
     }
@@ -33632,7 +33564,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 229
+      span: 222
       span: 9
       span: 12
     }
@@ -33642,7 +33574,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 229
+      span: 222
       span: 15
       span: 16
     }
@@ -33651,7 +33583,7 @@ file: {
       path: 23
       path: 2
       path: 1
-      span: 230
+      span: 223
       span: 2
       span: 43
     }
@@ -33661,7 +33593,7 @@ file: {
       path: 2
       path: 1
       path: 6
-      span: 230
+      span: 223
       span: 2
       span: 27
     }
@@ -33671,7 +33603,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 230
+      span: 223
       span: 28
       span: 38
     }
@@ -33681,7 +33613,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 230
+      span: 223
       span: 41
       span: 42
     }
@@ -33690,87 +33622,7 @@ file: {
       path: 23
       path: 2
       path: 2
-      span: 233
-      span: 2
-      span: 31
-      leading_comments: " TODO: mark as deprecated in favor of attachments once it is wired on the\n containerd side.\n"
-    }
-    location: {
-      path: 4
-      path: 23
-      path: 2
-      path: 2
-      path: 6
-      span: 233
-      span: 2
-      span: 21
-    }
-    location: {
-      path: 4
-      path: 23
-      path: 2
-      path: 2
-      path: 1
-      span: 233
-      span: 22
-      span: 26
-    }
-    location: {
-      path: 4
-      path: 23
-      path: 2
-      path: 2
-      path: 3
-      span: 233
-      span: 29
-      span: 30
-    }
-    location: {
-      path: 4
-      path: 23
-      path: 2
-      path: 3
-      span: 237
-      span: 2
-      span: 50
-      leading_comments: " Extensions are optional feature data, keyed by a unique name.\n\n TODO: mark as deprecated. No runtime sets it and no caller reads it.\n"
-    }
-    location: {
-      path: 4
-      path: 23
-      path: 2
-      path: 3
-      path: 6
-      span: 237
-      span: 2
-      span: 34
-    }
-    location: {
-      path: 4
-      path: 23
-      path: 2
-      path: 3
-      path: 1
-      span: 237
-      span: 35
-      span: 45
-    }
-    location: {
-      path: 4
-      path: 23
-      path: 2
-      path: 3
-      path: 3
-      span: 237
-      span: 48
-      span: 49
-    }
-    location: {
-      path: 4
-      path: 23
-      path: 2
-      path: 4
-      span: 240
+      span: 226
       span: 2
       span: 54
       leading_comments: " Attachments are the sandbox-level mounts and namespaces. The caller, such\n as CRI, uses them for each container of the sandbox.\n"
@@ -33779,9 +33631,9 @@ file: {
       path: 4
       path: 23
       path: 2
-      path: 4
+      path: 2
       path: 6
-      span: 240
+      span: 226
       span: 2
       span: 37
     }
@@ -33789,9 +33641,9 @@ file: {
       path: 4
       path: 23
       path: 2
-      path: 4
+      path: 2
       path: 1
-      span: 240
+      span: 226
       span: 38
       span: 49
     }
@@ -33799,9 +33651,9 @@ file: {
       path: 4
       path: 23
       path: 2
-      path: 4
+      path: 2
       path: 3
-      span: 240
+      span: 226
       span: 52
       span: 53
     }
@@ -59069,6 +58921,9 @@ file: {
       type: TYPE_MESSAGE
       type_name: ".google.protobuf.Any"
       json_name: "options"
+      options: {
+        deprecated: true
+      }
     }
     field: {
       name: "netns_path"
@@ -59076,6 +58931,9 @@ file: {
       label: LABEL_OPTIONAL
       type: TYPE_STRING
       json_name: "netnsPath"
+      options: {
+        deprecated: true
+      }
     }
     field: {
       name: "annotations"
@@ -59201,6 +59059,9 @@ file: {
       type: TYPE_MESSAGE
       type_name: ".google.protobuf.Any"
       json_name: "spec"
+      options: {
+        deprecated: true
+      }
     }
     field: {
       name: "attachments"
@@ -59399,6 +59260,9 @@ file: {
       type: TYPE_MESSAGE
       type_name: ".google.protobuf.Any"
       json_name: "extra"
+      options: {
+        deprecated: true
+      }
     }
     field: {
       name: "address"
@@ -59617,14 +59481,6 @@ file: {
       type_name: ".containerd.services.sandbox.v1.ControllerCheckpointResponse.AnnotationsEntry"
       json_name: "annotations"
     }
-    field: {
-      name: "extensions"
-      number: 2
-      label: LABEL_REPEATED
-      type: TYPE_MESSAGE
-      type_name: ".containerd.services.sandbox.v1.ControllerCheckpointResponse.ExtensionsEntry"
-      json_name: "extensions"
-    }
     nested_type: {
       name: "AnnotationsEntry"
       field: {
@@ -59639,27 +59495,6 @@ file: {
         number: 2
         label: LABEL_OPTIONAL
         type: TYPE_STRING
-        json_name: "value"
-      }
-      options: {
-        map_entry: true
-      }
-    }
-    nested_type: {
-      name: "ExtensionsEntry"
-      field: {
-        name: "key"
-        number: 1
-        label: LABEL_OPTIONAL
-        type: TYPE_STRING
-        json_name: "key"
-      }
-      field: {
-        name: "value"
-        number: 2
-        label: LABEL_OPTIONAL
-        type: TYPE_MESSAGE
-        type_name: ".google.protobuf.Any"
         json_name: "value"
       }
       options: {
@@ -59803,24 +59638,8 @@ file: {
       json_name: "version"
     }
     field: {
-      name: "spec"
-      number: 7
-      label: LABEL_OPTIONAL
-      type: TYPE_MESSAGE
-      type_name: ".google.protobuf.Any"
-      json_name: "spec"
-    }
-    field: {
-      name: "extensions"
-      number: 8
-      label: LABEL_REPEATED
-      type: TYPE_MESSAGE
-      type_name: ".containerd.services.sandbox.v1.ControllerRestoreResponse.ExtensionsEntry"
-      json_name: "extensions"
-    }
-    field: {
       name: "attachments"
-      number: 9
+      number: 7
       label: LABEL_OPTIONAL
       type: TYPE_MESSAGE
       type_name: ".containerd.types.SandboxAttachments"
@@ -59840,27 +59659,6 @@ file: {
         number: 2
         label: LABEL_OPTIONAL
         type: TYPE_STRING
-        json_name: "value"
-      }
-      options: {
-        map_entry: true
-      }
-    }
-    nested_type: {
-      name: "ExtensionsEntry"
-      field: {
-        name: "key"
-        number: 1
-        label: LABEL_OPTIONAL
-        type: TYPE_STRING
-        json_name: "key"
-      }
-      field: {
-        name: "value"
-        number: 2
-        label: LABEL_OPTIONAL
-        type: TYPE_MESSAGE
-        type_name: ".google.protobuf.Any"
         json_name: "value"
       }
       options: {
@@ -59961,7 +59759,7 @@ file: {
     location: {
       span: 16
       span: 0
-      span: 280
+      span: 268
       span: 1
     }
     location: {
@@ -61277,7 +61075,7 @@ file: {
       path: 10
       span: 109
       span: 0
-      span: 121
+      span: 119
       span: 1
     }
     location: {
@@ -61381,10 +61179,10 @@ file: {
       path: 10
       path: 2
       path: 2
-      span: 114
+      span: 113
       span: 2
-      span: 34
-      leading_comments: " TODO: mark as deprecated in favor of sandbox.config once it is wired on\n the containerd side.\n"
+      span: 54
+      leading_comments: " Deprecated: use `sandbox.config` instead.\n"
     }
     location: {
       path: 4
@@ -61392,7 +61190,7 @@ file: {
       path: 2
       path: 2
       path: 6
-      span: 114
+      span: 113
       span: 2
       span: 21
     }
@@ -61402,7 +61200,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 114
+      span: 113
       span: 22
       span: 29
     }
@@ -61412,7 +61210,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 114
+      span: 113
       span: 32
       span: 33
     }
@@ -61420,11 +61218,32 @@ file: {
       path: 4
       path: 10
       path: 2
+      path: 2
+      path: 8
+      span: 113
+      span: 34
+      span: 53
+    }
+    location: {
+      path: 4
+      path: 10
+      path: 2
+      path: 2
+      path: 8
       path: 3
-      span: 117
+      span: 113
+      span: 35
+      span: 52
+    }
+    location: {
+      path: 4
+      path: 10
+      path: 2
+      path: 3
+      span: 115
       span: 2
-      span: 24
-      leading_comments: " TODO: mark as deprecated in favor of sandbox.config.netns_path once it\n is wired on the containerd side.\n"
+      span: 44
+      leading_comments: " Deprecated: use `sandbox.config.netns_path` instead.\n"
     }
     location: {
       path: 4
@@ -61432,7 +61251,7 @@ file: {
       path: 2
       path: 3
       path: 5
-      span: 117
+      span: 115
       span: 2
       span: 8
     }
@@ -61442,7 +61261,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 117
+      span: 115
       span: 9
       span: 19
     }
@@ -61452,7 +61271,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 117
+      span: 115
       span: 22
       span: 23
     }
@@ -61460,8 +61279,29 @@ file: {
       path: 4
       path: 10
       path: 2
+      path: 3
+      path: 8
+      span: 115
+      span: 24
+      span: 43
+    }
+    location: {
       path: 4
-      span: 118
+      path: 10
+      path: 2
+      path: 3
+      path: 8
+      path: 3
+      span: 115
+      span: 25
+      span: 42
+    }
+    location: {
+      path: 4
+      path: 10
+      path: 2
+      path: 4
+      span: 116
       span: 2
       span: 38
     }
@@ -61471,7 +61311,7 @@ file: {
       path: 2
       path: 4
       path: 6
-      span: 118
+      span: 116
       span: 2
       span: 21
     }
@@ -61481,7 +61321,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 118
+      span: 116
       span: 22
       span: 33
     }
@@ -61491,7 +61331,7 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 118
+      span: 116
       span: 36
       span: 37
     }
@@ -61500,7 +61340,7 @@ file: {
       path: 10
       path: 2
       path: 5
-      span: 119
+      span: 117
       span: 2
       span: 39
     }
@@ -61510,7 +61350,7 @@ file: {
       path: 2
       path: 5
       path: 6
-      span: 119
+      span: 117
       span: 2
       span: 26
     }
@@ -61520,7 +61360,7 @@ file: {
       path: 2
       path: 5
       path: 1
-      span: 119
+      span: 117
       span: 27
       span: 34
     }
@@ -61530,7 +61370,7 @@ file: {
       path: 2
       path: 5
       path: 3
-      span: 119
+      span: 117
       span: 37
       span: 38
     }
@@ -61539,7 +61379,7 @@ file: {
       path: 10
       path: 2
       path: 6
-      span: 120
+      span: 118
       span: 2
       span: 24
     }
@@ -61549,7 +61389,7 @@ file: {
       path: 2
       path: 6
       path: 5
-      span: 120
+      span: 118
       span: 2
       span: 8
     }
@@ -61559,7 +61399,7 @@ file: {
       path: 2
       path: 6
       path: 1
-      span: 120
+      span: 118
       span: 9
       span: 18
     }
@@ -61569,23 +61409,23 @@ file: {
       path: 2
       path: 6
       path: 3
-      span: 120
+      span: 118
       span: 21
       span: 23
     }
     location: {
       path: 4
       path: 11
-      span: 123
+      span: 121
       span: 0
-      span: 125
+      span: 123
       span: 1
     }
     location: {
       path: 4
       path: 11
       path: 1
-      span: 123
+      span: 121
       span: 8
       span: 32
     }
@@ -61594,7 +61434,7 @@ file: {
       path: 11
       path: 2
       path: 0
-      span: 124
+      span: 122
       span: 2
       span: 24
     }
@@ -61604,7 +61444,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 124
+      span: 122
       span: 2
       span: 8
     }
@@ -61614,7 +61454,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 124
+      span: 122
       span: 9
       span: 19
     }
@@ -61624,23 +61464,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 124
+      span: 122
       span: 22
       span: 23
     }
     location: {
       path: 4
       path: 12
-      span: 127
+      span: 125
       span: 0
-      span: 130
+      span: 128
       span: 1
     }
     location: {
       path: 4
       path: 12
       path: 1
-      span: 127
+      span: 125
       span: 8
       span: 30
     }
@@ -61649,7 +61489,7 @@ file: {
       path: 12
       path: 2
       path: 0
-      span: 128
+      span: 126
       span: 2
       span: 24
     }
@@ -61659,7 +61499,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 128
+      span: 126
       span: 2
       span: 8
     }
@@ -61669,7 +61509,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 128
+      span: 126
       span: 9
       span: 19
     }
@@ -61679,7 +61519,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 128
+      span: 126
       span: 22
       span: 23
     }
@@ -61688,7 +61528,7 @@ file: {
       path: 12
       path: 2
       path: 1
-      span: 129
+      span: 127
       span: 2
       span: 24
     }
@@ -61698,7 +61538,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 129
+      span: 127
       span: 2
       span: 8
     }
@@ -61708,7 +61548,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 129
+      span: 127
       span: 9
       span: 18
     }
@@ -61718,23 +61558,23 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 129
+      span: 127
       span: 21
       span: 23
     }
     location: {
       path: 4
       path: 13
-      span: 132
+      span: 130
       span: 0
-      span: 148
+      span: 145
       span: 1
     }
     location: {
       path: 4
       path: 13
       path: 1
-      span: 132
+      span: 130
       span: 8
       span: 31
     }
@@ -61743,7 +61583,7 @@ file: {
       path: 13
       path: 2
       path: 0
-      span: 133
+      span: 131
       span: 2
       span: 24
     }
@@ -61753,7 +61593,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 133
+      span: 131
       span: 2
       span: 8
     }
@@ -61763,7 +61603,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 133
+      span: 131
       span: 9
       span: 19
     }
@@ -61773,7 +61613,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 133
+      span: 131
       span: 22
       span: 23
     }
@@ -61782,7 +61622,7 @@ file: {
       path: 13
       path: 2
       path: 1
-      span: 134
+      span: 132
       span: 2
       span: 17
     }
@@ -61792,7 +61632,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 134
+      span: 132
       span: 2
       span: 8
     }
@@ -61802,7 +61642,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 134
+      span: 132
       span: 9
       span: 12
     }
@@ -61812,7 +61652,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 134
+      span: 132
       span: 15
       span: 16
     }
@@ -61821,7 +61661,7 @@ file: {
       path: 13
       path: 2
       path: 2
-      span: 135
+      span: 133
       span: 2
       span: 43
     }
@@ -61831,7 +61671,7 @@ file: {
       path: 2
       path: 2
       path: 6
-      span: 135
+      span: 133
       span: 2
       span: 27
     }
@@ -61841,7 +61681,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 135
+      span: 133
       span: 28
       span: 38
     }
@@ -61851,7 +61691,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 135
+      span: 133
       span: 41
       span: 42
     }
@@ -61860,7 +61700,7 @@ file: {
       path: 13
       path: 2
       path: 3
-      span: 136
+      span: 134
       span: 2
       span: 33
     }
@@ -61870,7 +61710,7 @@ file: {
       path: 2
       path: 3
       path: 6
-      span: 136
+      span: 134
       span: 2
       span: 21
     }
@@ -61880,7 +61720,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 136
+      span: 134
       span: 22
       span: 28
     }
@@ -61890,7 +61730,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 136
+      span: 134
       span: 31
       span: 32
     }
@@ -61899,7 +61739,7 @@ file: {
       path: 13
       path: 2
       path: 4
-      span: 140
+      span: 138
       span: 2
       span: 21
       leading_comments: " Address of the sandbox for containerd to connect,\n for calling Task or other APIs serving in the sandbox.\n it is in the form of ttrpc+unix://path/to/uds or grpc+vsock://<vsock cid>:<port>.\n"
@@ -61910,7 +61750,7 @@ file: {
       path: 2
       path: 4
       path: 5
-      span: 140
+      span: 138
       span: 2
       span: 8
     }
@@ -61920,7 +61760,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 140
+      span: 138
       span: 9
       span: 16
     }
@@ -61930,7 +61770,7 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 140
+      span: 138
       span: 19
       span: 20
     }
@@ -61939,7 +61779,7 @@ file: {
       path: 13
       path: 2
       path: 5
-      span: 141
+      span: 139
       span: 2
       span: 21
     }
@@ -61949,7 +61789,7 @@ file: {
       path: 2
       path: 5
       path: 5
-      span: 141
+      span: 139
       span: 2
       span: 8
     }
@@ -61959,7 +61799,7 @@ file: {
       path: 2
       path: 5
       path: 1
-      span: 141
+      span: 139
       span: 9
       span: 16
     }
@@ -61969,7 +61809,7 @@ file: {
       path: 2
       path: 5
       path: 3
-      span: 141
+      span: 139
       span: 19
       span: 20
     }
@@ -61978,10 +61818,10 @@ file: {
       path: 13
       path: 2
       path: 6
-      span: 144
+      span: 141
       span: 2
-      span: 31
-      leading_comments: " TODO: mark as deprecated in favor of attachments once it is wired on the\n containerd side.\n"
+      span: 51
+      leading_comments: " Deprecated: use `attachments` instead.\n"
     }
     location: {
       path: 4
@@ -61989,7 +61829,7 @@ file: {
       path: 2
       path: 6
       path: 6
-      span: 144
+      span: 141
       span: 2
       span: 21
     }
@@ -61999,7 +61839,7 @@ file: {
       path: 2
       path: 6
       path: 1
-      span: 144
+      span: 141
       span: 22
       span: 26
     }
@@ -62009,7 +61849,7 @@ file: {
       path: 2
       path: 6
       path: 3
-      span: 144
+      span: 141
       span: 29
       span: 30
     }
@@ -62017,8 +61857,29 @@ file: {
       path: 4
       path: 13
       path: 2
+      path: 6
+      path: 8
+      span: 141
+      span: 31
+      span: 50
+    }
+    location: {
+      path: 4
+      path: 13
+      path: 2
+      path: 6
+      path: 8
+      path: 3
+      span: 141
+      span: 32
+      span: 49
+    }
+    location: {
+      path: 4
+      path: 13
+      path: 2
       path: 7
-      span: 147
+      span: 144
       span: 2
       span: 54
       leading_comments: " Attachments are the sandbox-level mounts and namespaces. The caller, such\n as CRI, uses them for each container of the sandbox.\n"
@@ -62029,7 +61890,7 @@ file: {
       path: 2
       path: 7
       path: 6
-      span: 147
+      span: 144
       span: 2
       span: 37
     }
@@ -62039,7 +61900,7 @@ file: {
       path: 2
       path: 7
       path: 1
-      span: 147
+      span: 144
       span: 38
       span: 49
     }
@@ -62049,23 +61910,23 @@ file: {
       path: 2
       path: 7
       path: 3
-      span: 147
+      span: 144
       span: 52
       span: 53
     }
     location: {
       path: 4
       path: 14
-      span: 150
+      span: 147
       span: 0
-      span: 153
+      span: 150
       span: 1
     }
     location: {
       path: 4
       path: 14
       path: 1
-      span: 150
+      span: 147
       span: 8
       span: 33
     }
@@ -62074,7 +61935,7 @@ file: {
       path: 14
       path: 2
       path: 0
-      span: 151
+      span: 148
       span: 2
       span: 24
     }
@@ -62084,7 +61945,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 151
+      span: 148
       span: 2
       span: 8
     }
@@ -62094,7 +61955,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 151
+      span: 148
       span: 9
       span: 19
     }
@@ -62104,7 +61965,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 151
+      span: 148
       span: 22
       span: 23
     }
@@ -62113,7 +61974,7 @@ file: {
       path: 14
       path: 2
       path: 1
-      span: 152
+      span: 149
       span: 2
       span: 24
     }
@@ -62123,7 +61984,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 152
+      span: 149
       span: 2
       span: 8
     }
@@ -62133,7 +61994,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 152
+      span: 149
       span: 9
       span: 18
     }
@@ -62143,23 +62004,23 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 152
+      span: 149
       span: 21
       span: 23
     }
     location: {
       path: 4
       path: 15
-      span: 155
+      span: 152
       span: 0
-      span: 157
+      span: 154
       span: 1
     }
     location: {
       path: 4
       path: 15
       path: 1
-      span: 155
+      span: 152
       span: 8
       span: 34
     }
@@ -62168,7 +62029,7 @@ file: {
       path: 15
       path: 2
       path: 0
-      span: 156
+      span: 153
       span: 2
       span: 41
     }
@@ -62178,7 +62039,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 156
+      span: 153
       span: 2
       span: 27
     }
@@ -62188,7 +62049,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 156
+      span: 153
       span: 28
       span: 36
     }
@@ -62198,23 +62059,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 156
+      span: 153
       span: 39
       span: 40
     }
     location: {
       path: 4
       path: 16
-      span: 159
+      span: 156
       span: 0
-      span: 163
+      span: 160
       span: 1
     }
     location: {
       path: 4
       path: 16
       path: 1
-      span: 159
+      span: 156
       span: 8
       span: 29
     }
@@ -62223,7 +62084,7 @@ file: {
       path: 16
       path: 2
       path: 0
-      span: 160
+      span: 157
       span: 2
       span: 24
     }
@@ -62233,7 +62094,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 160
+      span: 157
       span: 2
       span: 8
     }
@@ -62243,7 +62104,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 160
+      span: 157
       span: 9
       span: 19
     }
@@ -62253,7 +62114,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 160
+      span: 157
       span: 22
       span: 23
     }
@@ -62262,7 +62123,7 @@ file: {
       path: 16
       path: 2
       path: 1
-      span: 161
+      span: 158
       span: 2
       span: 26
     }
@@ -62272,7 +62133,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 161
+      span: 158
       span: 2
       span: 8
     }
@@ -62282,7 +62143,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 161
+      span: 158
       span: 9
       span: 21
     }
@@ -62292,7 +62153,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 161
+      span: 158
       span: 24
       span: 25
     }
@@ -62301,7 +62162,7 @@ file: {
       path: 16
       path: 2
       path: 2
-      span: 162
+      span: 159
       span: 2
       span: 24
     }
@@ -62311,7 +62172,7 @@ file: {
       path: 2
       path: 2
       path: 5
-      span: 162
+      span: 159
       span: 2
       span: 8
     }
@@ -62321,7 +62182,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 162
+      span: 159
       span: 9
       span: 18
     }
@@ -62331,14 +62192,14 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 162
+      span: 159
       span: 21
       span: 23
     }
     location: {
       path: 4
       path: 17
-      span: 165
+      span: 162
       span: 0
       span: 33
     }
@@ -62346,23 +62207,23 @@ file: {
       path: 4
       path: 17
       path: 1
-      span: 165
+      span: 162
       span: 8
       span: 30
     }
     location: {
       path: 4
       path: 18
-      span: 167
+      span: 164
       span: 0
-      span: 170
+      span: 167
       span: 1
     }
     location: {
       path: 4
       path: 18
       path: 1
-      span: 167
+      span: 164
       span: 8
       span: 29
     }
@@ -62371,7 +62232,7 @@ file: {
       path: 18
       path: 2
       path: 0
-      span: 168
+      span: 165
       span: 2
       span: 24
     }
@@ -62381,7 +62242,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 168
+      span: 165
       span: 2
       span: 8
     }
@@ -62391,7 +62252,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 168
+      span: 165
       span: 9
       span: 19
     }
@@ -62401,7 +62262,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 168
+      span: 165
       span: 22
       span: 23
     }
@@ -62410,7 +62271,7 @@ file: {
       path: 18
       path: 2
       path: 1
-      span: 169
+      span: 166
       span: 2
       span: 24
     }
@@ -62420,7 +62281,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 169
+      span: 166
       span: 2
       span: 8
     }
@@ -62430,7 +62291,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 169
+      span: 166
       span: 9
       span: 18
     }
@@ -62440,23 +62301,23 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 169
+      span: 166
       span: 21
       span: 23
     }
     location: {
       path: 4
       path: 19
-      span: 172
+      span: 169
       span: 0
-      span: 175
+      span: 172
       span: 1
     }
     location: {
       path: 4
       path: 19
       path: 1
-      span: 172
+      span: 169
       span: 8
       span: 30
     }
@@ -62465,7 +62326,7 @@ file: {
       path: 19
       path: 2
       path: 0
-      span: 173
+      span: 170
       span: 2
       span: 25
     }
@@ -62475,7 +62336,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 173
+      span: 170
       span: 2
       span: 8
     }
@@ -62485,7 +62346,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 173
+      span: 170
       span: 9
       span: 20
     }
@@ -62495,7 +62356,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 173
+      span: 170
       span: 23
       span: 24
     }
@@ -62504,7 +62365,7 @@ file: {
       path: 19
       path: 2
       path: 1
-      span: 174
+      span: 171
       span: 2
       span: 42
     }
@@ -62514,7 +62375,7 @@ file: {
       path: 2
       path: 1
       path: 6
-      span: 174
+      span: 171
       span: 2
       span: 27
     }
@@ -62524,7 +62385,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 174
+      span: 171
       span: 28
       span: 37
     }
@@ -62534,23 +62395,23 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 174
+      span: 171
       span: 40
       span: 41
     }
     location: {
       path: 4
       path: 20
-      span: 177
+      span: 174
       span: 0
-      span: 181
+      span: 178
       span: 1
     }
     location: {
       path: 4
       path: 20
       path: 1
-      span: 177
+      span: 174
       span: 8
       span: 31
     }
@@ -62559,7 +62420,7 @@ file: {
       path: 20
       path: 2
       path: 0
-      span: 178
+      span: 175
       span: 2
       span: 24
     }
@@ -62569,7 +62430,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 178
+      span: 175
       span: 2
       span: 8
     }
@@ -62579,7 +62440,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 178
+      span: 175
       span: 9
       span: 19
     }
@@ -62589,7 +62450,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 178
+      span: 175
       span: 22
       span: 23
     }
@@ -62598,7 +62459,7 @@ file: {
       path: 20
       path: 2
       path: 1
-      span: 179
+      span: 176
       span: 2
       span: 19
     }
@@ -62608,7 +62469,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 179
+      span: 176
       span: 2
       span: 6
     }
@@ -62618,7 +62479,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 179
+      span: 176
       span: 7
       span: 14
     }
@@ -62628,7 +62489,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 179
+      span: 176
       span: 17
       span: 18
     }
@@ -62637,7 +62498,7 @@ file: {
       path: 20
       path: 2
       path: 2
-      span: 180
+      span: 177
       span: 2
       span: 24
     }
@@ -62647,7 +62508,7 @@ file: {
       path: 2
       path: 2
       path: 5
-      span: 180
+      span: 177
       span: 2
       span: 8
     }
@@ -62657,7 +62518,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 180
+      span: 177
       span: 9
       span: 18
     }
@@ -62667,23 +62528,23 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 180
+      span: 177
       span: 21
       span: 23
     }
     location: {
       path: 4
       path: 21
-      span: 183
+      span: 180
       span: 0
-      span: 197
+      span: 194
       span: 1
     }
     location: {
       path: 4
       path: 21
       path: 1
-      span: 183
+      span: 180
       span: 8
       span: 32
     }
@@ -62692,7 +62553,7 @@ file: {
       path: 21
       path: 2
       path: 0
-      span: 184
+      span: 181
       span: 2
       span: 24
     }
@@ -62702,7 +62563,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 184
+      span: 181
       span: 2
       span: 8
     }
@@ -62712,7 +62573,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 184
+      span: 181
       span: 9
       span: 19
     }
@@ -62722,7 +62583,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 184
+      span: 181
       span: 22
       span: 23
     }
@@ -62731,7 +62592,7 @@ file: {
       path: 21
       path: 2
       path: 1
-      span: 185
+      span: 182
       span: 2
       span: 17
     }
@@ -62741,7 +62602,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 185
+      span: 182
       span: 2
       span: 8
     }
@@ -62751,7 +62612,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 185
+      span: 182
       span: 9
       span: 12
     }
@@ -62761,7 +62622,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 185
+      span: 182
       span: 15
       span: 16
     }
@@ -62770,7 +62631,7 @@ file: {
       path: 21
       path: 2
       path: 2
-      span: 186
+      span: 183
       span: 2
       span: 19
     }
@@ -62780,7 +62641,7 @@ file: {
       path: 2
       path: 2
       path: 5
-      span: 186
+      span: 183
       span: 2
       span: 8
     }
@@ -62790,7 +62651,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 186
+      span: 183
       span: 9
       span: 14
     }
@@ -62800,7 +62661,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 186
+      span: 183
       span: 17
       span: 18
     }
@@ -62809,7 +62670,7 @@ file: {
       path: 21
       path: 2
       path: 3
-      span: 187
+      span: 184
       span: 2
       span: 31
     }
@@ -62819,7 +62680,7 @@ file: {
       path: 2
       path: 3
       path: 6
-      span: 187
+      span: 184
       span: 2
       span: 21
     }
@@ -62829,7 +62690,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 187
+      span: 184
       span: 22
       span: 26
     }
@@ -62839,7 +62700,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 187
+      span: 184
       span: 29
       span: 30
     }
@@ -62848,7 +62709,7 @@ file: {
       path: 21
       path: 2
       path: 4
-      span: 188
+      span: 185
       span: 2
       span: 43
     }
@@ -62858,7 +62719,7 @@ file: {
       path: 2
       path: 4
       path: 6
-      span: 188
+      span: 185
       span: 2
       span: 27
     }
@@ -62868,7 +62729,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 188
+      span: 185
       span: 28
       span: 38
     }
@@ -62878,7 +62739,7 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 188
+      span: 185
       span: 41
       span: 42
     }
@@ -62887,7 +62748,7 @@ file: {
       path: 21
       path: 2
       path: 5
-      span: 189
+      span: 186
       span: 2
       span: 42
     }
@@ -62897,7 +62758,7 @@ file: {
       path: 2
       path: 5
       path: 6
-      span: 189
+      span: 186
       span: 2
       span: 27
     }
@@ -62907,7 +62768,7 @@ file: {
       path: 2
       path: 5
       path: 1
-      span: 189
+      span: 186
       span: 28
       span: 37
     }
@@ -62917,7 +62778,7 @@ file: {
       path: 2
       path: 5
       path: 3
-      span: 189
+      span: 186
       span: 40
       span: 41
     }
@@ -62926,10 +62787,10 @@ file: {
       path: 21
       path: 2
       path: 6
-      span: 191
+      span: 188
       span: 2
-      span: 32
-      leading_comments: " TODO: mark as deprecated. containerd does not use it.\n"
+      span: 52
+      leading_comments: " Deprecated: containerd does not use it.\n"
     }
     location: {
       path: 4
@@ -62937,7 +62798,7 @@ file: {
       path: 2
       path: 6
       path: 6
-      span: 191
+      span: 188
       span: 2
       span: 21
     }
@@ -62947,7 +62808,7 @@ file: {
       path: 2
       path: 6
       path: 1
-      span: 191
+      span: 188
       span: 22
       span: 27
     }
@@ -62957,7 +62818,7 @@ file: {
       path: 2
       path: 6
       path: 3
-      span: 191
+      span: 188
       span: 30
       span: 31
     }
@@ -62965,8 +62826,29 @@ file: {
       path: 4
       path: 21
       path: 2
+      path: 6
+      path: 8
+      span: 188
+      span: 32
+      span: 51
+    }
+    location: {
+      path: 4
+      path: 21
+      path: 2
+      path: 6
+      path: 8
+      path: 3
+      span: 188
+      span: 33
+      span: 50
+    }
+    location: {
+      path: 4
+      path: 21
+      path: 2
       path: 7
-      span: 195
+      span: 192
       span: 2
       span: 21
       leading_comments: " Address of the sandbox for containerd to connect,\n for calling Task or other APIs serving in the sandbox.\n it is in the form of ttrpc+unix://path/to/uds or grpc+vsock://<vsock cid>:<port>.\n"
@@ -62977,7 +62859,7 @@ file: {
       path: 2
       path: 7
       path: 5
-      span: 195
+      span: 192
       span: 2
       span: 8
     }
@@ -62987,7 +62869,7 @@ file: {
       path: 2
       path: 7
       path: 1
-      span: 195
+      span: 192
       span: 9
       span: 16
     }
@@ -62997,7 +62879,7 @@ file: {
       path: 2
       path: 7
       path: 3
-      span: 195
+      span: 192
       span: 19
       span: 20
     }
@@ -63006,7 +62888,7 @@ file: {
       path: 21
       path: 2
       path: 8
-      span: 196
+      span: 193
       span: 2
       span: 21
     }
@@ -63016,7 +62898,7 @@ file: {
       path: 2
       path: 8
       path: 5
-      span: 196
+      span: 193
       span: 2
       span: 8
     }
@@ -63026,7 +62908,7 @@ file: {
       path: 2
       path: 8
       path: 1
-      span: 196
+      span: 193
       span: 9
       span: 16
     }
@@ -63036,23 +62918,23 @@ file: {
       path: 2
       path: 8
       path: 3
-      span: 196
+      span: 193
       span: 19
       span: 20
     }
     location: {
       path: 4
       path: 22
-      span: 199
+      span: 196
       span: 0
-      span: 202
+      span: 199
       span: 1
     }
     location: {
       path: 4
       path: 22
       path: 1
-      span: 199
+      span: 196
       span: 8
       span: 33
     }
@@ -63061,7 +62943,7 @@ file: {
       path: 22
       path: 2
       path: 0
-      span: 200
+      span: 197
       span: 2
       span: 24
     }
@@ -63071,7 +62953,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 200
+      span: 197
       span: 2
       span: 8
     }
@@ -63081,7 +62963,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 200
+      span: 197
       span: 9
       span: 19
     }
@@ -63091,7 +62973,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 200
+      span: 197
       span: 22
       span: 23
     }
@@ -63100,7 +62982,7 @@ file: {
       path: 22
       path: 2
       path: 1
-      span: 201
+      span: 198
       span: 2
       span: 24
     }
@@ -63110,7 +62992,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 201
+      span: 198
       span: 2
       span: 8
     }
@@ -63120,7 +63002,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 201
+      span: 198
       span: 9
       span: 18
     }
@@ -63130,14 +63012,14 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 201
+      span: 198
       span: 21
       span: 23
     }
     location: {
       path: 4
       path: 23
-      span: 204
+      span: 201
       span: 0
       span: 37
     }
@@ -63145,23 +63027,23 @@ file: {
       path: 4
       path: 23
       path: 1
-      span: 204
+      span: 201
       span: 8
       span: 34
     }
     location: {
       path: 4
       path: 24
-      span: 206
+      span: 203
       span: 0
-      span: 209
+      span: 206
       span: 1
     }
     location: {
       path: 4
       path: 24
       path: 1
-      span: 206
+      span: 203
       span: 8
       span: 32
     }
@@ -63170,7 +63052,7 @@ file: {
       path: 24
       path: 2
       path: 0
-      span: 207
+      span: 204
       span: 2
       span: 24
     }
@@ -63180,7 +63062,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 207
+      span: 204
       span: 2
       span: 8
     }
@@ -63190,7 +63072,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 207
+      span: 204
       span: 9
       span: 19
     }
@@ -63200,7 +63082,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 207
+      span: 204
       span: 22
       span: 23
     }
@@ -63209,7 +63091,7 @@ file: {
       path: 24
       path: 2
       path: 1
-      span: 208
+      span: 205
       span: 2
       span: 24
     }
@@ -63219,7 +63101,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 208
+      span: 205
       span: 2
       span: 8
     }
@@ -63229,7 +63111,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 208
+      span: 205
       span: 9
       span: 18
     }
@@ -63239,23 +63121,23 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 208
+      span: 205
       span: 21
       span: 23
     }
     location: {
       path: 4
       path: 25
-      span: 211
+      span: 208
       span: 0
-      span: 213
+      span: 210
       span: 1
     }
     location: {
       path: 4
       path: 25
       path: 1
-      span: 211
+      span: 208
       span: 8
       span: 33
     }
@@ -63264,7 +63146,7 @@ file: {
       path: 25
       path: 2
       path: 0
-      span: 212
+      span: 209
       span: 2
       span: 27
     }
@@ -63274,7 +63156,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 212
+      span: 209
       span: 2
       span: 14
     }
@@ -63284,7 +63166,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 212
+      span: 209
       span: 15
       span: 22
     }
@@ -63294,23 +63176,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 212
+      span: 209
       span: 25
       span: 26
     }
     location: {
       path: 4
       path: 26
-      span: 215
+      span: 212
       span: 0
-      span: 220
+      span: 217
       span: 1
     }
     location: {
       path: 4
       path: 26
       path: 1
-      span: 215
+      span: 212
       span: 8
       span: 31
     }
@@ -63319,7 +63201,7 @@ file: {
       path: 26
       path: 2
       path: 0
-      span: 216
+      span: 213
       span: 2
       span: 24
     }
@@ -63329,7 +63211,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 216
+      span: 213
       span: 2
       span: 8
     }
@@ -63339,7 +63221,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 216
+      span: 213
       span: 9
       span: 19
     }
@@ -63349,7 +63231,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 216
+      span: 213
       span: 22
       span: 23
     }
@@ -63358,7 +63240,7 @@ file: {
       path: 26
       path: 2
       path: 1
-      span: 217
+      span: 214
       span: 2
       span: 23
     }
@@ -63368,7 +63250,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 217
+      span: 214
       span: 2
       span: 8
     }
@@ -63378,7 +63260,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 217
+      span: 214
       span: 9
       span: 18
     }
@@ -63388,7 +63270,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 217
+      span: 214
       span: 21
       span: 22
     }
@@ -63397,7 +63279,7 @@ file: {
       path: 26
       path: 2
       path: 2
-      span: 218
+      span: 215
       span: 2
       span: 39
     }
@@ -63407,7 +63289,7 @@ file: {
       path: 2
       path: 2
       path: 6
-      span: 218
+      span: 215
       span: 2
       span: 26
     }
@@ -63417,7 +63299,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 218
+      span: 215
       span: 27
       span: 34
     }
@@ -63427,7 +63309,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 218
+      span: 215
       span: 37
       span: 38
     }
@@ -63436,7 +63318,7 @@ file: {
       path: 26
       path: 2
       path: 3
-      span: 219
+      span: 216
       span: 2
       span: 29
     }
@@ -63446,7 +63328,7 @@ file: {
       path: 2
       path: 3
       path: 4
-      span: 219
+      span: 216
       span: 2
       span: 10
     }
@@ -63456,7 +63338,7 @@ file: {
       path: 2
       path: 3
       path: 5
-      span: 219
+      span: 216
       span: 11
       span: 17
     }
@@ -63466,7 +63348,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 219
+      span: 216
       span: 18
       span: 24
     }
@@ -63476,14 +63358,14 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 219
+      span: 216
       span: 27
       span: 28
     }
     location: {
       path: 4
       path: 27
-      span: 222
+      span: 219
       span: 0
       span: 35
     }
@@ -63491,23 +63373,23 @@ file: {
       path: 4
       path: 27
       path: 1
-      span: 222
+      span: 219
       span: 8
       span: 32
     }
     location: {
       path: 4
       path: 28
-      span: 224
+      span: 221
       span: 0
-      span: 236
+      span: 233
       span: 1
     }
     location: {
       path: 4
       path: 28
       path: 1
-      span: 224
+      span: 221
       span: 8
       span: 35
     }
@@ -63516,7 +63398,7 @@ file: {
       path: 28
       path: 2
       path: 0
-      span: 225
+      span: 222
       span: 2
       span: 24
     }
@@ -63526,7 +63408,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 225
+      span: 222
       span: 2
       span: 8
     }
@@ -63536,7 +63418,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 225
+      span: 222
       span: 9
       span: 19
     }
@@ -63546,7 +63428,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 225
+      span: 222
       span: 22
       span: 23
     }
@@ -63555,7 +63437,7 @@ file: {
       path: 28
       path: 2
       path: 1
-      span: 228
+      span: 225
       span: 2
       span: 18
       leading_comments: " Path is an existing, empty local directory. The controller writes the\n checkpoint to this directory and does not write outside it.\n"
@@ -63566,7 +63448,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 228
+      span: 225
       span: 2
       span: 8
     }
@@ -63576,7 +63458,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 228
+      span: 225
       span: 9
       span: 13
     }
@@ -63586,7 +63468,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 228
+      span: 225
       span: 16
       span: 17
     }
@@ -63595,7 +63477,7 @@ file: {
       path: 28
       path: 2
       path: 2
-      span: 230
+      span: 227
       span: 2
       span: 70
       leading_comments: " Containers are the containers to include in the checkpoint.\n"
@@ -63606,7 +63488,7 @@ file: {
       path: 2
       path: 2
       path: 4
-      span: 230
+      span: 227
       span: 2
       span: 10
     }
@@ -63616,7 +63498,7 @@ file: {
       path: 2
       path: 2
       path: 6
-      span: 230
+      span: 227
       span: 11
       span: 54
     }
@@ -63626,7 +63508,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 230
+      span: 227
       span: 55
       span: 65
     }
@@ -63636,7 +63518,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 230
+      span: 227
       span: 68
       span: 69
     }
@@ -63645,7 +63527,7 @@ file: {
       path: 28
       path: 2
       path: 3
-      span: 232
+      span: 229
       span: 2
       span: 38
       leading_comments: " Annotations are additional key-value options for the checkpoint.\n"
@@ -63656,7 +63538,7 @@ file: {
       path: 2
       path: 3
       path: 6
-      span: 232
+      span: 229
       span: 2
       span: 21
     }
@@ -63666,7 +63548,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 232
+      span: 229
       span: 22
       span: 33
     }
@@ -63676,7 +63558,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 232
+      span: 229
       span: 36
       span: 37
     }
@@ -63685,7 +63567,7 @@ file: {
       path: 28
       path: 2
       path: 4
-      span: 234
+      span: 231
       span: 2
       span: 50
       leading_comments: " Extensions are optional features, keyed by a unique name.\n"
@@ -63696,7 +63578,7 @@ file: {
       path: 2
       path: 4
       path: 6
-      span: 234
+      span: 231
       span: 2
       span: 34
     }
@@ -63706,7 +63588,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 234
+      span: 231
       span: 35
       span: 45
     }
@@ -63716,7 +63598,7 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 234
+      span: 231
       span: 48
       span: 49
     }
@@ -63725,7 +63607,7 @@ file: {
       path: 28
       path: 2
       path: 5
-      span: 235
+      span: 232
       span: 2
       span: 24
     }
@@ -63735,7 +63617,7 @@ file: {
       path: 2
       path: 5
       path: 5
-      span: 235
+      span: 232
       span: 2
       span: 8
     }
@@ -63745,7 +63627,7 @@ file: {
       path: 2
       path: 5
       path: 1
-      span: 235
+      span: 232
       span: 9
       span: 18
     }
@@ -63755,23 +63637,23 @@ file: {
       path: 2
       path: 5
       path: 3
-      span: 235
+      span: 232
       span: 21
       span: 23
     }
     location: {
       path: 4
       path: 29
-      span: 238
+      span: 235
       span: 0
-      span: 243
+      span: 238
       span: 1
     }
     location: {
       path: 4
       path: 29
       path: 1
-      span: 238
+      span: 235
       span: 8
       span: 36
     }
@@ -63780,7 +63662,7 @@ file: {
       path: 29
       path: 2
       path: 0
-      span: 240
+      span: 237
       span: 2
       span: 38
       leading_comments: " Annotations are additional key-value data about the checkpoint.\n"
@@ -63791,7 +63673,7 @@ file: {
       path: 2
       path: 0
       path: 6
-      span: 240
+      span: 237
       span: 2
       span: 21
     }
@@ -63801,7 +63683,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 240
+      span: 237
       span: 22
       span: 33
     }
@@ -63811,63 +63693,23 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 240
+      span: 237
       span: 36
       span: 37
     }
     location: {
       path: 4
-      path: 29
-      path: 2
-      path: 1
-      span: 242
-      span: 2
-      span: 50
-      leading_comments: " Extensions are optional feature data, keyed by a unique name.\n"
-    }
-    location: {
-      path: 4
-      path: 29
-      path: 2
-      path: 1
-      path: 6
-      span: 242
-      span: 2
-      span: 34
-    }
-    location: {
-      path: 4
-      path: 29
-      path: 2
-      path: 1
-      path: 1
-      span: 242
-      span: 35
-      span: 45
-    }
-    location: {
-      path: 4
-      path: 29
-      path: 2
-      path: 1
-      path: 3
-      span: 242
-      span: 48
-      span: 49
-    }
-    location: {
-      path: 4
       path: 30
-      span: 245
+      span: 240
       span: 0
-      span: 258
+      span: 253
       span: 1
     }
     location: {
       path: 4
       path: 30
       path: 1
-      span: 245
+      span: 240
       span: 8
       span: 32
     }
@@ -63876,7 +63718,7 @@ file: {
       path: 30
       path: 2
       path: 0
-      span: 246
+      span: 241
       span: 2
       span: 24
     }
@@ -63886,7 +63728,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 246
+      span: 241
       span: 2
       span: 8
     }
@@ -63896,7 +63738,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 246
+      span: 241
       span: 9
       span: 19
     }
@@ -63906,7 +63748,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 246
+      span: 241
       span: 22
       span: 23
     }
@@ -63915,7 +63757,7 @@ file: {
       path: 30
       path: 2
       path: 1
-      span: 249
+      span: 244
       span: 2
       span: 18
       leading_comments: " Path is a directory that Checkpoint wrote. The controller does not\n change the files in this directory.\n"
@@ -63926,7 +63768,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 249
+      span: 244
       span: 2
       span: 8
     }
@@ -63936,7 +63778,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 249
+      span: 244
       span: 9
       span: 13
     }
@@ -63946,7 +63788,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 249
+      span: 244
       span: 16
       span: 17
     }
@@ -63955,7 +63797,7 @@ file: {
       path: 30
       path: 2
       path: 2
-      span: 252
+      span: 247
       span: 2
       span: 67
       leading_comments: " Containers are the containers to restore into the sandbox. Their names\n must be the same set as the container names in the checkpoint.\n"
@@ -63966,7 +63808,7 @@ file: {
       path: 2
       path: 2
       path: 4
-      span: 252
+      span: 247
       span: 2
       span: 10
     }
@@ -63976,7 +63818,7 @@ file: {
       path: 2
       path: 2
       path: 6
-      span: 252
+      span: 247
       span: 11
       span: 51
     }
@@ -63986,7 +63828,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 252
+      span: 247
       span: 52
       span: 62
     }
@@ -63996,7 +63838,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 252
+      span: 247
       span: 65
       span: 66
     }
@@ -64005,7 +63847,7 @@ file: {
       path: 30
       path: 2
       path: 3
-      span: 254
+      span: 249
       span: 2
       span: 38
       leading_comments: " Annotations are additional key-value options for the restore.\n"
@@ -64016,7 +63858,7 @@ file: {
       path: 2
       path: 3
       path: 6
-      span: 254
+      span: 249
       span: 2
       span: 21
     }
@@ -64026,7 +63868,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 254
+      span: 249
       span: 22
       span: 33
     }
@@ -64036,7 +63878,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 254
+      span: 249
       span: 36
       span: 37
     }
@@ -64045,7 +63887,7 @@ file: {
       path: 30
       path: 2
       path: 4
-      span: 256
+      span: 251
       span: 2
       span: 50
       leading_comments: " Extensions are optional features, keyed by a unique name.\n"
@@ -64056,7 +63898,7 @@ file: {
       path: 2
       path: 4
       path: 6
-      span: 256
+      span: 251
       span: 2
       span: 34
     }
@@ -64066,7 +63908,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 256
+      span: 251
       span: 35
       span: 45
     }
@@ -64076,7 +63918,7 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 256
+      span: 251
       span: 48
       span: 49
     }
@@ -64085,7 +63927,7 @@ file: {
       path: 30
       path: 2
       path: 5
-      span: 257
+      span: 252
       span: 2
       span: 24
     }
@@ -64095,7 +63937,7 @@ file: {
       path: 2
       path: 5
       path: 5
-      span: 257
+      span: 252
       span: 2
       span: 8
     }
@@ -64105,7 +63947,7 @@ file: {
       path: 2
       path: 5
       path: 1
-      span: 257
+      span: 252
       span: 9
       span: 18
     }
@@ -64115,23 +63957,23 @@ file: {
       path: 2
       path: 5
       path: 3
-      span: 257
+      span: 252
       span: 21
       span: 23
     }
     location: {
       path: 4
       path: 31
-      span: 260
+      span: 255
       span: 0
-      span: 280
+      span: 268
       span: 1
     }
     location: {
       path: 4
       path: 31
       path: 1
-      span: 260
+      span: 255
       span: 8
       span: 33
     }
@@ -64140,7 +63982,7 @@ file: {
       path: 31
       path: 2
       path: 0
-      span: 261
+      span: 256
       span: 2
       span: 24
     }
@@ -64150,7 +63992,7 @@ file: {
       path: 2
       path: 0
       path: 5
-      span: 261
+      span: 256
       span: 2
       span: 8
     }
@@ -64160,7 +64002,7 @@ file: {
       path: 2
       path: 0
       path: 1
-      span: 261
+      span: 256
       span: 9
       span: 19
     }
@@ -64170,7 +64012,7 @@ file: {
       path: 2
       path: 0
       path: 3
-      span: 261
+      span: 256
       span: 22
       span: 23
     }
@@ -64179,7 +64021,7 @@ file: {
       path: 31
       path: 2
       path: 1
-      span: 262
+      span: 257
       span: 2
       span: 17
     }
@@ -64189,7 +64031,7 @@ file: {
       path: 2
       path: 1
       path: 5
-      span: 262
+      span: 257
       span: 2
       span: 8
     }
@@ -64199,7 +64041,7 @@ file: {
       path: 2
       path: 1
       path: 1
-      span: 262
+      span: 257
       span: 9
       span: 12
     }
@@ -64209,7 +64051,7 @@ file: {
       path: 2
       path: 1
       path: 3
-      span: 262
+      span: 257
       span: 15
       span: 16
     }
@@ -64218,7 +64060,7 @@ file: {
       path: 31
       path: 2
       path: 2
-      span: 263
+      span: 258
       span: 2
       span: 43
     }
@@ -64228,7 +64070,7 @@ file: {
       path: 2
       path: 2
       path: 6
-      span: 263
+      span: 258
       span: 2
       span: 27
     }
@@ -64238,7 +64080,7 @@ file: {
       path: 2
       path: 2
       path: 1
-      span: 263
+      span: 258
       span: 28
       span: 38
     }
@@ -64248,7 +64090,7 @@ file: {
       path: 2
       path: 2
       path: 3
-      span: 263
+      span: 258
       span: 41
       span: 42
     }
@@ -64257,7 +64099,7 @@ file: {
       path: 31
       path: 2
       path: 3
-      span: 264
+      span: 259
       span: 2
       span: 33
     }
@@ -64267,7 +64109,7 @@ file: {
       path: 2
       path: 3
       path: 6
-      span: 264
+      span: 259
       span: 2
       span: 21
     }
@@ -64277,7 +64119,7 @@ file: {
       path: 2
       path: 3
       path: 1
-      span: 264
+      span: 259
       span: 22
       span: 28
     }
@@ -64287,7 +64129,7 @@ file: {
       path: 2
       path: 3
       path: 3
-      span: 264
+      span: 259
       span: 31
       span: 32
     }
@@ -64296,7 +64138,7 @@ file: {
       path: 31
       path: 2
       path: 4
-      span: 268
+      span: 263
       span: 2
       span: 21
       leading_comments: " Address of the sandbox for containerd to connect,\n for calling Task or other APIs serving in the sandbox.\n it is in the form of ttrpc+unix://path/to/uds or grpc+vsock://<vsock cid>:<port>.\n"
@@ -64307,7 +64149,7 @@ file: {
       path: 2
       path: 4
       path: 5
-      span: 268
+      span: 263
       span: 2
       span: 8
     }
@@ -64317,7 +64159,7 @@ file: {
       path: 2
       path: 4
       path: 1
-      span: 268
+      span: 263
       span: 9
       span: 16
     }
@@ -64327,7 +64169,7 @@ file: {
       path: 2
       path: 4
       path: 3
-      span: 268
+      span: 263
       span: 19
       span: 20
     }
@@ -64336,7 +64178,7 @@ file: {
       path: 31
       path: 2
       path: 5
-      span: 269
+      span: 264
       span: 2
       span: 21
     }
@@ -64346,7 +64188,7 @@ file: {
       path: 2
       path: 5
       path: 5
-      span: 269
+      span: 264
       span: 2
       span: 8
     }
@@ -64356,7 +64198,7 @@ file: {
       path: 2
       path: 5
       path: 1
-      span: 269
+      span: 264
       span: 9
       span: 16
     }
@@ -64366,7 +64208,7 @@ file: {
       path: 2
       path: 5
       path: 3
-      span: 269
+      span: 264
       span: 19
       span: 20
     }
@@ -64375,87 +64217,7 @@ file: {
       path: 31
       path: 2
       path: 6
-      span: 272
-      span: 2
-      span: 31
-      leading_comments: " TODO: mark as deprecated in favor of attachments once it is wired on the\n containerd side.\n"
-    }
-    location: {
-      path: 4
-      path: 31
-      path: 2
-      path: 6
-      path: 6
-      span: 272
-      span: 2
-      span: 21
-    }
-    location: {
-      path: 4
-      path: 31
-      path: 2
-      path: 6
-      path: 1
-      span: 272
-      span: 22
-      span: 26
-    }
-    location: {
-      path: 4
-      path: 31
-      path: 2
-      path: 6
-      path: 3
-      span: 272
-      span: 29
-      span: 30
-    }
-    location: {
-      path: 4
-      path: 31
-      path: 2
-      path: 7
-      span: 276
-      span: 2
-      span: 50
-      leading_comments: " Extensions are optional feature data, keyed by a unique name.\n\n TODO: mark as deprecated. No runtime sets it and no caller reads it.\n"
-    }
-    location: {
-      path: 4
-      path: 31
-      path: 2
-      path: 7
-      path: 6
-      span: 276
-      span: 2
-      span: 34
-    }
-    location: {
-      path: 4
-      path: 31
-      path: 2
-      path: 7
-      path: 1
-      span: 276
-      span: 35
-      span: 45
-    }
-    location: {
-      path: 4
-      path: 31
-      path: 2
-      path: 7
-      path: 3
-      span: 276
-      span: 48
-      span: 49
-    }
-    location: {
-      path: 4
-      path: 31
-      path: 2
-      path: 8
-      span: 279
+      span: 267
       span: 2
       span: 54
       leading_comments: " Attachments are the sandbox-level mounts and namespaces. The caller, such\n as CRI, uses them for each container of the sandbox.\n"
@@ -64464,9 +64226,9 @@ file: {
       path: 4
       path: 31
       path: 2
-      path: 8
       path: 6
-      span: 279
+      path: 6
+      span: 267
       span: 2
       span: 37
     }
@@ -64474,9 +64236,9 @@ file: {
       path: 4
       path: 31
       path: 2
-      path: 8
+      path: 6
       path: 1
-      span: 279
+      span: 267
       span: 38
       span: 49
     }
@@ -64484,9 +64246,9 @@ file: {
       path: 4
       path: 31
       path: 2
-      path: 8
+      path: 6
       path: 3
-      span: 279
+      span: 267
       span: 52
       span: 53
     }
