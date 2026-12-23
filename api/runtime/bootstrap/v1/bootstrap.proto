@@ -140,9 +140,4 @@ enum Capability {
   // signals containerd that the shim respects the fields provided via
   // SandboxConfig, which will be required in the future.
   CAPABILITY_SANDBOX_CONFIG = 1;
-  // CAPABILITY_RUNC_SANDBOX_CONFIG is an optional capability set by a shim
-  // that supports runc-style sandboxes, which use the namespaces of the host
-  // kernel. It tells containerd to provide RuncSandboxConfig to the shim in
-  // Sandbox.extensions. This capability implies CAPABILITY_SANDBOX_CONFIG.
-  CAPABILITY_RUNC_SANDBOX_CONFIG = 2;
 }

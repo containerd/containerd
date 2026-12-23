@@ -72,12 +72,14 @@ func (f *fakeSandboxStore) Update(_ context.Context, sb sandbox.Sandbox, fields 
 type recordSandboxService struct {
 	fakeSandboxService
 	calledID   string
+	created    sandbox.Sandbox
 	createOpts sandbox.CreateOptions
 	returnErr  error
 }
 
 func (s *recordSandboxService) CreateSandbox(_ context.Context, info sandbox.Sandbox, opts ...sandbox.CreateOpt) error {
 	s.calledID = info.ID
+	s.created = info
 	for _, opt := range opts {
 		if err := opt(&s.createOpts); err != nil {
 			return err
