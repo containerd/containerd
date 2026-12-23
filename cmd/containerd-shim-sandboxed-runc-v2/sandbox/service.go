@@ -425,6 +425,7 @@ func (s *Service) SandboxMetrics(ctx context.Context, r *api.SandboxMetricsReque
 	if err != nil {
 		return nil, errgrpc.ToGRPCf(err, "failed to load sandbox cgroup %q", cgroupParent)
 	}
+	ts := time.Now()
 	stats, err := cg.StatFiltered(cgroupsv2.StatCPU | cgroupsv2.StatMemory)
 	if err != nil {
 		return nil, errgrpc.ToGRPCf(err, "failed to read sandbox cgroup %q", cgroupParent)
@@ -434,7 +435,7 @@ func (s *Service) SandboxMetrics(ctx context.Context, r *api.SandboxMetricsReque
 		return nil, errgrpc.ToGRPCf(err, "failed to marshal sandbox metrics")
 	}
 	return &api.SandboxMetricsResponse{Metrics: &types.Metric{
-		Timestamp: protobuf.ToTimestamp(time.Now()),
+		Timestamp: protobuf.ToTimestamp(ts),
 		ID:        id,
 		Data:      data,
 	}}, nil
