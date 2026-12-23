@@ -79,31 +79,46 @@ func resolveCgroupsPath(p string) (string, error) {
 	}
 	parts := strings.Split(p, ":")
 	if len(parts) == 3 && parts[0] != "" && parts[1] != "" && parts[2] != "" {
-		return filepath.Join("/", sliceToPath(parts[0]), parts[1]+"-"+parts[2]+".scope"), nil
+		slicePath, err := sliceToPath(parts[0])
+		if err != nil {
+			return "", err
+		}
+		unit := parts[1] + "-" + parts[2] + ".scope"
+		if strings.HasSuffix(parts[2], ".slice") {
+			unit = parts[2]
+		}
+		return filepath.Join("/", slicePath, unit), nil
 	}
 	return "", fmt.Errorf("unsupported cgroups path %q", p)
 }
 
 // sliceToPath converts a systemd slice name such as "user-1000.slice" to its
-// cgroup path, "user.slice/user-1000.slice". Simple slices such as
-// "system.slice" are returned unchanged.
-func sliceToPath(slice string) string {
-	if slice == "-.slice" {
-		return ""
+// cgroup path, "user.slice/user-1000.slice". It follows the same expansion as
+// systemd's ExpandSlice, including the root slice "-.slice" mapping to "".
+func sliceToPath(slice string) (string, error) {
+	const suffix = ".slice"
+	if len(slice) < len(suffix) || !strings.HasSuffix(slice, suffix) {
+		return "", fmt.Errorf("invalid slice name: %s", slice)
 	}
-	if !strings.HasSuffix(slice, ".slice") || !strings.Contains(slice, "-") {
-		return slice
+	if strings.Contains(slice, "/") {
+		return "", fmt.Errorf("invalid slice name: %s", slice)
 	}
-	parts := strings.Split(slice, "-")
-	var path string
-	for i := range parts {
-		s := strings.Join(parts[:i+1], "-")
-		if !strings.HasSuffix(s, ".slice") {
-			s += ".slice"
+	name := strings.TrimSuffix(slice, suffix)
+	if name == "-" {
+		return "", nil
+	}
+	var (
+		components []string
+		prefix     string
+	)
+	for component := range strings.SplitSeq(name, "-") {
+		if component == "" {
+			return "", fmt.Errorf("invalid slice name: %s", slice)
 		}
-		path = filepath.Join(path, s)
+		components = append(components, prefix+component+suffix)
+		prefix += component + "-"
 	}
-	return path
+	return strings.Join(components, "/"), nil
 }
 
 // processCgroupPath returns the cgroup path of pid as seen by the shim, in the

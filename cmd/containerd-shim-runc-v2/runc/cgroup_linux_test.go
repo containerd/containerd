@@ -39,10 +39,13 @@ func TestResolveCgroupsPath(t *testing.T) {
 		{name: "systemd system slice", input: "system.slice:docker:1234", want: "/system.slice/docker-1234.scope"},
 		{name: "systemd user slice", input: "user-1000.slice:docker:1234", want: "/user.slice/user-1000.slice/docker-1234.scope"},
 		{name: "systemd root slice", input: "-.slice:docker:1234", want: "/docker-1234.scope"},
+		{name: "systemd slice unit", input: "foo.slice:runc:foo-bar.slice", want: "/foo.slice/foo-bar.slice"},
+		{name: "systemd nested slice component", input: "foo.slice-bar.slice:docker:1234", want: "/foo.slice.slice/foo.slice-bar.slice/docker-1234.scope"},
 		{name: "empty", input: "", wantErr: true},
 		{name: "relative", input: "foo/bar", wantErr: true},
 		{name: "two parts", input: "system.slice:docker", wantErr: true},
 		{name: "empty prefix", input: "system.slice::1234", wantErr: true},
+		{name: "invalid slice", input: "-test.slice:docker:1234", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := resolveCgroupsPath(tc.input)
@@ -68,10 +71,22 @@ func TestSliceToPath(t *testing.T) {
 		{"system.slice", "system.slice"},
 		{"user-1000.slice", "user.slice/user-1000.slice"},
 		{"foo-bar-baz.slice", "foo.slice/foo-bar.slice/foo-bar-baz.slice"},
+		{"foo.slice-bar.slice", "foo.slice.slice/foo.slice-bar.slice"},
 		{"machine.slice", "machine.slice"},
 	} {
-		if got := sliceToPath(tc.in); got != tc.want {
+		got, err := sliceToPath(tc.in)
+		if err != nil {
+			t.Errorf("sliceToPath(%q) returned error: %v", tc.in, err)
+			continue
+		}
+		if got != tc.want {
 			t.Errorf("sliceToPath(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	for _, in := range []string{"", ".slice", "-test.slice", "test--a.slice", "foo/bar.slice"} {
+		if _, err := sliceToPath(in); err == nil {
+			t.Errorf("sliceToPath(%q) expected error", in)
 		}
 	}
 }
