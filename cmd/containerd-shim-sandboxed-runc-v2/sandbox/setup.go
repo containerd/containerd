@@ -252,7 +252,7 @@ func runcSpec(ctx context.Context, cfg *Config, rootfs, binary string, pins Pins
 // pod it returns the created container process, which the caller starts. It
 // does not run runc for a pod that does not have a namespace of its own. For
 // a user namespaced pod with its own network namespace it first pins the user
-// namespace that owns that network namespace. On error it force-deletes the
+// namespace that owns that network namespace. On error it deletes the
 // container, and the Cleanup of the caller removes the pins.
 func setupNamespaces(ctx context.Context, bundle string, cfg *Config) (_ Pins, _ *initProcess, retErr error) {
 	podNS := podNamespaces(cfg)
@@ -506,13 +506,18 @@ func (p *initProcess) kill(ctx context.Context) (gorunc.Exit, error) {
 	return p.exit, nil
 }
 
-// delete closes the pidfd and force-deletes the runc container. runc does not
-// wait for a process that has already exited, and deleting a container that
-// does not exist succeeds.
+// delete closes the pidfd and deletes the runc container. It first runs
+// "runc delete", and if that fails, falls back to "runc delete --force", which
+// can take 100ms or more.
 func (p *initProcess) delete(ctx context.Context) error {
 	if p.pidfd != nil {
 		p.pidfd.Close()
 	}
+	err := p.runtime.Delete(ctx, p.id, nil)
+	if err == nil {
+		return nil
+	}
+	log.G(ctx).WithError(err).WithField("id", p.id).Debug("failed to delete the sandbox container, retrying with --force")
 	if err := p.runtime.Delete(ctx, p.id, &gorunc.DeleteOpts{Force: true}); err != nil {
 		return fmt.Errorf("failed to delete the sandbox container: %w", err)
 	}
