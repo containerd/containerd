@@ -25,8 +25,12 @@ import (
 	"testing"
 
 	"github.com/containerd/errdefs"
+	"github.com/containerd/errdefs/pkg/errgrpc"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/emptypb"
 
+	apitask "github.com/containerd/containerd/api/runtime/task/v3"
+	tasktypes "github.com/containerd/containerd/api/types/task"
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/events/exchange"
 	runtimeapi "github.com/containerd/containerd/v2/core/runtime"
@@ -123,6 +127,156 @@ func TestShouldCleanupShim(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.Name, func(t *testing.T) {
 			require.Equal(t, tc.Expected, shouldCleanupShim(tc.SgetErr, tc.PidErr, tc.PInfo))
+		})
+	}
+}
+
+func TestShimTaskAlive(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state runtimeapi.State
+		err   error
+		want  bool
+	}{
+		// A failure to query state, other than NotFound, is not evidence that
+		// the task is dead: keep the shim registered.
+		{name: "state query not found", err: errdefs.ErrNotFound, want: false},
+		{name: "state query fails transiently", err: errors.New("transient"), want: true},
+		{name: "state query times out", err: context.DeadlineExceeded, want: true},
+		{name: "created", state: runtimeapi.State{Status: runtimeapi.CreatedStatus}, want: true},
+		{name: "running", state: runtimeapi.State{Status: runtimeapi.RunningStatus}, want: true},
+		{name: "pausing", state: runtimeapi.State{Status: runtimeapi.PausingStatus}, want: true},
+		{name: "paused", state: runtimeapi.State{Status: runtimeapi.PausedStatus}, want: true},
+		{name: "stopped", state: runtimeapi.State{Status: runtimeapi.StoppedStatus}, want: false},
+		{name: "deleted", state: runtimeapi.State{Status: runtimeapi.DeletedStatus}, want: false},
+		// The recorded pid is not a liveness signal: a task whose init has
+		// exited but whose execs are still running is reported as running.
+		{name: "running without pid", state: runtimeapi.State{Status: runtimeapi.RunningStatus}, want: true},
+		// An unrecognized status is not evidence of death.
+		{name: "unrecognized status", state: runtimeapi.State{}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, shimTaskAlive(tc.state, tc.err))
+		})
+	}
+}
+
+// fakeShimInstance is a ShimInstance and taskDeleteState backed by no real
+// process, used to drive reapOrRegister without a live shim connection.
+type fakeShimInstance struct {
+	id   string
+	exit *runtimeapi.Exit
+}
+
+func (f *fakeShimInstance) ID() string                                   { return f.id }
+func (f *fakeShimInstance) Namespace() string                            { return "test" }
+func (f *fakeShimInstance) Bundle() string                               { return "" }
+func (f *fakeShimInstance) Client() any                                  { return nil }
+func (f *fakeShimInstance) Endpoint() (string, int)                      { return "", 0 }
+func (f *fakeShimInstance) Close() error                                 { return nil }
+func (f *fakeShimInstance) Delete(context.Context) error                 { return nil }
+func (f *fakeShimInstance) recordTaskDeleteResult(exit *runtimeapi.Exit) { f.exit = exit }
+func (f *fakeShimInstance) taskDeleteResult() *runtimeapi.Exit           { return f.exit }
+
+// fakeTaskServiceClient answers only the RPCs reapOrRegister's two paths
+// make: Pids/State to decide, Delete/Shutdown to reap. Embedding a nil
+// TaskServiceClient keeps it satisfying the interface without implementing
+// the rest, which these paths never call.
+type fakeTaskServiceClient struct {
+	TaskServiceClient
+
+	pInfo []*tasktypes.ProcessInfo
+
+	state    tasktypes.Status
+	stateErr error
+
+	deleteCalled bool
+}
+
+func (f *fakeTaskServiceClient) Pids(context.Context, *apitask.PidsRequest) (*apitask.PidsResponse, error) {
+	return &apitask.PidsResponse{Processes: f.pInfo}, nil
+}
+
+func (f *fakeTaskServiceClient) State(context.Context, *apitask.StateRequest) (*apitask.StateResponse, error) {
+	if f.stateErr != nil {
+		return nil, f.stateErr
+	}
+	return &apitask.StateResponse{Status: f.state}, nil
+}
+
+func (f *fakeTaskServiceClient) Delete(context.Context, *apitask.DeleteRequest) (*apitask.DeleteResponse, error) {
+	f.deleteCalled = true
+	return &apitask.DeleteResponse{}, nil
+}
+
+func (f *fakeTaskServiceClient) Shutdown(context.Context, *apitask.ShutdownRequest) (*emptypb.Empty, error) {
+	return &emptypb.Empty{}, nil
+}
+
+// TestReapOrRegister is a regression test for the loadShim guard itself: it
+// exercises shouldCleanupShim and shimAlive wired together exactly as
+// loadShim calls them, not just in isolation, so a future change that only
+// looks right in each function alone cannot silently break the branch that
+// decides between reaping a shim and keeping it registered.
+func TestReapOrRegister(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		sgetErr        error
+		pInfo          []*tasktypes.ProcessInfo
+		state          tasktypes.Status
+		stateErr       error
+		wantRegistered bool
+		wantDeleted    bool
+	}{
+		{
+			// The bug this change fixes: cgroup pids are empty but the task
+			// is still running, so the shim must not be reaped.
+			name:           "running shim with empty cgroup stays registered",
+			sgetErr:        errdefs.ErrNotFound,
+			pInfo:          nil,
+			state:          tasktypes.Status_RUNNING,
+			wantRegistered: true,
+			wantDeleted:    false,
+		},
+		{
+			name:           "stopped shim with empty cgroup is still reaped",
+			sgetErr:        errdefs.ErrNotFound,
+			pInfo:          nil,
+			state:          tasktypes.Status_STOPPED,
+			wantRegistered: false,
+			wantDeleted:    true,
+		},
+		{
+			name:    "task not found is still reaped",
+			sgetErr: errdefs.ErrNotFound,
+			pInfo:   nil,
+			// The shim's State RPC reports NotFound the same way a real shim
+			// would: as a grpc/ttrpc status, not a bare sentinel error.
+			stateErr:       errgrpc.ToGRPC(errdefs.ErrNotFound),
+			wantRegistered: false,
+			wantDeleted:    true,
+		},
+		{
+			name:           "sandbox shim with empty cgroup is never reaped",
+			sgetErr:        nil,
+			pInfo:          nil,
+			state:          tasktypes.Status_RUNNING,
+			wantRegistered: true,
+			wantDeleted:    false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := namespaces.WithNamespace(context.Background(), "test")
+			fakeShim := &fakeShimInstance{id: "id"}
+			fakeTask := &fakeTaskServiceClient{pInfo: tc.pInfo, state: tc.state, stateErr: tc.stateErr}
+			shim := &shimTask{ShimInstance: fakeShim, task: fakeTask}
+
+			m := &ShimManager{shims: runtimeapi.NewNSMap[ShimInstance]()}
+			require.NoError(t, m.reapOrRegister(ctx, "id", shim, tc.sgetErr))
+
+			_, err := m.shims.Get(ctx, "id")
+			require.Equal(t, tc.wantRegistered, err == nil)
+			require.Equal(t, tc.wantDeleted, fakeTask.deleteCalled)
 		})
 	}
 }

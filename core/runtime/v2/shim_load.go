@@ -190,8 +190,29 @@ func (m *ShimManager) loadShim(ctx context.Context, bundle *Bundle) error {
 	// containerd/containerd#6860 for further details.
 
 	_, sgetErr := m.sandboxStore.Get(ctx, id)
+	return m.reapOrRegister(ctx, id, shim, sgetErr)
+}
+
+// reapOrRegister decides whether a successfully loaded shim should be reaped
+// as leaked, and either cleans it up or registers it with the manager.
+func (m *ShimManager) reapOrRegister(ctx context.Context, id string, shim *shimTask, sgetErr error) error {
 	pInfo, pidErr := shim.Pids(ctx)
-	if shouldCleanupShim(sgetErr, pidErr, pInfo) {
+	leaked := shouldCleanupShim(sgetErr, pidErr, pInfo)
+	if leaked && shimAlive(ctx, shim) {
+		// Pids() reflects the container's cgroup membership, which can be
+		// empty while the task is still alive - for example the task was moved
+		// out of the recorded cgroup, or its init exited while execs keep
+		// running. Consult the shim's own task state, which does not depend on
+		// cgroup membership, before declaring the shim leaked and orphaning
+		// the container.
+		logEntry := log.G(ctx).WithField("id", id)
+		if pidErr != nil {
+			logEntry = logEntry.WithError(pidErr)
+		}
+		logEntry.Info("shim process is alive despite failing to find its pids via cgroup, keeping shim registered")
+		leaked = false
+	}
+	if leaked {
 		logEntry := log.G(ctx).WithField("id", id)
 		if pidErr != nil {
 			logEntry = logEntry.WithError(pidErr)
@@ -218,6 +239,39 @@ func shouldCleanupShim(sgetErr, pidErr error, pInfo []runtimeapi.ProcessInfo) bo
 	return errors.Is(sgetErr, errdefs.ErrNotFound) &&
 		(errors.Is(pidErr, errdefs.ErrNotFound) ||
 			(pidErr == nil && len(pInfo) == 0))
+}
+
+// shimAlive reports whether the shim's task should be treated as alive. Unlike
+// Pids(), which reflects the container's cgroup, State() is answered by the
+// runtime and does not depend on cgroup membership, so it is not fooled by the
+// container's cgroup being empty while the task is still running.
+func shimAlive(ctx context.Context, shim *shimTask) bool {
+	state, err := shim.State(ctx)
+	return shimTaskAlive(state, err)
+}
+
+// shimTaskAlive reports whether a task should be treated as alive given the
+// result of shim.State().
+//
+// The status is authoritative: it is maintained by the shim and only moves out
+// of a live state once the task has actually exited. The recorded pid is
+// deliberately not consulted - the init process may already be gone while
+// execs are still running, in which case the shim keeps reporting the task as
+// Running. A failure to query the state other than NotFound is likewise not
+// evidence of death; it keeps the shim registered rather than risking a running
+// task being reaped.
+func shimTaskAlive(state runtimeapi.State, stateErr error) bool {
+	if stateErr != nil {
+		return !errdefs.IsNotFound(stateErr)
+	}
+	// The task is alive unless it is in a terminal state; an unrecognized
+	// status keeps the shim registered rather than risking a running task.
+	switch state.Status {
+	case runtimeapi.StoppedStatus, runtimeapi.DeletedStatus:
+		return false
+	default:
+		return true
+	}
 }
 
 func loadShimTask(ctx context.Context, bundle *Bundle, onClose func()) (_ *shimTask, retErr error) {
