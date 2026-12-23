@@ -102,7 +102,7 @@ func TestPodSandboxWithoutNetworkSkipsCNI(t *testing.T) {
 		assert.Equal(t, *conf, remaining, "CNI ADD and DEL must not consume any failpoints")
 	}
 
-	sb, err := runtimeService.RunPodSandbox(sbConfig, failpointRuntimeHandler)
+	sb, err := runtimeService.RunPodSandbox(sbConfig, cniFailpointRuntimeHandler)
 	if sb != "" {
 		t.Cleanup(func() {
 			assert.NoError(t, runtimeService.StopPodSandbox(sb))

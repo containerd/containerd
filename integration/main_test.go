@@ -71,6 +71,7 @@ var (
 var criEndpoint = flag.String("cri-endpoint", "unix:///run/containerd/containerd.sock", "The endpoint of cri plugin.")
 var runtimeHandler = flag.String("runtime-handler", "", "The runtime handler to use in the test.")
 var runtimeType = flag.String("runtime-type", "", "The OCI runtime type of the default runtime handler (e.g. io.containerd.runsc.v1).")
+var sandboxShim = flag.String("sandbox-shim", "", "The shim that runs the sandboxes of the tests that start their own containerd. They use the pause container if it is empty.")
 var containerdBin = flag.String("containerd-bin", "containerd", "The containerd binary name. The name is used to restart containerd during test.")
 var buildDir = flag.String("build-dir", "", "Build output directory for containerd binaries")
 
@@ -864,6 +865,44 @@ func SandboxInfo(id string) (*runtime.PodSandboxStatus, *podsandboxtypes.Sandbox
 		return nil, nil, fmt.Errorf("failed to unmarshal sandbox info: %w", err)
 	}
 	return status, &info, nil
+}
+
+// SandboxHasPause reports whether the podsandbox controller of CRI, which runs
+// a pause container, manages the sandbox.
+func SandboxHasPause(ctx context.Context, t *testing.T, id string) bool {
+	t.Helper()
+	sb, err := containerdClient.LoadSandbox(ctx, id)
+	require.NoError(t, err)
+	return sb.Metadata().Sandboxer == string(criconfig.ModePodSandbox)
+}
+
+// StopSandboxOutsideCRI stops the sandbox through the containerd client. Tests
+// use it to end a sandbox that does not have a pause process to kill.
+func StopSandboxOutsideCRI(ctx context.Context, t *testing.T, id string) {
+	t.Helper()
+	sb, err := containerdClient.LoadSandbox(ctx, id)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	require.NoError(t, sb.Stop(ctx))
+}
+
+// RuncHandlerConfig returns the fields of the runc runtime handler for a test
+// that starts its own containerd. The handler uses --sandbox-shim if it is set,
+// and otherwise the shim at shimPath with the pause container.
+func RuncHandlerConfig(shimPath string) string {
+	if *sandboxShim == "" {
+		return fmt.Sprintf(`
+  runtime_type = "io.containerd.runc.v2"
+  runtime_path = %q
+`, shimPath)
+	}
+	return fmt.Sprintf(`
+  runtime_type = "io.containerd.runc.v2"
+  runtime_path = %q
+  sandboxer = "shim"
+  disable_pause_image_pull = true
+`, *sandboxShim)
 }
 
 func RestartContainerd(t *testing.T, signal syscall.Signal) {

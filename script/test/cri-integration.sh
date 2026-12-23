@@ -42,6 +42,11 @@ RUNTIME=${RUNTIME:-""}
 # RUNTIME_TYPE is the OCI runtime type for the default handler (e.g. io.containerd.runsc.v1).
 # Passed to --runtime-type so that runtimeHandlerIsRunsc() detects runsc regardless of handler name.
 RUNTIME_TYPE=${RUNTIME_TYPE:-""}
+# SANDBOX_SHIM is the shim for the tests that start their own containerd.
+SANDBOX_SHIM=""
+if [ "${SANDBOXER}" = "shim" ]; then
+  SANDBOX_SHIM="${CONTAINERD_RUNTIME_PATH}"
+fi
 
 mkdir -p "${REPORT_DIR}"
 test_setup "${REPORT_DIR}"
@@ -61,6 +66,7 @@ ${CMD} --test.run="${FOCUS}" --test.skip="${SKIP}" --test.v \
   --cri-endpoint="${CONTAINERD_SOCK}" \
   --runtime-handler="${RUNTIME}" \
   --runtime-type="${RUNTIME_TYPE}" \
+  --sandbox-shim="${SANDBOX_SHIM}" \
   --containerd-bin="${CONTAINERD_BIN}" \
   --build-dir="${ROOT}/bin" \
   --image-list="${TEST_IMAGE_LIST:-}" "@" && test_exit_code=$? || test_exit_code=$?

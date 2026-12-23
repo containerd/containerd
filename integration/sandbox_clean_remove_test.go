@@ -65,14 +65,14 @@ func TestSandboxRemoveWithoutIPLeakage(t *testing.T) {
 	require.NoError(t, err)
 	ip := status.GetNetwork().GetIp()
 	require.NotEmpty(t, ip)
-	require.NotNil(t, info.RuntimeSpec.Linux)
-	var netNS string
-	for _, n := range info.RuntimeSpec.Linux.Namespaces {
-		if n.Type == runtimespec.NetworkNamespace {
-			netNS = n.Path
-		}
-	}
+	hasPause := SandboxHasPause(t.Context(), t, sb)
+	require.NotNil(t, info.Metadata)
+	netNS := info.Metadata.NetNSPath
 	require.NotEmpty(t, netNS, "network namespace should be set")
+	if hasPause {
+		require.NotNil(t, info.RuntimeSpec.Linux)
+		require.Contains(t, info.RuntimeSpec.Linux.Namespaces, runtimespec.LinuxNamespace{Type: runtimespec.NetworkNamespace, Path: netNS})
+	}
 
 	t.Logf("Should be able to find the pod ip in host-local checkpoint")
 	checkIP := func(ip string) bool {
@@ -88,7 +88,11 @@ func TestSandboxRemoveWithoutIPLeakage(t *testing.T) {
 	require.True(t, checkIP(ip))
 
 	t.Logf("Kill sandbox container")
-	require.NoError(t, KillPid(int(info.Pid)))
+	if hasPause {
+		require.NoError(t, KillPid(int(info.Pid)))
+	} else {
+		StopSandboxOutsideCRI(t.Context(), t, sb)
+	}
 
 	t.Logf("Unmount network namespace")
 	require.NoError(t, unix.Unmount(netNS, unix.MNT_DETACH))
@@ -152,7 +156,7 @@ func TestSandboxStopWithNilCNIResult(t *testing.T) {
 
 	wg.Go(func() {
 		t.Log("Create a sandbox (will hang on CNI Add)")
-		_, err := runtimeService.RunPodSandbox(sbConfig, failpointRuntimeHandler)
+		_, err := runtimeService.RunPodSandbox(sbConfig, cniFailpointRuntimeHandler)
 		assert.Error(t, err)
 	})
 

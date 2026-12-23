@@ -87,11 +87,27 @@ func TestReload100Pods(t *testing.T) {
 	ctrd := daemon.Run(t, daemon.Config{
 		Dir:    t.TempDir(),
 		Binary: *containerdBin,
+		ConfigTOML: fmt.Appendf(nil, `
+version = 3
+
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc]
+%s
+`, RuncHandlerConfig("")),
 	}, daemon.CRIReady)
 
+	podDirs := []string{"io.containerd.runtime.v2.task"}
+	if *sandboxShim != "" {
+		// The bundles, and the root filesystems that the shim creates.
+		podDirs = []string{
+			"io.containerd.sandbox.controller.v1.shim",
+			"sandboxed-runc/io.containerd.sandbox.controller.v1.shim",
+		}
+	}
 	t.Cleanup(func() {
 		t.Log("Ensure there is no leaky state dir after test")
-		assert.NoError(t, os.Remove(filepath.Join(ctrd.StateDir(), "io.containerd.runtime.v2.task", "k8s.io")))
+		for _, dir := range podDirs {
+			assert.NoError(t, os.Remove(filepath.Join(ctrd.StateDir(), dir, "k8s.io")))
+		}
 	})
 
 	podCtxs := []*podTCtx{}
@@ -114,4 +130,12 @@ func TestReload100Pods(t *testing.T) {
 
 	assert.NoError(t, stopCtrd(ctrd))
 	require.NoError(t, startCtrd(ctrd))
+
+	rSvc := newCRIRuntimeService(t, ctrd.Address())
+	for _, p := range podCtxs {
+		status, err := rSvc.PodSandboxStatus(p.id)
+		require.NoError(t, err)
+		require.Equal(t, p.id, status.GetId())
+		require.Equal(t, runtime.PodSandboxState_SANDBOX_READY, status.GetState())
+	}
 }
