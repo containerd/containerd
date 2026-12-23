@@ -44,10 +44,10 @@
 //
 // # What this package does instead
 //
-// The shim is the sandbox. CreateSandbox receives the CRI PodSandboxConfig
-// (as the sandbox options) and the network namespace CRI created and
-// configured with CNI, and sets the pod up, without a process unless the pod
-// shares its PID namespace:
+// The shim is the sandbox. CreateSandbox receives the SandboxConfig of the
+// pod, with the network namespace CRI created and configured with CNI, and
+// the RuncSandboxConfig extension with the sysctls and the oom_score_adj. It
+// sets the pod up, without a process unless the pod shares its PID namespace:
 //
 //   - Namespaces (setup.go). runc creates the namespaces as it did for the
 //     pause container. "runc create" of a one-time setup container joins the
@@ -76,27 +76,23 @@
 //   - Shared files (bundle.go). The shim writes hostname, copies the host
 //     hosts file, writes resolv.conf from the pod DNS config (or copies the
 //     host one) and mounts the pod shm tmpfs, all under its bundle instead of
-//     the CRI state directory, and lists them as Mounts of the sandbox spec.
+//     the CRI state directory, and lists them as mounts in the attachments.
 //
 //   - Shared PID namespace (setup.go). A pod that shares its PID namespace
 //     (shareProcessNamespace) needs a durable PID 1 for it, the role pause
 //     plays. The same setup container also creates the PID namespace, and
 //     the shim starts it, running containerd-sandbox-init in the pod cgroup.
-//     The spec names the pinned PID namespace for the containers to join.
+//     The attachments name the pinned PID namespace for the containers to
+//     join.
 //     Every other pod does not have a sandbox process.
 //
-//   - Spec (sandboxSpec in config.go). StartSandbox returns pid 0 and a
-//     synthesized OCI spec that carries the namespace paths, the sysctls, the
-//     shared file mounts and the annotations of the request. It describes what
-//     the sandbox holds; there is no process it could describe.
+//   - Attachments (sandboxAttachments in config.go). StartSandbox returns
+//     pid 0 and SandboxAttachments with the namespace paths and the shared
+//     file mounts.
 //
-// CRI consumes that spec where it used the pause pid before: a sandbox
-// reporting pid 0 with a Linux section in its spec joins containers to the
-// namespace paths of the spec (a namespace missing from the spec is the host
-// one when the pod asked for it, and an error otherwise), and bind-mounts the
-// shared files from the spec mount sources when nothing exists at the fixed
-// CRI paths. Sandboxes with a pid, and older Sandbox API shims returning no
-// spec, keep the pid derived paths unchanged.
+// CRI uses the attachments in place of a pause pid. It joins each
+// container to the namespace paths of the attachments and bind-mounts the
+// shared files from their sources.
 //
 // # Lifetime and cleanup
 //
@@ -116,8 +112,5 @@
 // Linux 5.3 or newer to hand over a pidfd. A user namespaced pod needs Linux
 // 6.3 or newer, as in Kubernetes: CRI mounts the pod files with the ID
 // mappings of the pod, and they are on tmpfs with the state directory. The
-// shim does not run rootless. SELinux labels are not applied yet:
-// the pod label allocation moves into the CRI layer with
-// https://github.com/containerd/containerd/pull/14108, after which the shim
-// applies the labels it is handed (see the TODO in CreateSandbox).
+// shim does not run rootless.
 package sandbox

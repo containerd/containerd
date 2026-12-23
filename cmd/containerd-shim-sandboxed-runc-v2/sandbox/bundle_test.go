@@ -26,12 +26,12 @@ import (
 	"testing"
 
 	"github.com/moby/sys/mountinfo"
-	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
-	criruntime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
+	"github.com/containerd/containerd/api/types"
+	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/internal/cri/sandboxfiles"
 	"github.com/containerd/containerd/v2/pkg/testutil"
 )
@@ -45,7 +45,7 @@ func TestSetupFiles(t *testing.T) {
 	cfg := &Config{
 		ID:       testID,
 		Hostname: "pod-hostname",
-		DNS: &criruntime.DNSConfig{
+		DNS: &types.SandboxConfig_DNS{
 			Servers:  []string{"10.0.0.10"},
 			Searches: []string{"svc.cluster.local"},
 			Options:  []string{"ndots:5"},
@@ -55,9 +55,9 @@ func TestSetupFiles(t *testing.T) {
 	mounts, err := setupFiles(bundle, cfg)
 	require.NoError(t, err)
 
-	byDestination := make(map[string]specs.Mount)
+	byDestination := make(map[string]*types.Mount)
 	for _, m := range mounts {
-		byDestination[m.Destination] = m
+		byDestination[m.Target] = m
 	}
 	require.Len(t, byDestination, 4)
 
@@ -93,13 +93,50 @@ func TestSetupFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, mounts, 3)
 	for _, m := range mounts {
-		assert.NotEqual(t, "/dev/shm", m.Destination)
+		assert.NotEqual(t, "/dev/shm", m.Target)
 	}
 	hostResolv, err := os.ReadFile("/etc/resolv.conf")
 	require.NoError(t, err)
 	content, err = os.ReadFile(filepath.Join(bundle, "resolv.conf"))
 	require.NoError(t, err)
 	assert.Equal(t, string(hostResolv), string(content), "no DNS config means the host resolver")
+}
+
+func TestSetupFilesSymlink(t *testing.T) {
+	bundle := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside")
+	require.NoError(t, os.WriteFile(outside, []byte("outside"), 0o600))
+	require.NoError(t, os.Symlink(outside, filepath.Join(bundle, sandboxfiles.HostnameFile)))
+
+	// A file of the bundle that is a symlink out of it is not written.
+	_, err := setupFiles(bundle, &Config{ID: testID, Hostname: "pod-hostname", HostIPC: true})
+	require.Error(t, err)
+
+	content, err := os.ReadFile(outside)
+	require.NoError(t, err)
+	assert.Equal(t, "outside", string(content))
+}
+
+func TestShmSymlink(t *testing.T) {
+	testutil.RequiresRoot(t)
+	bundle := t.TempDir()
+	outside := t.TempDir()
+	require.NoError(t, unix.Mount("tmpfs", outside, "tmpfs", 0, ""))
+	t.Cleanup(func() { _ = mount.UnmountAll(outside, unix.MNT_DETACH) })
+	shm := filepath.Join(bundle, sandboxfiles.ShmDir)
+	require.NoError(t, os.Symlink(outside, shm))
+
+	// The pod shm is not mounted through a symlink.
+	_, err := setupFiles(bundle, &Config{ID: testID, Hostname: "pod-hostname"})
+	require.ErrorIs(t, err, fs.ErrExist)
+
+	// The symlink is removed, and the mount it points to is left alone.
+	require.NoError(t, Cleanup(context.Background(), bundle))
+	_, err = os.Lstat(shm)
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	mounted, err := mountinfo.Mounted(outside)
+	require.NoError(t, err)
+	assert.True(t, mounted)
 }
 
 func TestCleanupWithoutMounts(t *testing.T) {

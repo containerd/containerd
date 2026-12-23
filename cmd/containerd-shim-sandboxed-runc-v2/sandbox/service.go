@@ -39,7 +39,6 @@ import (
 	"github.com/containerd/typeurl/v2"
 	"github.com/moby/sys/userns"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
-	"google.golang.org/protobuf/types/known/anypb"
 
 	"github.com/containerd/containerd/v2/pkg/protobuf"
 	"github.com/containerd/containerd/v2/pkg/shutdown"
@@ -86,11 +85,12 @@ type Service struct {
 }
 
 type instance struct {
-	cfg       *Config
-	bundle    string
-	pins      Pins
-	spec      *anypb.Any
-	createdAt time.Time
+	cfg    *Config
+	bundle string
+	pins   Pins
+	// attachments are what CRI uses for each container of the pod.
+	attachments *types.SandboxAttachments
+	createdAt   time.Time
 	// init is PID 1 of the pod PID namespace, nil unless the pod shares it.
 	init *initProcess
 
@@ -177,31 +177,21 @@ func (s *Service) CreateSandbox(ctx context.Context, r *api.CreateSandboxRequest
 			}
 		}()
 	}
-	// TODO: SELinux. The shim allocates no pod process label and CRI does not
-	// allocate one for a Sandbox API shim yet, so on an enforcing host the
-	// containers of the pod without explicit SELinux options get independent
-	// MCS labels and relabel the shared files and /dev/shm in turn, and the
-	// pod-level SELinux options are not applied. Waits for
-	// https://github.com/containerd/containerd/pull/14108, which allocates the
-	// pod label in the CRI layer; the shim then applies the labels it is
-	// handed to the files it creates.
+	// CRI relabels the shared files and /dev/shm with the mount label of the
+	// pod when it mounts them into a container.
 	mounts, err := setupFiles(bundle, cfg)
 	if err != nil {
 		return nil, errgrpc.ToGRPCf(err, "failed to set up the pod files")
 	}
-	spec, err := typeurl.MarshalAnyToProto(sandboxSpec(cfg, pins, mounts))
-	if err != nil {
-		return nil, errgrpc.ToGRPCf(err, "failed to marshal the sandbox spec")
-	}
 
 	inst := &instance{
-		cfg:       cfg,
-		bundle:    bundle,
-		pins:      pins,
-		spec:      spec,
-		createdAt: time.Now(),
-		init:      p,
-		done:      make(chan struct{}),
+		cfg:         cfg,
+		bundle:      bundle,
+		pins:        pins,
+		attachments: sandboxAttachments(cfg, pins, mounts),
+		createdAt:   time.Now(),
+		init:        p,
+		done:        make(chan struct{}),
 	}
 	s.sandbox = inst
 	if p != nil {
@@ -232,7 +222,7 @@ func (s *Service) watchInit(ctx context.Context, inst *instance) {
 // StartSandbox marks the sandbox running. There is no process to start
 // unless the pod shares its PID namespace, in which case the program of its
 // PID 1 is exec'd now. The pid reported is 0 either way: the sandbox is
-// path-backed and the spec describes what it holds, that PID namespace
+// path-backed and the attachments describe what it holds, that PID namespace
 // included. Starting it again returns the same response.
 func (s *Service) StartSandbox(ctx context.Context, r *api.StartSandboxRequest) (*api.StartSandboxResponse, error) {
 	s.mu.Lock()
@@ -251,9 +241,9 @@ func (s *Service) StartSandbox(ctx context.Context, r *api.StartSandboxRequest) 
 	}
 	inst.started = true
 	return &api.StartSandboxResponse{
-		Pid:       0,
-		CreatedAt: protobuf.ToTimestamp(inst.createdAt),
-		Spec:      inst.spec,
+		Pid:         0,
+		CreatedAt:   protobuf.ToTimestamp(inst.createdAt),
+		Attachments: inst.attachments,
 	}, nil
 }
 

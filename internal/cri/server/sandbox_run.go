@@ -75,6 +75,9 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 	if cgroupnsOpts := config.GetLinux().GetSecurityContext().GetNamespaceOptions().GetCgroupnsOptions(); cgroupnsOpts != nil {
 		return nil, fmt.Errorf("cgroup namespace options must not be set for sandbox, got %v", cgroupnsOpts)
 	}
+	if mode := config.GetLinux().GetSecurityContext().GetNamespaceOptions().GetPid(); mode == runtime.NamespaceMode_TARGET {
+		return nil, fmt.Errorf("unsupported PID namespace mode %q: %w", mode, errdefs.ErrInvalidArgument)
+	}
 
 	span.SetAttributes(
 		tracing.Attribute("sandbox.id", id),

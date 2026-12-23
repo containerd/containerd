@@ -173,6 +173,10 @@ func (m *manager) Start(ctx context.Context, opts *bootapi.BootstrapParams) (_ *
 	var params bootapi.BootstrapResult
 	params.Version = 3
 	params.Protocol = "ttrpc"
+	params.Capabilities = []bootapi.Capability{
+		bootapi.Capability_CAPABILITY_SANDBOX_CONFIG,
+		bootapi.Capability_CAPABILITY_RUNC_SANDBOX_CONFIG,
+	}
 
 	id := opts.GetInstanceID()
 	debugLog := opts.GetLogLevel() <= bootapi.LogLevel_LOG_LEVEL_DEBUG

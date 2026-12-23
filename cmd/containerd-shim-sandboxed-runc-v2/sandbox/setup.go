@@ -175,8 +175,8 @@ func podNamespaces(cfg *Config) []specs.LinuxNamespaceType {
 // mappings for a pod that uses the host network. runc creates the other
 // namespaces inside it and writes the sysctls as its root.
 //
-// TODO: the pod SELinux label is not applied yet, as for the files the shim
-// creates (see the SELinux TODO in CreateSandbox).
+// The container gets the SELinux labels of the pod, as a pause container
+// does.
 func runcSpec(ctx context.Context, cfg *Config, rootfs, binary string, pins Pins) (*specs.Spec, error) {
 	defaults, err := oci.GenerateSpec(ctx, nil, &containers.Container{ID: cfg.ID})
 	if err != nil {
@@ -204,7 +204,6 @@ func runcSpec(ctx context.Context, cfg *Config, rootfs, binary string, pins Pins
 		}
 	}
 	mounts = append(mounts, specs.Mount{Destination: initPath, Type: "bind", Source: binary, Options: []string{"bind", "ro", "nosuid", "nodev"}})
-	oomScoreAdj := initOOMScoreAdj
 	// CRI gives a pause container the same CPU shares
 	// (WithDefaultSandboxShares).
 	shares := uint64(2)
@@ -216,7 +215,8 @@ func runcSpec(ctx context.Context, cfg *Config, rootfs, binary string, pins Pins
 			Cwd:             "/",
 			Capabilities:    &specs.LinuxCapabilities{},
 			NoNewPrivileges: true,
-			OOMScoreAdj:     &oomScoreAdj,
+			OOMScoreAdj:     &cfg.OOMScoreAdj,
+			SelinuxLabel:    cfg.SelinuxProcessLabel,
 		},
 		Root:   &specs.Root{Path: rootfs, Readonly: true},
 		Mounts: mounts,
@@ -226,6 +226,7 @@ func runcSpec(ctx context.Context, cfg *Config, rootfs, binary string, pins Pins
 			Sysctl:        cfg.Sysctls,
 			MaskedPaths:   defaults.Linux.MaskedPaths,
 			ReadonlyPaths: defaults.Linux.ReadonlyPaths,
+			MountLabel:    cfg.SelinuxMountLabel,
 		},
 	}
 	if !cfg.HostNetwork {
@@ -268,8 +269,16 @@ func setupNamespaces(ctx context.Context, bundle string, cfg *Config) (_ Pins, _
 	if err != nil {
 		return Pins{}, nil, fmt.Errorf("failed to read the runc options: %w", err)
 	}
+	// The files in the bundle are created through an os.Root, which does not
+	// follow a symlink out of the bundle. The rootfs is not in the bundle
+	// (see rootfsPath).
+	root, err := os.OpenRoot(bundle)
+	if err != nil {
+		return Pins{}, nil, fmt.Errorf("failed to open the bundle: %w", err)
+	}
+	defer root.Close()
 	dir := filepath.Join(bundle, runcDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := root.MkdirAll(runcDir, 0o700); err != nil {
 		return Pins{}, nil, err
 	}
 	rootfs := rootfsPath(bundle)
@@ -292,7 +301,7 @@ func setupNamespaces(ctx context.Context, bundle string, cfg *Config) (_ Pins, _
 		}
 	}
 	var pins Pins
-	if err := os.MkdirAll(filepath.Join(bundle, pinDir), 0o700); err != nil {
+	if err := root.MkdirAll(pinDir, 0o700); err != nil {
 		return Pins{}, nil, fmt.Errorf("failed to create namespace pin directory: %w", err)
 	}
 	if cfg.UserNS {
@@ -301,8 +310,7 @@ func setupNamespaces(ctx context.Context, bundle string, cfg *Config) (_ Pins, _
 			return Pins{}, nil, err
 		}
 		if !cfg.HostNetwork {
-			pins.User = filepath.Join(bundle, pinDir, string(specs.UserNamespace))
-			if err := pinUserNamespace(cfg.NetNSPath, pins.User); err != nil {
+			if pins.User, err = pinUserNamespace(root, cfg.NetNSPath, filepath.Join(pinDir, string(specs.UserNamespace))); err != nil {
 				return Pins{}, nil, err
 			}
 		}
@@ -317,10 +325,11 @@ func setupNamespaces(ctx context.Context, bundle string, cfg *Config) (_ Pins, _
 			return Pins{}, nil, err
 		}
 	} else {
-		if err := os.WriteFile(binary, nil, 0o755); err != nil {
+		placeholder := filepath.Join(runcDir, "placeholder")
+		if err := root.WriteFile(placeholder, nil, 0o755); err != nil {
 			return Pins{}, nil, err
 		}
-		if err := os.Chmod(binary, 0o755); err != nil {
+		if err := root.Chmod(placeholder, 0o755); err != nil {
 			return Pins{}, nil, err
 		}
 	}
@@ -332,7 +341,7 @@ func setupNamespaces(ctx context.Context, bundle string, cfg *Config) (_ Pins, _
 	if err != nil {
 		return Pins{}, nil, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "config.json"), config, 0o600); err != nil {
+	if err := root.WriteFile(filepath.Join(runcDir, "config.json"), config, 0o600); err != nil {
 		return Pins{}, nil, fmt.Errorf("failed to write the container spec: %w", err)
 	}
 
@@ -407,8 +416,8 @@ func setupNamespaces(ctx context.Context, bundle string, cfg *Config) (_ Pins, _
 	// containers join the pins, whose paths stay valid after the kernel
 	// gives the pid to another process.
 	for _, t := range podNS {
-		target := filepath.Join(bundle, pinDir, string(t))
-		if err := pin(fmt.Sprintf("/proc/%d/ns/%s", p.pid, t), target); err != nil {
+		target, err := pin(root, fmt.Sprintf("/proc/%d/ns/%s", p.pid, t), filepath.Join(pinDir, string(t)))
+		if err != nil {
 			return Pins{}, nil, err
 		}
 		switch t {
@@ -523,32 +532,35 @@ func rootfsPath(bundle string) string {
 }
 
 // pinUserNamespace pins the user namespace that owns the network namespace
-// netns at target. CRI pins only the network namespace.
-func pinUserNamespace(netns, target string) error {
+// netns at name in root, and returns the path of the pin. CRI pins only the
+// network namespace.
+func pinUserNamespace(root *os.Root, netns, name string) (string, error) {
 	f, err := os.Open(netns)
 	if err != nil {
-		return fmt.Errorf("failed to open the pod network namespace: %w", err)
+		return "", fmt.Errorf("failed to open the pod network namespace: %w", err)
 	}
 	defer f.Close()
 	owner, err := sys.GetUsernsForNamespace(f.Fd())
 	if err != nil {
-		return fmt.Errorf("failed to get the user namespace of %s: %w", netns, err)
+		return "", fmt.Errorf("failed to get the user namespace of %s: %w", netns, err)
 	}
 	defer owner.Close()
-	return pin(owner.Name(), target)
+	return pin(root, owner.Name(), name)
 }
 
-// pin bind-mounts the namespace file src onto a new empty file at target so
-// that the namespace persists without a process in it.
-func pin(src, target string) error {
-	f, err := os.OpenFile(target, os.O_RDONLY|os.O_CREATE|os.O_EXCL, 0o600)
+// pin bind-mounts the namespace file src onto a new empty file at name in
+// root so that the namespace persists without a process in it. It returns
+// the path of the pin.
+func pin(root *os.Root, src, name string) (string, error) {
+	target := filepath.Join(root.Name(), name)
+	f, err := root.OpenFile(name, os.O_RDONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return fmt.Errorf("failed to create namespace pin %s: %w", target, err)
+		return "", fmt.Errorf("failed to create namespace pin %s: %w", target, err)
 	}
 	f.Close()
 	if err := unix.Mount(src, target, "none", unix.MS_BIND, ""); err != nil {
-		os.Remove(target)
-		return fmt.Errorf("failed to pin namespace %s at %s: %w", src, target, err)
+		root.Remove(name)
+		return "", fmt.Errorf("failed to pin namespace %s at %s: %w", src, target, err)
 	}
-	return nil
+	return target, nil
 }
