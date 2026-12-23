@@ -167,8 +167,8 @@ func (c *Controller) Checkpoint(ctx context.Context, sandboxID string, opts sand
 	return sandbox.CheckpointResult{}, fmt.Errorf("checkpoint is not supported by the podsandbox controller: %w", errdefs.ErrNotImplemented)
 }
 
-func (c *Controller) Restore(ctx context.Context, sandboxID string, opts sandbox.RestoreOptions) (sandbox.RestoreResult, error) {
-	return sandbox.RestoreResult{}, fmt.Errorf("restore is not supported by the podsandbox controller: %w", errdefs.ErrNotImplemented)
+func (c *Controller) Restore(ctx context.Context, sandboxID string, opts sandbox.RestoreOptions) (sandbox.ControllerInstance, error) {
+	return sandbox.ControllerInstance{}, fmt.Errorf("restore is not supported by the podsandbox controller: %w", errdefs.ErrNotImplemented)
 }
 
 func (c *Controller) waitSandboxExit(ctx context.Context, p *types.PodSandbox, exitCh <-chan containerd.ExitStatus) error {

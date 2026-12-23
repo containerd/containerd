@@ -130,8 +130,8 @@ func (s *controllerService) Create(ctx context.Context, req *api.ControllerCreat
 		sb = sandbox.Sandbox{ID: req.GetSandboxID()}
 	}
 	err = ctrl.Create(ctx, sb,
-		sandbox.WithOptions(req.GetOptions()),
-		sandbox.WithNetNSPath(req.GetNetnsPath()),
+		sandbox.WithOptions(req.GetOptions()),     //nolint:staticcheck // deprecated, kept for backward compatibility
+		sandbox.WithNetNSPath(req.GetNetnsPath()), //nolint:staticcheck // deprecated, kept for backward compatibility
 		sandbox.WithRootFS(mount.FromProto(req.GetRootfs())),
 		sandbox.WithAnnotations(req.GetAnnotations()),
 	)
@@ -177,6 +177,9 @@ func (s *controllerService) Start(ctx context.Context, req *api.ControllerStartR
 		Pid:       inst.Pid,
 		CreatedAt: protobuf.ToTimestamp(inst.CreatedAt),
 		Labels:    inst.Labels,
+		Address:   inst.Address,
+		Version:   inst.Version,
+		Spec:      typeurl.MarshalProto(inst.Spec), //nolint:staticcheck // deprecated, used by podsandbox/ and by controllers that return no attachments
 
 		Attachments: inst.Attachments,
 	}, nil
@@ -238,9 +241,11 @@ func (s *controllerService) Status(ctx context.Context, req *api.ControllerStatu
 		Pid:       cstatus.Pid,
 		State:     cstatus.State,
 		Info:      cstatus.Info,
+		Address:   cstatus.Address,
+		Version:   cstatus.Version,
 		CreatedAt: protobuf.ToTimestamp(cstatus.CreatedAt),
 		ExitedAt:  protobuf.ToTimestamp(cstatus.ExitedAt),
-		Extra:     extra,
+		Extra:     extra, //nolint:staticcheck // deprecated, kept for backward compatibility
 	}, nil
 }
 
@@ -303,7 +308,6 @@ func (s *controllerService) Checkpoint(ctx context.Context, req *api.ControllerC
 	}
 	return &api.ControllerCheckpointResponse{
 		Annotations: res.Annotations,
-		Extensions:  sandbox.ExtensionsToProto(res.Extensions),
 	}, nil
 }
 
@@ -332,14 +336,12 @@ func (s *controllerService) Restore(ctx context.Context, req *api.ControllerRest
 	}
 
 	return &api.ControllerRestoreResponse{
-		SandboxID:  inst.SandboxID,
-		Pid:        inst.Pid,
-		CreatedAt:  protobuf.ToTimestamp(inst.CreatedAt),
-		Labels:     inst.Labels,
-		Address:    inst.Address,
-		Version:    inst.Version,
-		Spec:       typeurl.MarshalProto(inst.Spec),
-		Extensions: sandbox.ExtensionsToProto(inst.Extensions),
+		SandboxID: inst.SandboxID,
+		Pid:       inst.Pid,
+		CreatedAt: protobuf.ToTimestamp(inst.CreatedAt),
+		Labels:    inst.Labels,
+		Address:   inst.Address,
+		Version:   inst.Version,
 
 		Attachments: inst.Attachments,
 	}, nil

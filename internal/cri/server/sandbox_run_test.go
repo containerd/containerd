@@ -23,6 +23,7 @@ import (
 	goruntime "runtime"
 	"testing"
 
+	apitypes "github.com/containerd/containerd/api/types"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/go-cni"
 	"github.com/containerd/typeurl/v2"
@@ -434,6 +435,12 @@ func TestSandboxAnnotations(t *testing.T) {
 			require.NotNil(t, service.createOpts.Options)
 			require.NoError(t, typeurl.UnmarshalTo(service.createOpts.Options, &podConfig))
 			assert.Equal(t, original, podConfig.Annotations)
+
+			if goruntime.GOOS == "linux" {
+				var runcConfig apitypes.RuncSandboxConfig
+				require.NoError(t, service.created.GetExtension(runcSandboxConfigKey, &runcConfig))
+				assert.NotNil(t, runcConfig.OomScoreAdj)
+			}
 		})
 	}
 }

@@ -72,6 +72,10 @@ type stubController struct {
 var createdAt = time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 var exitedAt = time.Date(2025, 1, 1, 0, 1, 0, 0, time.UTC)
 
+var restoredAttachments = &apitypes.SandboxAttachments{
+	LinuxNamespaces: []*apitypes.LinuxNamespace{{Type: "ipc", Scope: apitypes.LinuxNamespace_SCOPE_SANDBOX, Path: "/ns/ipc"}},
+}
+
 func (s *stubController) Create(_ context.Context, sb sandbox.Sandbox, opts ...sandbox.CreateOpt) error {
 	s.lastCreateSandbox = sb
 	var co sandbox.CreateOptions
@@ -93,6 +97,9 @@ func (s *stubController) Start(_ context.Context, id string) (sandbox.Controller
 		Pid:       42,
 		CreatedAt: createdAt,
 		Labels:    map[string]string{"env": "test"},
+		Address:   "ttrpc+unix:///run/sb-1.sock",
+		Version:   3,
+		Spec:      &anypb.Any{TypeUrl: "spec"},
 	}, nil
 }
 
@@ -127,6 +134,8 @@ func (s *stubController) Status(_ context.Context, id string, verbose bool) (san
 		CreatedAt: createdAt,
 		ExitedAt:  exitedAt,
 		Extra:     s.statusExtra,
+		Address:   "ttrpc+unix:///run/sb-1.sock",
+		Version:   3,
 	}, nil
 }
 
@@ -158,26 +167,23 @@ func (s *stubController) Checkpoint(_ context.Context, id string, opts sandbox.C
 	}
 	return sandbox.CheckpointResult{
 		Annotations: map[string]string{"runtime": "test"},
-		Extensions:  map[string]typeurl.Any{"io.example.result": &anypb.Any{TypeUrl: "result"}},
 	}, nil
 }
 
-func (s *stubController) Restore(_ context.Context, id string, opts sandbox.RestoreOptions) (sandbox.RestoreResult, error) {
+func (s *stubController) Restore(_ context.Context, id string, opts sandbox.RestoreOptions) (sandbox.ControllerInstance, error) {
 	s.lastRestoreOpts = opts
 	if s.restoreErr != nil {
-		return sandbox.RestoreResult{}, s.restoreErr
+		return sandbox.ControllerInstance{}, s.restoreErr
 	}
-	return sandbox.RestoreResult{
-		ControllerInstance: sandbox.ControllerInstance{
-			SandboxID: id,
-			Pid:       42,
-			CreatedAt: createdAt,
-			Labels:    map[string]string{"env": "test"},
-			Address:   "ttrpc+unix:///run/sb-1.sock",
-			Version:   3,
-			Spec:      &anypb.Any{TypeUrl: "spec"},
-		},
-		Extensions: map[string]typeurl.Any{"io.example.result": &anypb.Any{TypeUrl: "result"}},
+	return sandbox.ControllerInstance{
+		SandboxID: id,
+		Pid:       42,
+		CreatedAt: createdAt,
+		Labels:    map[string]string{"env": "test"},
+		Address:   "ttrpc+unix:///run/sb-1.sock",
+		Version:   3,
+
+		Attachments: restoredAttachments,
 	}, nil
 }
 
@@ -281,6 +287,22 @@ func TestCreate(t *testing.T) {
 		assert.Equal(t, "val", ctrl.lastCreateSandbox.Labels["key"])
 	})
 
+	t.Run("accepts a Sandbox proto without a runtime", func(t *testing.T) {
+		svc, ctrl := newTestService(t)
+
+		_, err := svc.Create(nsCtx(), &api.ControllerCreateRequest{
+			SandboxID: "sb-2",
+			Sandboxer: "test",
+			Sandbox: &apitypes.Sandbox{
+				SandboxID: "sb-2",
+				Config:    &apitypes.SandboxConfig{Hostname: "pod"},
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "pod", ctrl.lastCreateSandbox.Config.GetHostname())
+		assert.Empty(t, ctrl.lastCreateSandbox.Runtime.Name)
+	})
+
 	t.Run("propagates controller error", func(t *testing.T) {
 		svc, ctrl := newTestService(t)
 		ctrl.createErr = fmt.Errorf("disk full")
@@ -305,6 +327,9 @@ func TestStart(t *testing.T) {
 		assert.Equal(t, "sb-1", resp.SandboxID)
 		assert.Equal(t, uint32(42), resp.Pid)
 		assert.Equal(t, "test", resp.Labels["env"])
+		assert.Equal(t, "ttrpc+unix:///run/sb-1.sock", resp.GetAddress())
+		assert.Equal(t, uint32(3), resp.GetVersion())
+		assert.Equal(t, "spec", resp.GetSpec().GetTypeUrl())
 	})
 }
 
@@ -348,6 +373,8 @@ func TestStatus(t *testing.T) {
 		assert.Equal(t, "sb-1", resp.SandboxID)
 		assert.Equal(t, "ready", resp.State)
 		assert.Equal(t, uint32(42), resp.Pid)
+		assert.Equal(t, "ttrpc+unix:///run/sb-1.sock", resp.GetAddress())
+		assert.Equal(t, uint32(3), resp.GetVersion())
 		assert.True(t, ctrl.lastStatusVerbose)
 	})
 
@@ -462,7 +489,6 @@ func TestCheckpoint(t *testing.T) {
 		}, ctrl.lastCheckpointOpts)
 
 		assert.Equal(t, map[string]string{"runtime": "test"}, resp.GetAnnotations())
-		assert.Equal(t, "result", resp.GetExtensions()["io.example.result"].GetTypeUrl())
 	})
 
 	t.Run("returns Unimplemented when controller does not support it", func(t *testing.T) {
@@ -481,20 +507,19 @@ func TestRestore(t *testing.T) {
 	t.Run("forwards the request to controller and returns the result", func(t *testing.T) {
 		svc, ctrl := newTestService(t)
 		feature := &anypb.Any{TypeUrl: "feature", Value: []byte("f")}
-		spec := &anypb.Any{TypeUrl: "container-spec", Value: []byte("s")}
 
 		resp, err := svc.Restore(nsCtx(), &api.ControllerRestoreRequest{
 			SandboxID:   "sb-1",
 			Sandboxer:   "test",
 			Path:        "/checkpoints/sb-1",
-			Containers:  []*apitypes.RestoreSandboxContainer{{ID: "c2", Name: "app", Spec: spec}},
+			Containers:  []*apitypes.RestoreSandboxContainer{{ID: "c2", Name: "app"}},
 			Annotations: map[string]string{"key": "value"},
 			Extensions:  map[string]*anypb.Any{"io.example.feature": feature},
 		})
 		require.NoError(t, err)
 		assert.Equal(t, sandbox.RestoreOptions{
 			Path:        "/checkpoints/sb-1",
-			Containers:  []sandbox.RestoreContainer{{ID: "c2", Name: "app", Spec: spec}},
+			Containers:  []sandbox.RestoreContainer{{ID: "c2", Name: "app"}},
 			Annotations: map[string]string{"key": "value"},
 			Extensions:  map[string]typeurl.Any{"io.example.feature": feature},
 		}, ctrl.lastRestoreOpts)
@@ -505,8 +530,7 @@ func TestRestore(t *testing.T) {
 		assert.Equal(t, map[string]string{"env": "test"}, resp.GetLabels())
 		assert.Equal(t, "ttrpc+unix:///run/sb-1.sock", resp.GetAddress())
 		assert.Equal(t, uint32(3), resp.GetVersion())
-		assert.Equal(t, "spec", resp.GetSpec().GetTypeUrl())
-		assert.Equal(t, "result", resp.GetExtensions()["io.example.result"].GetTypeUrl())
+		assert.Equal(t, restoredAttachments, resp.GetAttachments())
 	})
 
 	t.Run("returns Unimplemented when controller does not support it", func(t *testing.T) {

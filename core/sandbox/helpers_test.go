@@ -34,12 +34,8 @@ func TestCheckpointContainersProto(t *testing.T) {
 }
 
 func TestRestoreContainersProto(t *testing.T) {
-	spec := &anypb.Any{TypeUrl: "spec"}
-	containers := []RestoreContainer{{ID: "c1", Name: "app", Spec: spec}, {ID: "c2", Name: "sidecar"}}
-
-	got := RestoreContainersFromProto(RestoreContainersToProto(containers))
-	assert.Equal(t, containers, got)
-	assert.Nil(t, got[1].Spec, "a missing spec must stay a nil interface")
+	containers := []RestoreContainer{{ID: "c1", Name: "app"}, {ID: "c2", Name: "sidecar"}}
+	assert.Equal(t, containers, RestoreContainersFromProto(RestoreContainersToProto(containers)))
 
 	assert.Nil(t, RestoreContainersToProto(nil))
 	assert.Nil(t, RestoreContainersFromProto(nil))

@@ -40,7 +40,7 @@ func ToProto(sandbox *Sandbox) *types.Sandbox {
 		CreatedAt:  protobuf.ToTimestamp(sandbox.CreatedAt),
 		UpdatedAt:  protobuf.ToTimestamp(sandbox.UpdatedAt),
 		Extensions: extensions,
-		Spec:       typeurl.MarshalProto(sandbox.Spec),
+		Spec:       typeurl.MarshalProto(sandbox.Spec), //nolint:staticcheck // deprecated, used by podsandbox/ and by controllers that return no attachments
 		Config:     sandbox.Config,
 	}
 }
@@ -48,8 +48,8 @@ func ToProto(sandbox *Sandbox) *types.Sandbox {
 // FromProto map protobuf sandbox definition to Sandbox struct
 func FromProto(sandboxpb *types.Sandbox) Sandbox {
 	runtime := RuntimeOpts{
-		Name:    sandboxpb.Runtime.Name,
-		Options: sandboxpb.Runtime.Options,
+		Name:    sandboxpb.GetRuntime().GetName(),
+		Options: sandboxpb.GetRuntime().GetOptions(),
 	}
 
 	extensions := make(map[string]typeurl.Any)
@@ -61,7 +61,7 @@ func FromProto(sandboxpb *types.Sandbox) Sandbox {
 		ID:         sandboxpb.SandboxID,
 		Labels:     sandboxpb.Labels,
 		Runtime:    runtime,
-		Spec:       sandboxpb.Spec,
+		Spec:       sandboxpb.Spec, //nolint:staticcheck // deprecated, used by podsandbox/ and by controllers that return no attachments
 		Sandboxer:  sandboxpb.Sandboxer,
 		CreatedAt:  protobuf.FromTimestamp(sandboxpb.CreatedAt),
 		UpdatedAt:  protobuf.FromTimestamp(sandboxpb.UpdatedAt),
@@ -104,11 +104,7 @@ func RestoreContainersToProto(containers []RestoreContainer) []*types.RestoreSan
 	}
 	out := make([]*types.RestoreSandboxContainer, 0, len(containers))
 	for _, c := range containers {
-		out = append(out, &types.RestoreSandboxContainer{
-			ID:   c.ID,
-			Name: c.Name,
-			Spec: typeurl.MarshalProto(c.Spec),
-		})
+		out = append(out, &types.RestoreSandboxContainer{ID: c.ID, Name: c.Name})
 	}
 	return out
 }
@@ -121,12 +117,7 @@ func RestoreContainersFromProto(containers []*types.RestoreSandboxContainer) []R
 	}
 	out := make([]RestoreContainer, 0, len(containers))
 	for _, c := range containers {
-		rc := RestoreContainer{ID: c.GetID(), Name: c.GetName()}
-		// Assigning a nil *anypb.Any would make Spec a non-nil interface.
-		if c.GetSpec() != nil {
-			rc.Spec = c.GetSpec()
-		}
-		out = append(out, rc)
+		out = append(out, RestoreContainer{ID: c.GetID(), Name: c.GetName()})
 	}
 	return out
 }

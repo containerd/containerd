@@ -322,8 +322,6 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 	}
 
 	sandboxInfo.Config = buildSandboxConfig(&sandbox.Metadata, mountLabel, goruntime.GOOS == "linux")
-	// TODO: build the runc config only for a shim that advertises
-	// CAPABILITY_RUNC_SANDBOX_CONFIG.
 	if goruntime.GOOS == "linux" {
 		oomScoreAdj := sandboxOOMScoreAdj
 		if c.config.RestrictOOMScoreAdj {
@@ -332,6 +330,7 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 			}
 		}
 		runcConfig := buildRuncSandboxConfig(config, &c.config, userns.RunningInUserNS(), int32(oomScoreAdj))
+		// Shims ignore the extensions they do not recognize.
 		if err := sandboxInfo.AddExtension(runcSandboxConfigKey, runcConfig); err != nil {
 			return nil, fmt.Errorf("unable to update extensions for sandbox %q: %w", id, err)
 		}
