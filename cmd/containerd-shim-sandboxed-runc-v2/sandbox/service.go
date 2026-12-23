@@ -40,7 +40,6 @@ import (
 	"github.com/moby/sys/userns"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"google.golang.org/protobuf/types/known/anypb"
-	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	"github.com/containerd/containerd/v2/pkg/protobuf"
 	"github.com/containerd/containerd/v2/pkg/shutdown"
@@ -52,6 +51,13 @@ import (
 // io.containerd.runc.v2 runtime type; a runtime handler reaches it through
 // runtime_path.
 const BinaryName = "containerd-shim-sandboxed-runc-v2"
+
+// The sandbox states that SandboxStatus reports. The CRI server reads them as
+// the names of its pod sandbox states.
+const (
+	stateReady    = "SANDBOX_READY"
+	stateNotReady = "SANDBOX_NOTREADY"
+)
 
 func init() {
 	registry.Register(&plugin.Registration{
@@ -342,14 +348,14 @@ func (s *Service) SandboxStatus(ctx context.Context, r *api.SandboxStatusRequest
 	resp := &api.SandboxStatusResponse{
 		SandboxID: inst.cfg.ID,
 		Pid:       0,
-		State:     runtime.PodSandboxState_SANDBOX_NOTREADY.String(),
+		State:     stateNotReady,
 		CreatedAt: protobuf.ToTimestamp(inst.createdAt),
 	}
 	switch {
 	case inst.stopped:
 		resp.ExitedAt = protobuf.ToTimestamp(inst.exitedAt)
 	case inst.started:
-		resp.State = runtime.PodSandboxState_SANDBOX_READY.String()
+		resp.State = stateReady
 	}
 	if r.GetVerbose() {
 		var initPid string
