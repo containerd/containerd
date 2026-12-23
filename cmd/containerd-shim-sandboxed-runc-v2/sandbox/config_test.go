@@ -86,6 +86,7 @@ func setScope(sc *types.SandboxConfig, t specs.LinuxNamespaceType, scope types.L
 }
 
 func hostNetwork(sc *types.SandboxConfig) {
+	sc.Hostname = ""
 	sc.NetnsPath = ""
 	setScope(sc, specs.NetworkNamespace, nodeScope)
 	setScope(sc, specs.UTSNamespace, nodeScope)
@@ -185,6 +186,10 @@ func TestConfigFromRequest(t *testing.T) {
 
 		_, err = ConfigFromRequest(createRequest(t, sc, sysctls(map[string]string{"net.ipv4.ip_forward": "1"})))
 		assert.ErrorIs(t, err, errdefs.ErrInvalidArgument, "a net sysctl would change the host")
+
+		sc.Hostname = "pod-hostname"
+		_, err = ConfigFromRequest(createRequest(t, sc, nil))
+		assert.ErrorIs(t, err, errdefs.ErrInvalidArgument, "the pod has the hostname of the node")
 	})
 
 	t.Run("host ipc", func(t *testing.T) {

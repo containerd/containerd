@@ -150,6 +150,10 @@ func buildConfig(id string, sc *types.SandboxConfig, rc *types.RuncSandboxConfig
 		return nil, fmt.Errorf("sandbox %q: no network namespace path for a pod with its own network namespace: %w", id, errdefs.ErrInvalidArgument)
 	}
 
+	if cfg.HostNetwork && cfg.Hostname != "" {
+		// A pod in the host network also uses the UTS namespace of the node.
+		return nil, fmt.Errorf("sandbox %q: hostname %q for a pod in the host network: %w", id, cfg.Hostname, errdefs.ErrInvalidArgument)
+	}
 	if cfg.Hostname == "" {
 		hostname, err := os.Hostname()
 		if err != nil {
