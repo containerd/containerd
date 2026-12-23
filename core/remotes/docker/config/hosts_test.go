@@ -22,8 +22,11 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -590,6 +593,10 @@ func compareHostConfig(j, k hostConfig) bool {
 		return false
 	}
 
+	if j.dialAddr != k.dialAddr {
+		return false
+	}
+
 	return true
 }
 
@@ -610,6 +617,9 @@ func printHostConfig(hc []hostConfig) string {
 		fmt.Fprintf(b, "\t\theader: %#v\n", hc[i].header)
 		if hc[i].dialTimeout != nil {
 			fmt.Fprintf(b, "\t\tdial-timeout: %v\n", hc[i].dialTimeout)
+		}
+		if hc[i].dialAddr != "" {
+			fmt.Fprintf(b, "\t\tdial-addr: %q\n", hc[i].dialAddr)
 		}
 	}
 	return b.String()
@@ -646,3 +656,97 @@ var (
 	-----END PRIVATE KEY-----
 	`)
 )
+
+func TestParseDialAddr(t *testing.T) {
+	for _, tc := range []struct {
+		description string
+		value       string
+		expected    string // socket path, or an error substring if expectErr
+		expectErr   bool
+	}{
+		{description: "pathname socket", value: "unix:///run/registry.sock", expected: "/run/registry.sock"},
+		{description: "nested pathname socket", value: "unix:///run/nginx/cache-oci.sock", expected: "/run/nginx/cache-oci.sock"},
+		{description: "bare path without scheme", value: "/run/registry.sock", expected: "absolute socket path", expectErr: true},
+		{description: "tcp scheme", value: "tcp://127.0.0.1:5000", expected: "absolute socket path", expectErr: true},
+		{description: "empty value", value: "", expected: "absolute socket path", expectErr: true},
+		{description: "empty path", value: "unix://", expected: "absolute socket path", expectErr: true},
+		{description: "relative path (two slashes)", value: "unix://run/registry.sock", expected: "absolute socket path", expectErr: true},
+		{description: "abstract socket", value: "unix://@registry", expected: "abstract sockets are not supported", expectErr: true},
+		{description: "root directory", value: "unix:///", expected: "clean absolute socket path", expectErr: true},
+		{description: "trailing slash", value: "unix:///run/registry.sock/", expected: "clean absolute socket path", expectErr: true},
+		{description: "query", value: "unix:///run/registry.sock?x=1", expected: "clean absolute socket path", expectErr: true},
+		{description: "fragment", value: "unix:///run/registry.sock#x", expected: "clean absolute socket path", expectErr: true},
+		{description: "double slash in path", value: "unix:///run//registry.sock", expected: "clean absolute socket path", expectErr: true},
+		{description: "dot segment", value: "unix:///run/./registry.sock", expected: "clean absolute socket path", expectErr: true},
+		{description: "dot-dot segment", value: "unix:///run/../registry.sock", expected: "clean absolute socket path", expectErr: true},
+	} {
+		t.Run(tc.description, func(t *testing.T) {
+			toml := fmt.Sprintf("[host.\"https://registry.example\"]\n  dial_addr = %q\n", tc.value)
+			hosts, err := parseHostsFile("", []byte(toml))
+			switch {
+			case runtime.GOOS == "windows":
+				if err == nil || !strings.Contains(err.Error(), "not supported on Windows") {
+					t.Fatalf("expected Windows rejection, got %v", err)
+				}
+			case tc.expectErr:
+				if err == nil || !strings.Contains(err.Error(), tc.expected) {
+					t.Fatalf("expected error containing %q, got %v", tc.expected, err)
+				}
+			case err != nil:
+				t.Fatalf("unexpected error: %v", err)
+			case hosts[0].dialAddr != tc.expected:
+				t.Fatalf("expected dial address %q, got %q", tc.expected, hosts[0].dialAddr)
+			}
+		})
+	}
+}
+
+// TestSocketTransportIgnoresProxy checks that requests for a dial_addr host
+// are not sent to a proxy from the environment instead of the socket.
+func TestSocketTransportIgnoresProxy(t *testing.T) {
+	st, err := newSocketTransport(&hostConfig{dialAddr: "/run/registry.sock"}, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.tr.Proxy != nil {
+		t.Fatal("socket transport has a proxy function")
+	}
+}
+
+func TestSocketRouterIsHost(t *testing.T) {
+	for _, tc := range []struct {
+		description string
+		host        string // host of the hosts.toml entry
+		url         string
+		expected    bool
+	}{
+		{description: "same host", host: "registry.example", url: "https://registry.example/v2/", expected: true},
+		{description: "different case", host: "registry.example", url: "https://REGISTRY.Example/v2/", expected: true},
+		{description: "explicit default https port", host: "registry.example", url: "https://registry.example:443/token", expected: true},
+		{description: "explicit default http port", host: "registry.example", url: "http://registry.example:80/token", expected: true},
+		{description: "other scheme without port", host: "registry.example", url: "http://registry.example/v2/", expected: true},
+		{description: "default port in host entry", host: "registry.example:443", url: "https://registry.example/v2/", expected: true},
+		{description: "same port", host: "registry.example:5000", url: "http://registry.example:5000/v2/", expected: true},
+		{description: "same port and other scheme", host: "registry.example:5000", url: "https://registry.example:5000/v2/", expected: true},
+		{description: "IPv6 literal", host: "[::1]:5000", url: "http://[::1]:5000/v2/", expected: true},
+		{description: "other host", host: "registry.example", url: "https://auth.example/token", expected: false},
+		{description: "subdomain", host: "registry.example", url: "https://cdn.registry.example/blob", expected: false},
+		{description: "trailing dot", host: "registry.example", url: "https://registry.example./v2/", expected: false},
+		{description: "other port", host: "registry.example", url: "https://registry.example:8443/token", expected: false},
+		{description: "default port of other scheme", host: "registry.example", url: "https://registry.example:80/token", expected: false},
+		{description: "port in host entry only", host: "registry.example:5000", url: "https://registry.example/token", expected: false},
+		{description: "default port in host entry and other scheme", host: "registry.example:443", url: "http://registry.example/v2/", expected: false},
+		{description: "non-ASCII letter that folds to ASCII", host: "kube.example", url: "https://\u212aube.example/v2/", expected: false},
+		{description: "empty host", host: "registry.example", url: "https:///v2/", expected: false},
+	} {
+		t.Run(tc.description, func(t *testing.T) {
+			u, err := url.Parse(tc.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := newSocketRouter(tc.host, nil, nil).isHost(u); got != tc.expected {
+				t.Fatalf("isHost(%q) for host %q = %v, expected %v", tc.url, tc.host, got, tc.expected)
+			}
+		})
+	}
+}

@@ -266,6 +266,12 @@ type roundTripperUnwrapper interface {
 	Unwrap() http.RoundTripper
 }
 
+// Wraps reports whether rt is inner, or wraps inner through a chain of
+// Unwrap() http.RoundTripper methods.
+func Wraps(rt, inner http.RoundTripper) bool {
+	return wrapsScreened(rt, inner)
+}
+
 func wrapsScreened(rt, screened http.RoundTripper) bool {
 	if rt == nil || screened == nil {
 		return false
