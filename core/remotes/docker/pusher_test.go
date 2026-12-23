@@ -53,7 +53,7 @@ import (
 // Fetch can also copy local content to a pusher-backed ingester, as BuildKit's
 // registry cache exporter does. The source must remain seekable after EOF so
 // content.Copy can replay it when the push writer returns content.ErrReset.
-func TestFetchPushRetryAfterEOF(t *testing.T) {
+func TestFetchPushNoReplayAfterTimeout(t *testing.T) {
 	for _, size := range []int{128, 2 << 20} {
 		t.Run(strconv.Itoa(size), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -67,6 +67,11 @@ func TestFetchPushRetryAfterEOF(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "layer")
 			require.NoError(t, os.WriteFile(path, payload, 0600))
 			var attempts atomic.Int32
+			// Model the registry's append-only upload semantics: every PUT body
+			// is appended to the session in arrival order. Replaying a body after
+			// a partial attempt would duplicate content and corrupt the blob, so
+			// the client must not retry upload bodies.
+			var appended []byte
 			registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method {
 				case http.MethodPost:
@@ -74,10 +79,11 @@ func TestFetchPushRetryAfterEOF(t *testing.T) {
 					w.WriteHeader(http.StatusAccepted)
 				case http.MethodPut:
 					body, err := io.ReadAll(r.Body)
-					if !assert.NoError(t, err) || !assert.Equal(t, payload, body) {
+					if !assert.NoError(t, err) {
 						w.WriteHeader(http.StatusBadRequest)
 						return
 					}
+					appended = append(appended, body...)
 					if attempts.Add(1) == 1 {
 						w.WriteHeader(http.StatusRequestTimeout)
 						return
@@ -97,8 +103,9 @@ func TestFetchPushRetryAfterEOF(t *testing.T) {
 			fetcher := remotes.FetcherFunc(func(context.Context, ocispec.Descriptor) (io.ReadCloser, error) {
 				return os.Open(path)
 			})
-			require.NoError(t, remotes.Fetch(ctx, ingester, fetcher, desc))
-			require.EqualValues(t, 2, attempts.Load())
+			require.Error(t, remotes.Fetch(ctx, ingester, fetcher, desc))
+			require.EqualValues(t, 1, attempts.Load(), "upload bodies must not be replayed")
+			require.Equal(t, payload, appended, "server must hold exactly the first attempt's bytes")
 		})
 	}
 }
