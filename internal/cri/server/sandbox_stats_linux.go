@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	cg1 "github.com/containerd/cgroups/v3/cgroup1/stats"
@@ -68,13 +69,21 @@ func (c *criService) podSandboxStats(
 	}
 
 	timestamp := time.Now()
+	// Only CPU and memory come from the controller. CRI timestamps must
+	// fit in a positive int64 count of nanoseconds since the Unix epoch.
+	cgroupTime := timestamp
+	if ts := metric.GetTimestamp(); ts.IsValid() {
+		if sample := ts.AsTime(); sample.After(time.Unix(0, 0)) && !sample.After(time.Unix(0, math.MaxInt64)) {
+			cgroupTime = sample
+		}
+	}
 
-	cpuStats, err := c.cpuContainerStats(*stats, timestamp)
+	cpuStats, err := c.cpuContainerStats(*stats, cgroupTime)
 	if err != nil {
 		return nil, fmt.Errorf("failed to obtain cpu stats: %w", err)
 	}
 	if cpuStats != nil && cpuStats.UsageCoreNanoSeconds != nil {
-		nanoUsage, err := c.getUsageNanoCores(meta.ID, true /* isSandbox */, cpuStats.UsageCoreNanoSeconds.Value, timestamp)
+		nanoUsage, err := c.getUsageNanoCores(meta.ID, true /* isSandbox */, cpuStats.UsageCoreNanoSeconds.Value, cgroupTime)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get usage nano cores: %w", err)
 		}
@@ -84,7 +93,7 @@ func (c *criService) podSandboxStats(
 	}
 	podSandboxStats.Linux.Cpu = cpuStats
 
-	memoryStats, err := c.memoryContainerStats(*stats, timestamp)
+	memoryStats, err := c.memoryContainerStats(*stats, cgroupTime)
 	if err != nil {
 		return nil, fmt.Errorf("failed to obtain memory stats: %w", err)
 	}

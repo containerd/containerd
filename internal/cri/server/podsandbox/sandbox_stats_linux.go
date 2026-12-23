@@ -44,13 +44,17 @@ func (c *Controller) Metrics(ctx context.Context, sandboxID string) (*types.Metr
 		return nil, fmt.Errorf("sandbox %q has no cgroup parent", sandboxID)
 	}
 
-	var data any
+	var (
+		data any
+		ts   time.Time
+	)
 	switch cgroups.Mode() {
 	case cgroups.Unified:
 		cg, err := cgroupsv2.Load(cgroupPath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to load sandbox cgroup %q: %w", cgroupPath, err)
 		}
+		ts = time.Now()
 		stats, err := cg.StatFiltered(cgroupsv2.StatCPU | cgroupsv2.StatMemory)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read sandbox cgroup %q: %w", cgroupPath, err)
@@ -61,6 +65,7 @@ func (c *Controller) Metrics(ctx context.Context, sandboxID string) (*types.Metr
 		if err != nil {
 			return nil, fmt.Errorf("failed to load sandbox cgroup %q: %w", cgroupPath, err)
 		}
+		ts = time.Now()
 		stats, err := control.Stat(cgroup1.IgnoreNotExist)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read sandbox cgroup %q: %w", cgroupPath, err)
@@ -74,7 +79,7 @@ func (c *Controller) Metrics(ctx context.Context, sandboxID string) (*types.Metr
 	}
 
 	return &types.Metric{
-		Timestamp: protobuf.ToTimestamp(time.Now()),
+		Timestamp: protobuf.ToTimestamp(ts),
 		ID:        sandboxID,
 		Data:      pbAny,
 	}, nil
