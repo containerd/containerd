@@ -26,6 +26,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/pkg/testutil"
 	"github.com/containerd/errdefs"
@@ -270,5 +272,45 @@ func TestCheckWritableLoopAttachmentEnumerationErrors(t *testing.T) {
 	}
 	if err := checkWritableLoopAttachmentIn(img, missingSys, fallbackDev); err == nil {
 		t.Fatal("expected non-ENXIO ioctl failure in /dev fallback to return error")
+	}
+
+	// Non-root sysfs backing_file check: only a different live inode is safely ignored.
+	otherImg := filepath.Join(dir, "other.img")
+	if err := os.WriteFile(otherImg, make([]byte, 4096), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var st unix.Stat_t
+	if err := unix.Stat(img, &st); err != nil {
+		t.Fatal(err)
+	}
+	// Stat_t.Dev is uint32 on Linux MIPS architectures.
+	targetDev := uint64(st.Dev) //nolint:unconvert
+	otherBacking := filepath.Join(dir, "other-backing")
+	if err := os.WriteFile(otherBacking, []byte(otherImg+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if diff, err := isLoopBackedByDifferentFile(otherBacking, targetDev, st.Ino); err != nil || !diff {
+		t.Fatalf("expected different live backing file to return (true, nil), got (%v, %v)", diff, err)
+	}
+	sameBacking := filepath.Join(dir, "same-backing")
+	if err := os.WriteFile(sameBacking, []byte(img+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if diff, err := isLoopBackedByDifferentFile(sameBacking, targetDev, st.Ino); err != nil || diff {
+		t.Fatalf("expected matching backing file to return (false, nil), got (%v, %v)", diff, err)
+	}
+	deletedBacking := filepath.Join(dir, "deleted-backing")
+	if err := os.WriteFile(deletedBacking, []byte(otherImg+" (deleted)\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if diff, err := isLoopBackedByDifferentFile(deletedBacking, targetDev, st.Ino); err != nil || diff {
+		t.Fatalf("expected deleted backing file to fail closed (false, nil), got (%v, %v)", diff, err)
+	}
+	missingBacking := filepath.Join(dir, "missing-backing")
+	if err := os.WriteFile(missingBacking, []byte(filepath.Join(dir, "nope.img")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if diff, err := isLoopBackedByDifferentFile(missingBacking, targetDev, st.Ino); err == nil || diff {
+		t.Fatalf("expected missing backing file target to return error, got (%v, %v)", diff, err)
 	}
 }

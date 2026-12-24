@@ -128,6 +128,11 @@ func inspectLoopDevice(loopDev, sysfsROPath, sysfsBackingPath string, fromSysfs 
 				return false, false, nil
 			}
 		}
+		if errors.Is(err, os.ErrPermission) && fromSysfs {
+			if definitelyDifferent, checkErr := isLoopBackedByDifferentFile(sysfsBackingPath, targetDev, targetIno); checkErr == nil && definitelyDifferent {
+				return false, false, nil
+			}
+		}
 		return false, false, fmt.Errorf("failed to open loop device %s: %w", loopDev, err)
 	}
 	defer f.Close()
@@ -153,4 +158,24 @@ func inspectLoopDevice(loopDev, sysfsROPath, sysfsBackingPath string, fromSysfs 
 	}
 
 	return true, false, nil
+}
+
+// isLoopBackedByDifferentFile checks the kernel sysfs backing_file path when a non-root caller
+// gets EACCES opening /dev/loopN. It returns (true, nil) only when backing_file names an existing,
+// non-deleted file whose (dev, ino) differs from the target block file; otherwise it fails closed.
+func isLoopBackedByDifferentFile(sysfsBackingPath string, targetDev, targetIno uint64) (bool, error) {
+	data, err := os.ReadFile(sysfsBackingPath)
+	if err != nil {
+		return false, err
+	}
+	backingFile := strings.TrimSpace(string(data))
+	if backingFile == "" || strings.HasSuffix(backingFile, " (deleted)") {
+		return false, nil
+	}
+	var st unix.Stat_t
+	if err := unix.Stat(backingFile, &st); err != nil {
+		return false, err
+	}
+	// Stat_t.Dev is uint32 on Linux MIPS architectures.
+	return uint64(st.Dev) != targetDev || st.Ino != targetIno, nil //nolint:unconvert
 }
