@@ -19,6 +19,7 @@
 package blockfile
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,21 +31,48 @@ import (
 )
 
 const (
-	sysBlockLoopGlob = "/sys/block/loop*/loop/backing_file"
-	devDir           = "/dev"
+	sysBlockDir = "/sys/block"
+	devDir      = "/dev"
 )
 
 func checkWritableLoopAttachment(path string) error {
+	return checkWritableLoopAttachmentIn(path, sysBlockDir, devDir)
+}
+
+func checkWritableLoopAttachmentIn(path, sysBlockPath, devPath string) error {
 	var st unix.Stat_t
 	if err := unix.Stat(path, &st); err != nil {
 		return fmt.Errorf("failed to stat block file %s: %w", path, err)
 	}
+	// Stat_t.Dev is uint32 on Linux MIPS architectures.
+	targetDev := uint64(st.Dev)
+	targetIno := uint64(st.Ino)
 
-	entries, _ := filepath.Glob(sysBlockLoopGlob)
-	for _, entry := range entries {
-		loopName := filepath.Base(filepath.Dir(filepath.Dir(entry)))
-		loopDev := filepath.Join(devDir, loopName)
-		if attached, ro := inspectLoopDevice(loopDev, filepath.Join("/sys/block", loopName, "ro"), st.Dev, st.Ino); attached && !ro {
+	loopNames, fromSysfs, err := enumerateLoopDevices(sysBlockPath, devPath)
+	if err != nil {
+		return err
+	}
+
+	for _, loopName := range loopNames {
+		loopDev := filepath.Join(devPath, loopName)
+		sysfsBase := filepath.Join(sysBlockPath, loopName)
+		backingPath := filepath.Join(sysfsBase, "loop", "backing_file")
+		roPath := filepath.Join(sysfsBase, "ro")
+
+		if fromSysfs {
+			if _, err := os.Stat(backingPath); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				return fmt.Errorf("failed to stat %s: %w", backingPath, err)
+			}
+		}
+
+		attached, ro, err := inspectLoopDevice(loopDev, roPath, backingPath, fromSysfs, targetDev, targetIno)
+		if err != nil {
+			return err
+		}
+		if attached && !ro {
 			return fmt.Errorf("block file %s is still attached to writable loop device %s: %w", path, loopDev, errdefs.ErrFailedPrecondition)
 		}
 	}
@@ -52,29 +80,77 @@ func checkWritableLoopAttachment(path string) error {
 	return nil
 }
 
-func inspectLoopDevice(loopDev, sysfsROPath string, targetDev, targetIno uint64) (attached bool, readOnly bool) {
+func enumerateLoopDevices(sysBlockPath, devPath string) ([]string, bool, error) {
+	entries, sysErr := os.ReadDir(sysBlockPath)
+	if sysErr == nil {
+		return filterLoopDeviceNames(entries), true, nil
+	}
+
+	devEntries, devErr := os.ReadDir(devPath)
+	if devErr != nil {
+		return nil, false, fmt.Errorf("failed to enumerate loop devices from %s (%v) and %s: %w", sysBlockPath, sysErr, devPath, devErr)
+	}
+	return filterLoopDeviceNames(devEntries), false, nil
+}
+
+func filterLoopDeviceNames(entries []os.DirEntry) []string {
+	var names []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if isLoopDeviceName(name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func isLoopDeviceName(name string) bool {
+	if len(name) <= len("loop") || !strings.HasPrefix(name, "loop") {
+		return false
+	}
+	for i := len("loop"); i < len(name); i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func inspectLoopDevice(loopDev, sysfsROPath, sysfsBackingPath string, fromSysfs bool, targetDev, targetIno uint64) (bool, bool, error) {
 	f, err := os.Open(loopDev)
 	if err != nil {
-		return false, false
+		if errors.Is(err, os.ErrNotExist) {
+			if !fromSysfs {
+				return false, false, nil
+			}
+			// Only ignore a missing /dev node if the sysfs backing_file also disappeared concurrently.
+			if _, statErr := os.Stat(sysfsBackingPath); errors.Is(statErr, os.ErrNotExist) {
+				return false, false, nil
+			}
+		}
+		return false, false, fmt.Errorf("failed to open loop device %s: %w", loopDev, err)
 	}
 	defer f.Close()
 
 	info, err := unix.IoctlLoopGetStatus64(int(f.Fd()))
 	if err != nil {
-		return false, false
+		if errors.Is(err, unix.ENXIO) {
+			return false, false, nil
+		}
+		return false, false, fmt.Errorf("failed to inspect loop device %s: %w", loopDev, err)
 	}
 
 	if info.Device != targetDev || info.Inode != targetIno {
-		return false, false
+		return false, false, nil
 	}
 
 	if info.Flags&unix.LO_FLAGS_READ_ONLY != 0 {
-		return true, true
+		return true, true, nil
 	}
 
 	if roBytes, err := os.ReadFile(sysfsROPath); err == nil && strings.TrimSpace(string(roBytes)) == "1" {
-		return true, true
+		return true, true, nil
 	}
 
-	return true, false
+	return true, false, nil
 }

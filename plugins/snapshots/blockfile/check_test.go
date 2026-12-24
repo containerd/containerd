@@ -38,6 +38,25 @@ func writeFakeExt4Image(t *testing.T, path string, incompat uint32) {
 	}
 }
 
+func updateFakeExt4Incompat(path string, incompat uint32) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var buf [4]byte
+	binary.LittleEndian.PutUint32(buf[:], incompat)
+	_, err = f.WriteAt(buf[:], ext4SuperblockOffset+ext4FeatureIncompatOffset)
+	return err
+}
+
+func setFakeExt4Incompat(t *testing.T, path string, incompat uint32) {
+	t.Helper()
+	if err := updateFakeExt4Incompat(path, incompat); err != nil {
+		t.Fatalf("failed to update fake ext4 image: %v", err)
+	}
+}
+
 func TestCheckExt4Clean(t *testing.T) {
 	dir := t.TempDir()
 
@@ -81,27 +100,36 @@ func TestWaitForBlockFileClean(t *testing.T) {
 	writeFakeExt4Image(t, path, 0x2c2|ext4FeatureIncompatRecover)
 
 	// Clears asynchronously while waiting -> should succeed.
+	// Update in place (no truncation) and join the updater before reusing path.
+	errCh := make(chan error, 1)
 	go func() {
 		time.Sleep(25 * time.Millisecond)
-		writeFakeExt4Image(t, path, 0x2c2)
+		errCh <- updateFakeExt4Incompat(path, 0x2c2)
 	}()
-	if err := waitForBlockFileClean(context.Background(), path, 500*time.Millisecond); err != nil {
-		t.Fatalf("expected waitForBlockFileClean to succeed once clean, got: %v", err)
+	waitErr := waitForBlockFileClean(context.Background(), path, 500*time.Millisecond)
+	if updateErr := <-errCh; updateErr != nil {
+		t.Fatalf("failed to update fake ext4 image: %v", updateErr)
+	}
+	if waitErr != nil {
+		t.Fatalf("expected waitForBlockFileClean to succeed once clean, got: %v", waitErr)
 	}
 
 	// Stays dirty until timeout -> ErrFailedPrecondition.
-	writeFakeExt4Image(t, path, 0x2c2|ext4FeatureIncompatRecover)
+	setFakeExt4Incompat(t, path, 0x2c2|ext4FeatureIncompatRecover)
 	if err := waitForBlockFileClean(context.Background(), path, 40*time.Millisecond); !errors.Is(err, errdefs.ErrFailedPrecondition) {
 		t.Fatalf("expected ErrFailedPrecondition on timeout, got: %v", err)
 	}
 
 	// Cancelled context -> returns context.Canceled wrapping ErrFailedPrecondition.
 	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		time.Sleep(15 * time.Millisecond)
 		cancel()
 	}()
 	err := waitForBlockFileClean(ctx, path, 500*time.Millisecond)
+	<-done
 	if !errors.Is(err, context.Canceled) || !errors.Is(err, errdefs.ErrFailedPrecondition) {
 		t.Fatalf("expected Canceled + ErrFailedPrecondition, got: %v", err)
 	}

@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/pkg/testutil"
@@ -137,5 +138,137 @@ func TestBlockfileRejectsMountedParentAndAllowsReadOnlyView(t *testing.T) {
 	}
 	if string(got) != "from-parent" {
 		t.Fatalf("unexpected child file contents: %q", string(got))
+	}
+}
+
+func TestCheckWritableLoopAttachmentNonExt4(t *testing.T) {
+	testutil.RequiresRoot(t)
+
+	img := filepath.Join(t.TempDir(), "raw.img")
+	f, err := os.Create(img)
+	if err != nil {
+		t.Fatalf("failed to create raw image: %v", err)
+	}
+	if err := f.Truncate(1 << 20); err != nil {
+		f.Close()
+		t.Fatalf("failed to size raw image: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("failed to close raw image: %v", err)
+	}
+
+	// Non-ext4 image with no loop attached must pass.
+	if err := ensureBlockFileClean(img); err != nil {
+		t.Fatalf("expected detached non-ext4 image to pass, got: %v", err)
+	}
+
+	// Writable loop attachment must fail with ErrFailedPrecondition even though checkExt4Clean ignores non-ext4 images.
+	rwLoop, err := mount.SetupLoop(img, mount.LoopParams{Readonly: false, Autoclear: true})
+	if err != nil {
+		t.Fatalf("failed to attach writable loop device: %v", err)
+	}
+	rwClosed := false
+	t.Cleanup(func() {
+		if !rwClosed {
+			_ = rwLoop.Close()
+		}
+	})
+
+	if err := ensureBlockFileClean(img); !errors.Is(err, errdefs.ErrFailedPrecondition) {
+		t.Fatalf("expected writable loop attachment on non-ext4 image to fail with ErrFailedPrecondition, got: %v", err)
+	}
+
+	// Close writable loop and confirm autoclear detachment makes ensureBlockFileClean succeed.
+	if err := rwLoop.Close(); err != nil {
+		t.Fatalf("failed to close writable loop device: %v", err)
+	}
+	rwClosed = true
+	if err := waitForBlockFileClean(context.Background(), img, 2*time.Second); err != nil {
+		t.Fatalf("expected detached non-ext4 image to pass after closing writable loop, got: %v", err)
+	}
+
+	// Read-only loop attachment must be allowed.
+	roLoop, err := mount.SetupLoop(img, mount.LoopParams{Readonly: true, Autoclear: true})
+	if err != nil {
+		t.Fatalf("failed to attach read-only loop device: %v", err)
+	}
+	roClosed := false
+	t.Cleanup(func() {
+		if !roClosed {
+			_ = roLoop.Close()
+		}
+	})
+
+	if err := ensureBlockFileClean(img); err != nil {
+		t.Fatalf("expected read-only loop attachment on non-ext4 image to pass, got: %v", err)
+	}
+
+	if err := roLoop.Close(); err != nil {
+		t.Fatalf("failed to close read-only loop device: %v", err)
+	}
+	roClosed = true
+	if err := waitForBlockFileClean(context.Background(), img, 2*time.Second); err != nil {
+		t.Fatalf("expected non-ext4 image to pass after detaching read-only loop, got: %v", err)
+	}
+}
+
+func TestCheckWritableLoopAttachmentEnumerationErrors(t *testing.T) {
+	dir := t.TempDir()
+	img := filepath.Join(dir, "raw.img")
+	if err := os.WriteFile(img, make([]byte, 4096), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	missingSys := filepath.Join(dir, "missing-sys-block")
+	missingDev := filepath.Join(dir, "missing-dev")
+	if err := checkWritableLoopAttachmentIn(img, missingSys, missingDev); err == nil {
+		t.Fatal("expected error when both sysfs and /dev enumeration fail")
+	}
+
+	// Sysfs entry has backing_file, but /dev/loop0 is missing -> must fail closed.
+	sysBlock := filepath.Join(dir, "sys-block")
+	emptyDev := filepath.Join(dir, "empty-dev")
+	if err := os.MkdirAll(filepath.Join(sysBlock, "loop0", "loop"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sysBlock, "loop0", "loop", "backing_file"), []byte(img+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(emptyDev, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkWritableLoopAttachmentIn(img, sysBlock, emptyDev); err == nil {
+		t.Fatal("expected error when sysfs backing_file exists but /dev/loop0 is missing")
+	}
+
+	// Sysfs entry without backing_file represents a detached loop -> ignored.
+	detachedSys := filepath.Join(dir, "detached-sys")
+	if err := os.MkdirAll(filepath.Join(detachedSys, "loop0"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkWritableLoopAttachmentIn(img, detachedSys, emptyDev); err != nil {
+		t.Fatalf("expected detached sysfs loop entry to be ignored, got: %v", err)
+	}
+
+	// When sysfs is unavailable, /dev fallback skips non-loop entries (loop-control, loop0p1).
+	fallbackDev := filepath.Join(dir, "fallback-dev")
+	if err := os.MkdirAll(fallbackDev, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, nonLoop := range []string{"loop-control", "loop0p1", "sda"} {
+		if err := os.WriteFile(filepath.Join(fallbackDev, nonLoop), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := checkWritableLoopAttachmentIn(img, missingSys, fallbackDev); err != nil {
+		t.Fatalf("expected /dev fallback with no loopN nodes to pass, got: %v", err)
+	}
+
+	// A regular file named loop0 fails IoctlLoopGetStatus64 with ENOTTY (not ENXIO) -> must fail closed.
+	if err := os.WriteFile(filepath.Join(fallbackDev, "loop0"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkWritableLoopAttachmentIn(img, missingSys, fallbackDev); err == nil {
+		t.Fatal("expected non-ENXIO ioctl failure in /dev fallback to return error")
 	}
 }
