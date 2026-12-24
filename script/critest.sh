@@ -41,10 +41,20 @@ BDIR="$(mktemp -d -p $PWD)"
 traverse_path "$BDIR"
 
 function cleanup() {
+    local status=$?
     pkill containerd || true
-    echo ::group::containerd logs
-    cat "$report_dir/containerd.log"
-    echo ::endgroup::
+    if [[ $status -ne 0 ]]; then
+        echo ::group::containerd logs
+        if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+            # The whole log can be too large for GitHub to show, and the
+            # workflows upload the report directory anyway.
+            echo "Last 200 lines. See containerd.log in the job's artifact for the rest."
+            tail -n 200 "$report_dir/containerd.log"
+        else
+            cat "$report_dir/containerd.log"
+        fi
+        echo ::endgroup::
+    fi
     rm -rf ${BDIR}
 }
 trap cleanup EXIT

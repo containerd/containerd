@@ -70,8 +70,11 @@ if [[ "$test_exit_code" -ne 0 ]]; then
     mkdir -p "$GITHUB_WORKSPACE/report"
     mv "$REPORT_DIR/containerd.log" "$GITHUB_WORKSPACE/report"
 
+    # The whole log can be too large for GitHub to show, and the workflow
+    # uploads report/ anyway.
     echo ::group::containerd logs
-    cat "$GITHUB_WORKSPACE/report/containerd.log"
+    echo "Last 200 lines. See report/containerd.log in the job's artifact for the rest."
+    tail -n 200 "$GITHUB_WORKSPACE/report/containerd.log"
     echo ::endgroup::
   else
     cat "$REPORT_DIR/containerd.log"

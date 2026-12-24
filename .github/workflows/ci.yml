@@ -807,14 +807,28 @@ jobs:
       - name: test-cri-integration
         run: lima sudo CGROUP_DRIVER="$CGROUP_DRIVER" RUNC_FLAVOR="$RUNC_FLAVOR" script/vm/test-cri-integration.sh
       - name: test-cri
-        run: lima sudo CGROUP_DRIVER="$CGROUP_DRIVER" script/vm/test-cri.sh
+        run: lima sudo GITHUB_ACTIONS="$GITHUB_ACTIONS" CGROUP_DRIVER="$CGROUP_DRIVER" script/vm/test-cri.sh
       # Experimental: the same critest suite through the pause-less sandbox
       # shim, with SELinux enforcing. The shim needs cgroup v2 and runc.
       - name: test-cri (sandbox shim)
         if: matrix.runc == 'runc' && matrix.template != 'almalinux-8'
-        run: lima sudo CGROUP_DRIVER="$CGROUP_DRIVER" SANDBOXER=shim script/vm/test-cri.sh
+        run: lima sudo GITHUB_ACTIONS="$GITHUB_ACTIONS" CGROUP_DRIVER="$CGROUP_DRIVER" SANDBOXER=shim script/vm/test-cri.sh
+      - name: Copy containerd's log from the VM
+        if: failure() || cancelled()
+        env:
+          # $LIMA_WORKDIR may not exist if an earlier step failed
+          LIMA_WORKDIR: /
+        run: |
+          mkdir -p report
+          lima sudo journalctl -u containerd > report/containerd.log || rm -f report/containerd.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() || cancelled()
+        with:
+          name: VM logs ${{ matrix.template }} ${{ matrix.cgroup_driver }} ${{ matrix.runc }}
+          path: report/containerd.log
+          if-no-files-found: ignore
       - name: dump-dmesg
-        if: always()
+        if: failure() || cancelled()
         env:
           # $LIMA_WORKDIR may not exist if an earlier step failed
           LIMA_WORKDIR: /
@@ -894,6 +908,7 @@ jobs:
           trap 'rm -f "$cfg"' EXIT
           script/runsc/write-containerd-runsc-config.sh "$cfg" "$CGROUP_DRIVER"
           sudo \
+            GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" \
             CGROUP_DRIVER="$CGROUP_DRIVER" \
             TEST_RUNTIME="$TEST_RUNTIME" \
             CONTAINERD_CONFIG_FILE="$cfg" \

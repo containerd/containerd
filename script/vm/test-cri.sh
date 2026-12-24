@@ -46,11 +46,25 @@ rm -rf /var/lib/containerd /run/containerd
 
 config=/etc/containerd/config.toml
 cleanup() {
+	local status=$?
 	if [[ -f ${config}.orig ]]; then
 		mv "${config}.orig" "${config}"
 	fi
 	journalctl -u containerd > /tmp/containerd.log
-	cat /tmp/containerd.log
+	# The log has several lines for each container that critest creates,
+	# so only print it when something failed.
+	if [[ $status != 0 ]]; then
+		echo ::group::containerd logs
+		if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+			# The whole log can be too large for GitHub to show, and the
+			# workflow uploads it anyway.
+			echo "Last 200 lines. See containerd.log in the job's artifact for the rest."
+			tail -n 200 /tmp/containerd.log
+		else
+			cat /tmp/containerd.log
+		fi
+		echo ::endgroup::
+	fi
 	systemctl stop containerd
 }
 trap cleanup EXIT

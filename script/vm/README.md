@@ -38,5 +38,6 @@ limactl delete -f default
 - `test-integration.sh`: `RUNC_FLAVOR`
 - `test-cri-integration.sh`: `CGROUP_DRIVER` (empty or `systemd`), `RUNC_FLAVOR`
 - `test-cri.sh`: `CGROUP_DRIVER` (empty or `systemd`), `REPORT_DIR`, `SANDBOXER`
-  (`podsandbox` or `shim`). `shim` requires cgroup v2 and runc: it does not work
-  on AlmaLinux 8 or with `RUNC_FLAVOR=crun`.
+  (`podsandbox` or `shim`), `GITHUB_ACTIONS` (if set, print only the last 200
+  lines of containerd's log on failure). `shim` requires cgroup v2 and runc: it
+  does not work on AlmaLinux 8 or with `RUNC_FLAVOR=crun`.
