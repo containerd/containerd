@@ -25,6 +25,7 @@ import (
 
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
+	"github.com/containerd/typeurl/v2"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	containerd "github.com/containerd/containerd/v2/client"
@@ -122,7 +123,7 @@ func (c *Controller) recoverContainer(ctx context.Context, cntr containerd.Conta
 			status.State = sandboxstore.StateNotReady
 		} else {
 			if taskStatus.Status == containerd.Running {
-				if err := c.updateRecord(ctx, meta); err != nil {
+				if err := c.updateRecord(ctx, meta, info.Spec); err != nil {
 					return status, channel, err
 				}
 				exitCh, err := t.Wait(ctrdutil.NamespacedContext())
@@ -148,6 +149,13 @@ func (c *Controller) recoverContainer(ctx context.Context, cntr containerd.Conta
 	}()
 	if err != nil {
 		log.G(ctx).WithError(err).Errorf("Failed to load sandbox status for %q", cntr.ID())
+	}
+	// NRI plugins also get sandboxes that are not ready.
+	if s.State == sandboxstore.StateNotReady {
+		if err := c.updateRecord(ctx, meta, info.Spec); err != nil {
+			log.G(ctx).WithError(err).WithField("sandbox", cntr.ID()).
+				Warn("Failed to update the record of a pod sandbox that is not ready")
+		}
 	}
 
 	// save it to cache in the podsandbox controller
@@ -177,13 +185,14 @@ func (c *Controller) recoverContainer(ctx context.Context, cntr containerd.Conta
 	return nil
 }
 
-// updateRecord adds the attachments and the SELinux process label of a pause
-// sandbox to its sandbox record. CRI reads both from the record. Records
-// written before the controller returned attachments do not have them, and
+// updateRecord adds the attachments, the spec and the SELinux process label
+// of a pause sandbox to its sandbox record. CRI and NRI read them from the
+// record. Records written before the controller returned attachments do not
+// have them, records written by 2.0 through 2.2 do not have the spec, and
 // records written by 2.0 through 2.4 do not have the process label in the
-// CRI metadata. The pause container metadata has the process label. A
+// CRI metadata. The pause container has the spec and the process label. A
 // sandbox without a record is not recovered by CRI and is skipped.
-func (c *Controller) updateRecord(ctx context.Context, meta *sandboxstore.Metadata) error {
+func (c *Controller) updateRecord(ctx context.Context, meta *sandboxstore.Metadata, spec typeurl.Any) error {
 	store := c.client.SandboxStore()
 	record, err := store.Get(ctx, meta.ID)
 	if err != nil {
@@ -199,6 +208,10 @@ func (c *Controller) updateRecord(ctx context.Context, meta *sandboxstore.Metada
 			record.Attachments = attachments
 			fieldpaths = append(fieldpaths, "attachments")
 		}
+	}
+	if record.Spec == nil && spec != nil {
+		record.Spec = spec
+		fieldpaths = append(fieldpaths, "spec")
 	}
 	if meta.ProcessLabel != "" {
 		var stored sandboxstore.Metadata
