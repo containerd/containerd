@@ -659,6 +659,15 @@ jobs:
           runc --version
           CONTAINERD_RUNTIME=$TEST_RUNTIME make cri-integration
 
+      - name: CRI Integration Test (reduced capabilities)
+        if: matrix.runtime == 'io.containerd.runc.v2' && matrix.os == 'ubuntu-24.04' && matrix.cgroup_driver == 'systemd'
+        env:
+          CONTAINERD_RUNTIME: ${{ matrix.runtime }}
+          CONTAINERD_CAPABILITY_PROFILE: reduced
+          CGROUP_DRIVER: ${{ matrix.cgroup_driver }}
+          RUNC_FLAVOR: ${{ matrix.runc }}
+        run: make cri-integration
+
       - name: cri-tools critest
         env:
           TEST_RUNTIME: ${{ matrix.cri_runtime || matrix.runtime }}

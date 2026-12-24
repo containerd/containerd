@@ -38,6 +38,8 @@ CONTAINERD_CONFIG_FILE=${CONTAINERD_CONFIG_FILE:-""}
 CONTAINERD_RUNTIME=${CONTAINERD_RUNTIME:-""}
 # The shim binary to run it with, instead of the one its type is looked up as
 CONTAINERD_RUNTIME_PATH=${CONTAINERD_RUNTIME_PATH:-""}
+# Optional capability profile for the default CRI runtime.
+CONTAINERD_CAPABILITY_PROFILE=${CONTAINERD_CAPABILITY_PROFILE:-""}
 if [ -z "${CONTAINERD_CONFIG_FILE}" ]; then
   config_file="${CONTAINERD_CONFIG_DIR}/containerd-config-cri.toml"
   truncate --size 0 "${config_file}"
@@ -75,12 +77,15 @@ EOF
   enable_selinux = true
 EOF
   fi
-  if [ -n "${CONTAINERD_RUNTIME}" ]; then
+  if [ -n "${CONTAINERD_RUNTIME}" ] || [ -n "${CONTAINERD_CAPABILITY_PROFILE}" ]; then
     cat >>${config_file} <<EOF
 [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc]
-runtime_type = "${CONTAINERD_RUNTIME}"
+runtime_type = "${CONTAINERD_RUNTIME:-io.containerd.runc.v2}"
 runtime_path = "${CONTAINERD_RUNTIME_PATH}"
 EOF
+    if [ -n "${CONTAINERD_CAPABILITY_PROFILE}" ]; then
+      printf 'capability_profile = "%s"\n' "${CONTAINERD_CAPABILITY_PROFILE}" >>"${config_file}"
+    fi
   fi
   if [ $IS_WINDOWS -eq 0 ]; then
     cat >>${config_file} <<EOF
