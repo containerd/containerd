@@ -45,8 +45,8 @@ func checkWritableLoopAttachmentIn(path, sysBlockPath, devPath string) error {
 		return fmt.Errorf("failed to stat block file %s: %w", path, err)
 	}
 	// Stat_t.Dev is uint32 on Linux MIPS architectures.
-	targetDev := uint64(st.Dev)
-	targetIno := uint64(st.Ino)
+	targetDev := uint64(st.Dev) //nolint:unconvert
+	targetIno := st.Ino
 
 	loopNames, fromSysfs, err := enumerateLoopDevices(sysBlockPath, devPath)
 	if err != nil {
