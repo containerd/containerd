@@ -124,6 +124,10 @@ func ReadBlob(ctx context.Context, provider Provider, desc ocispec.Descriptor) (
 	return p, err
 }
 
+type preconditionAborter interface {
+	AbortOnFailedPrecondition()
+}
+
 // WriteBlob writes data with the expected digest into the content store. If
 // expected already exists, the method returns immediately and the reader will
 // not be consumed.
@@ -144,6 +148,10 @@ func WriteBlob(ctx context.Context, cs Ingester, ref string, r io.Reader, desc o
 		return nil // already present
 	}
 	defer cw.Close()
+
+	if a, ok := cw.(preconditionAborter); ok {
+		a.AbortOnFailedPrecondition()
+	}
 
 	return Copy(ctx, cw, r, desc.Size, desc.Digest, opts...)
 }
@@ -211,6 +219,14 @@ func Copy(ctx context.Context, cw Writer, or io.Reader, size int64, expected dig
 		if err != nil {
 			return fmt.Errorf("failed to get status: %w", err)
 		}
+		if size > 0 && ws.Offset > size {
+			if _, ok := cw.(preconditionAborter); ok {
+				if truncErr := cw.Truncate(0); truncErr != nil {
+					log.G(ctx).WithError(truncErr).WithField("ref", ws.Ref).Warn("failed to reset writer after size precondition failure")
+				}
+			}
+			return fmt.Errorf("writer offset %d exceeds expected size %d: %w", ws.Offset, size, errdefs.ErrFailedPrecondition)
+		}
 		r := or
 		// Reset the original reader if
 		// 1. there is an offset, or
@@ -222,9 +238,6 @@ func Copy(ctx context.Context, cw Writer, or io.Reader, size int64, expected dig
 			}
 		}
 		if size > 0 {
-			if ws.Offset > size {
-				return fmt.Errorf("writer offset %d exceeds expected size %d: %w", ws.Offset, size, errdefs.ErrFailedPrecondition)
-			}
 			if rem := size - ws.Offset; rem < math.MaxInt64 {
 				r = io.LimitReader(r, rem+1)
 			}
@@ -242,6 +255,11 @@ func Copy(ctx context.Context, cw Writer, or io.Reader, size int64, expected dig
 			return fmt.Errorf("short read: expected %d bytes but got %d: %w", size-ws.Offset, copied, io.ErrUnexpectedEOF)
 		}
 		if size > 0 && copied > size-ws.Offset {
+			if _, ok := cw.(preconditionAborter); ok {
+				if truncErr := cw.Truncate(0); truncErr != nil {
+					log.G(ctx).WithError(truncErr).WithField("ref", ws.Ref).Warn("failed to reset writer after oversized read")
+				}
+			}
 			return fmt.Errorf("read exceeds expected size %d: %w", size-ws.Offset, errdefs.ErrFailedPrecondition)
 		}
 		if err := cw.Commit(ctx, size, expected, opts...); err != nil {

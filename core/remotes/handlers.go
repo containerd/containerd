@@ -159,6 +159,11 @@ func Fetch(ctx context.Context, ingester content.Ingester, fetcher Fetcher, desc
 	if desc.Size < 0 {
 		return fmt.Errorf("unable to fetch descriptor (%s) which reports negative content size (%d): %w", desc.Digest, desc.Size, errdefs.ErrInvalidArgument)
 	}
+
+	if a, ok := cw.(interface{ AbortOnFailedPrecondition() }); ok {
+		a.AbortOnFailedPrecondition()
+	}
+
 	if ws.Offset == desc.Size {
 		// If writer is already complete, commit and return
 		err := cw.Commit(ctx, desc.Size, desc.Digest)
