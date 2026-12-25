@@ -15,7 +15,23 @@ containerd ignores an extension whose type it does not recognize, so a shim
 can attach one unconditionally: an older containerd simply keeps its previous
 behavior.
 
+Additionally, shims and containerd can negotiate optional behaviors. The shim
+provides the list of capabilities it supports in the `capabilities` field of the
+[`BootstrapResult`](../api/runtime/bootstrap/v1/bootstrap.proto). Each capability is a
+value of the [`Capability`](../api/runtime/bootstrap/v1/bootstrap.proto) enum.
+
 ## Registry
+
+### `CAPABILITY_SANDBOX_CONFIG`
+
+containerd 2.5 extends the Sandbox API to provide more information to sandboxes
+through the new `sandbox` field of the `CreateSandbox` request. New shims should
+return this capability to indicate that they support the field. See the
+[contract between CRI and a sandbox
+shim](sandbox-api.md#contract-between-cri-and-a-sandbox-shim) for its content.
+
+In the future, the sandboxed path is expected to become the default, and all
+shims will be expected to respect this field.
 
 ### `containerd.types.MountCapabilities`
 

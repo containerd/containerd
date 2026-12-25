@@ -213,13 +213,13 @@ containerd can pass additional, shim-specific configuration via the `extensions`
 sandbox config) to be introduced without changing the core protocol.
 
 `BootstrapResult` carries the shim's listening address and protocol (`ttrpc` or `grpc`), along with an
-optional `capabilities` field, reserved for future use and currently unused, and an optional `extensions`
+optional `capabilities` field, which lists the optional behaviors the shim supports, and an optional `extensions`
 field — a list of `google.protobuf.Any` messages, the same mechanism `BootstrapParams` uses. A shim attaches
 a typed extension to tell containerd what it is able to do, so that containerd can adjust its own behavior;
 for example, a shim that performs a mount type itself makes the mount manager skip that mount rather than
 performing it on the shim's behalf. containerd ignores an extension whose type it does not recognize, so a
 shim can advertise unconditionally and an older daemon simply keeps its previous behavior. See
-[shim-capabilities.md](shim-capabilities.md) for the registry of extension types.
+[shim-capabilities.md](shim-capabilities.md) for the registry of capabilities and extension types.
 
 The `pkg/shim` package handles the bootstrap protocol automatically — it tries the new protocol first and
 falls back to the legacy mechanism (described below) to ease migration. containerd 2.3 still provides the
