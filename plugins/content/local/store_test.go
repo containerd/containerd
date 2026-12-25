@@ -487,3 +487,15 @@ func TestWriterDeferFinalize(t *testing.T) {
 	// Finalizing an already finalized blob is a no-op.
 	s.FinalizeBlob(ctx, dgst)
 }
+
+func TestWriterFailedWriteDoesNotAdvanceOffset(t *testing.T) {
+	fp, err := os.Create(filepath.Join(t.TempDir(), "data"))
+	assert.NoError(t, err)
+	assert.NoError(t, fp.Close())
+
+	w := &writer{fp: fp, offset: 42, digester: digest.Canonical.Digester()}
+	n, err := w.Write(make([]byte, 16))
+	assert.Error(t, err)
+	assert.Equal(t, 0, n)
+	assert.Equal(t, int64(42), w.offset)
+}
