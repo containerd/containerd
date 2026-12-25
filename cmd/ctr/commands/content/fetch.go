@@ -38,6 +38,7 @@ import (
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/urfave/cli/v3"
+	"golang.org/x/sync/semaphore"
 )
 
 var fetchCommand = &cli.Command{
@@ -142,6 +143,13 @@ func NewFetchConfig(ctx context.Context, cmd *cli.Command) (*FetchConfig, error)
 		config.PlatformMatcher = platforms.Any()
 	} else if !cmd.Bool("skip-metadata") {
 		config.AllMetadata = true
+	}
+
+	if mcd := cmd.Int("max-concurrent-downloads"); mcd > 0 {
+		config.RemoteOpts = append(config.RemoteOpts,
+			containerd.WithMaxConcurrentDownloads(mcd),
+			containerd.WithDownloadLimiter(semaphore.NewWeighted(int64(mcd))),
+		)
 	}
 
 	if cmd.IsSet("max-concurrent-uploaded-layers") {
