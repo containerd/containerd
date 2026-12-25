@@ -19,6 +19,8 @@
 package server
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -220,5 +222,71 @@ func TestCheckpointContainerDisabled(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "criu support is disabled by configuration") {
 		t.Errorf("expected error containing 'criu support is disabled by configuration', got: %v", err)
+	}
+}
+
+func TestExtractCriuCheckpointTar(t *testing.T) {
+	buildTar := func(entries []struct {
+		hdr  tar.Header
+		body []byte
+	}) *tar.Reader {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		for _, e := range entries {
+			h := e.hdr
+			if h.Typeflag == tar.TypeReg {
+				h.Size = int64(len(e.body))
+			}
+			require.NoError(t, tw.WriteHeader(&h))
+			if len(e.body) > 0 {
+				_, err := tw.Write(e.body)
+				require.NoError(t, err)
+			}
+		}
+		require.NoError(t, tw.Close())
+		return tar.NewReader(&buf)
+	}
+
+	t.Run("extracts regular files with 0600 mode and skips root dir entry", func(t *testing.T) {
+		dir := t.TempDir()
+		tr := buildTar([]struct {
+			hdr  tar.Header
+			body []byte
+		}{
+			{hdr: tar.Header{Name: ".", Typeflag: tar.TypeDir, Mode: 0o700}},
+			{hdr: tar.Header{Name: "./inventory.img", Typeflag: tar.TypeReg, Mode: 0o644}, body: []byte("inv")},
+			{hdr: tar.Header{Name: "pages-1.img", Typeflag: tar.TypeReg, Mode: 0o644}, body: []byte("pages")},
+		})
+		require.NoError(t, extractCriuCheckpointTar(tr, dir))
+
+		data, err := os.ReadFile(filepath.Join(dir, "inventory.img"))
+		require.NoError(t, err)
+		assert.Equal(t, "inv", string(data))
+		info, err := os.Stat(filepath.Join(dir, "inventory.img"))
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+		data, err = os.ReadFile(filepath.Join(dir, "pages-1.img"))
+		require.NoError(t, err)
+		assert.Equal(t, "pages", string(data))
+	})
+
+	for _, tc := range []struct {
+		name string
+		hdr  tar.Header
+	}{
+		{name: "parent traversal", hdr: tar.Header{Name: "../escape.img", Typeflag: tar.TypeReg, Mode: 0o600}},
+		{name: "absolute path", hdr: tar.Header{Name: "/etc/passwd", Typeflag: tar.TypeReg, Mode: 0o600}},
+		{name: "nested path", hdr: tar.Header{Name: "sub/pages.img", Typeflag: tar.TypeReg, Mode: 0o600}},
+		{name: "symlink entry", hdr: tar.Header{Name: "link.img", Typeflag: tar.TypeSymlink, Linkname: "/etc/passwd", Mode: 0o777}},
+	} {
+		t.Run("rejects "+tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			tr := buildTar([]struct {
+				hdr  tar.Header
+				body []byte
+			}{{hdr: tc.hdr}})
+			require.Error(t, extractCriuCheckpointTar(tr, dir))
+		})
 	}
 }
