@@ -1043,8 +1043,9 @@ jobs:
           # Ubuntu 24.04 restricts unprivileged user namespaces via AppArmor by default
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           # newuidmap and newgidmap are needed by `unshare --map-auto`
+          # erofsfuse is needed by the EROFS snapshotter and mount handler
           sudo apt-get update
-          sudo apt-get install -y uidmap
+          sudo apt-get install -y uidmap erofsfuse
           # Some tests (e.g., client file capability tests) use IDs up to 365535
           for f in /etc/subuid /etc/subgid; do
             sudo sed -i "/^$(id -un):/d" "$f"

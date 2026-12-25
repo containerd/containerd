@@ -62,6 +62,72 @@ func (c ctxReader) Read(p []byte) (int, error) {
 	return c.r.Read(p)
 }
 
+// ConvertOpt is an option for ConvertTarErofs and ConvertTarErofsIndex.
+type ConvertOpt func(*convertConfig)
+
+type convertConfig struct {
+	userOverlayXattrs bool
+}
+
+// WithUserOverlayXattrs marks every opaque directory with
+// user.overlay.opaque too, next to trusted.overlay.opaque. overlayfs mounted
+// with "userxattr", as it is in a user namespace, only reads the former.
+func WithUserOverlayXattrs() ConvertOpt {
+	return func(c *convertConfig) {
+		c.userOverlayXattrs = true
+	}
+}
+
+const (
+	trustedOverlayOpaqueXattr = "trusted.overlay.opaque"
+	userOverlayOpaqueXattr    = "user.overlay.opaque"
+)
+
+// addUserOverlayXattrs sets user.overlay.opaque on every directory of w that
+// has trusted.overlay.opaque, to the same value.
+func addUserOverlayXattrs(ctx context.Context, w *goerofs.Writer) error {
+	return fs.WalkDir(w, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		st, ok := fi.Sys().(*goerofs.WriterStat)
+		if !ok {
+			return nil
+		}
+		if v, ok := st.Xattrs[trustedOverlayOpaqueXattr]; ok {
+			return w.Setxattr("/"+p, userOverlayOpaqueXattr, v)
+		}
+		return nil
+	})
+}
+
+// applyTar applies the tar stream r to w, honoring opts.
+func applyTar(ctx context.Context, w *goerofs.Writer, r io.Reader, opts []ConvertOpt) error {
+	var c convertConfig
+	for _, o := range opts {
+		o(&c)
+	}
+	if err := tarconv.Apply(w, ctxReader{ctx, r}); err != nil {
+		return fmt.Errorf("apply tar: %w", err)
+	}
+	if c.userOverlayXattrs {
+		if err := addUserOverlayXattrs(ctx, w); err != nil {
+			return fmt.Errorf("add user.overlay xattrs: %w", err)
+		}
+	}
+	return nil
+}
+
 // ConvertTarErofs converts a tar stream r into a full EROFS image at
 // layerPath using the pure-Go go-erofs + continuity/tarconv stack.
 //
@@ -70,7 +136,7 @@ func (c ctxReader) Read(p []byte) (int, error) {
 //
 // The uuid parameter is accepted for API compatibility but is unused:
 // go-erofs does not record a filesystem UUID.
-func ConvertTarErofs(ctx context.Context, r io.Reader, layerPath, uuid string) error {
+func ConvertTarErofs(ctx context.Context, r io.Reader, layerPath, uuid string, opts ...ConvertOpt) error {
 	f, err := os.Create(layerPath)
 	if err != nil {
 		return fmt.Errorf("ConvertTarErofs: create output: %w", err)
@@ -78,8 +144,8 @@ func ConvertTarErofs(ctx context.Context, r io.Reader, layerPath, uuid string) e
 	defer f.Close()
 
 	w := goerofs.Create(f, goerofs.WithNoInlineData())
-	if err := tarconv.Apply(w, ctxReader{ctx, r}); err != nil {
-		return fmt.Errorf("ConvertTarErofs: apply tar: %w", err)
+	if err := applyTar(ctx, w, r, opts); err != nil {
+		return fmt.Errorf("ConvertTarErofs: %w", err)
 	}
 	if err := w.Close(); err != nil {
 		return fmt.Errorf("ConvertTarErofs: finalise EROFS: %w", err)
@@ -134,7 +200,7 @@ func LayerDevices(dir string) ([]string, error) {
 //
 // The uuid parameter is accepted for API compatibility but is unused:
 // go-erofs does not record a filesystem UUID.
-func ConvertTarErofsIndex(ctx context.Context, r io.Reader, layerPath, devicePath, uuid string) (retErr error) {
+func ConvertTarErofsIndex(ctx context.Context, r io.Reader, layerPath, devicePath, uuid string, opts ...ConvertOpt) (retErr error) {
 	data, err := os.CreateTemp(filepath.Dir(devicePath), ".erofs-device-*")
 	if err != nil {
 		return fmt.Errorf("ConvertTarErofsIndex: create data device: %w", err)
@@ -158,8 +224,8 @@ func ConvertTarErofsIndex(ctx context.Context, r io.Reader, layerPath, devicePat
 		goerofs.WithBlockSize(512),
 		goerofs.WithDataFile(data),
 	)
-	if err := tarconv.Apply(w, ctxReader{ctx, r}); err != nil {
-		return fmt.Errorf("ConvertTarErofsIndex: apply tar: %w", err)
+	if err := applyTar(ctx, w, r, opts); err != nil {
+		return fmt.Errorf("ConvertTarErofsIndex: %w", err)
 	}
 	if err := w.Close(); err != nil {
 		return fmt.Errorf("ConvertTarErofsIndex: finalise EROFS: %w", err)
