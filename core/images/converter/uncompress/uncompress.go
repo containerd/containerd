@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/images"
@@ -35,8 +36,13 @@ var _ converter.ConvertFunc = LayerConvertFunc
 // LayerConvertFunc converts tar.gz layers into uncompressed tar layers.
 // Media type is changed, e.g., "application/vnd.oci.image.layer.v1.tar+gzip" -> "application/vnd.oci.image.layer.v1.tar"
 func LayerConvertFunc(ctx context.Context, cs content.Store, desc ocispec.Descriptor) (*ocispec.Descriptor, error) {
-	if !images.IsLayerType(desc.MediaType) || IsUncompressedType(desc.MediaType) {
+	if !images.IsLayerType(desc.MediaType) || IsUncompressedType(desc.MediaType) || isErofsType(desc.MediaType) {
 		// No conversion. No need to return an error here.
+		return nil, nil
+	}
+	// An EROFS device layer may have any media type, which would still
+	// describe the compressed blob after decompressing it.
+	if desc.Annotations[images.AnnotationErofsRole] == images.ErofsRoleDevice {
 		return nil, nil
 	}
 	info, err := cs.Info(ctx, desc.Digest)
@@ -103,6 +109,18 @@ func IsUncompressedType(mt string) bool {
 	default:
 		return false
 	}
+}
+
+// isErofsType returns true for EROFS and chunk-index layers. They are not tar
+// archives, and decompressing a zstd-compressed EROFS layer would leave its
+// media type and chunk-index annotations describing the compressed blob.
+func isErofsType(mt string) bool {
+	base, _, _ := strings.Cut(mt, "+")
+	switch base {
+	case images.MediaTypeErofsLayer, images.MediaTypeErofs, images.MediaTypeErofsChunkIndex:
+		return true
+	}
+	return false
 }
 
 func convertMediaType(mt string) string {

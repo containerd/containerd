@@ -104,20 +104,52 @@ func DevicePath(dir string, n int) string {
 // device order. A layer without data devices returns nil. Only regular files
 // count; the lookup does not follow links.
 func LayerDevices(dir string) ([]string, error) {
-	var devices []string
+	return numberedFiles(dir, DevicePath)
+}
+
+// DataPath returns the path of the n-th overlay-data layer stored with the
+// layer image in dir. An overlay-data layer is an EROFS image supplied to the
+// overlay mount as a data-only lower. Layers are numbered from 0 in manifest
+// order.
+func DataPath(dir string, n int) string {
+	return filepath.Join(dir, fmt.Sprintf("data-%d.erofs", n))
+}
+
+// LayerData returns the overlay-data layers stored with the layer image in
+// dir, in manifest order. Like LayerDevices, it only counts regular files.
+func LayerData(dir string) ([]string, error) {
+	return numberedFiles(dir, DataPath)
+}
+
+// DataDevicePath returns the path of the n-th data device of the k-th
+// overlay-data layer stored in dir.
+func DataDevicePath(dir string, k, n int) string {
+	return filepath.Join(dir, fmt.Sprintf("data-%d-device-%d.blob", k, n))
+}
+
+// DataDevices returns the data devices of the k-th overlay-data layer stored
+// in dir, in device order.
+func DataDevices(dir string, k int) ([]string, error) {
+	return numberedFiles(dir, func(dir string, n int) string { return DataDevicePath(dir, k, n) })
+}
+
+// numberedFiles returns path(dir, n) for n = 0, 1, ... up to the first missing
+// file.
+func numberedFiles(dir string, path func(string, int) string) ([]string, error) {
+	var files []string
 	for n := 0; ; n++ {
-		p := DevicePath(dir, n)
+		p := path(dir, n)
 		fi, err := os.Lstat(p)
 		if errors.Is(err, os.ErrNotExist) {
-			return devices, nil
+			return files, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("failed to stat data device %q: %w", p, err)
+			return nil, fmt.Errorf("failed to stat %q: %w", p, err)
 		}
 		if !fi.Mode().IsRegular() {
-			return nil, fmt.Errorf("data device %q is not a regular file", p)
+			return nil, fmt.Errorf("%q is not a regular file", p)
 		}
-		devices = append(devices, p)
+		files = append(files, p)
 	}
 }
 

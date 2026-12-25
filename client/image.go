@@ -28,6 +28,7 @@ import (
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/images/usage"
 	"github.com/containerd/containerd/v2/core/snapshots"
+	"github.com/containerd/containerd/v2/core/unpack"
 	"github.com/containerd/containerd/v2/internal/kmutex"
 	"github.com/containerd/containerd/v2/pkg/labels"
 	"github.com/containerd/containerd/v2/pkg/rootfs"
@@ -50,6 +51,12 @@ type Image interface {
 	// Unpack unpacks the image's content into a snapshot
 	Unpack(context.Context, string, ...UnpackOpt) error
 	// RootFS returns the unpacked diffids that make up images rootfs.
+	//
+	// Deprecated: The ChainID of RootFS only names the unpacked snapshot of an
+	// image whose layers all have an entry in rootfs.diff_ids and are all
+	// stacked, such as an image of tar layers. Use
+	// [images.Image.RootFSSnapshot] on Metadata to find the snapshot of any
+	// image.
 	RootFS(ctx context.Context) ([]digest.Digest, error)
 	// Size returns the total size of the image's packed resources.
 	Size(ctx context.Context) (int64, error)
@@ -166,7 +173,11 @@ func (i *image) RootFS(ctx context.Context) ([]digest.Digest, error) {
 	}
 
 	provider := i.client.ContentStore()
-	diffIDs, err := i.i.RootFS(ctx, provider, i.platform)
+	desc, err := i.i.Config(ctx, provider, i.platform)
+	if err != nil {
+		return nil, err
+	}
+	diffIDs, err := images.RootFS(ctx, provider, desc)
 	if err != nil {
 		return nil, err
 	}
@@ -211,12 +222,19 @@ func (i *image) IsUnpacked(ctx context.Context, snapshotterName string) (bool, e
 		return false, err
 	}
 
-	diffs, err := i.RootFS(ctx)
+	snapshotterName, err = i.client.resolveSnapshotterName(ctx, snapshotterName)
 	if err != nil {
 		return false, err
 	}
+	name, err := rootFSSnapshot(ctx, i, snapshotterName)
+	if err != nil {
+		if errdefs.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
 
-	if _, err := sn.Stat(ctx, identity.ChainID(diffs).String()); err != nil {
+	if _, err := sn.Stat(ctx, name); err != nil {
 		if errdefs.IsNotFound(err) {
 			return false, nil
 		}
@@ -330,11 +348,6 @@ func (i *image) Unpack(ctx context.Context, snapshotterName string, opts ...Unpa
 		return err
 	}
 
-	layers, err := i.getLayers(ctx, manifest)
-	if err != nil {
-		return err
-	}
-
 	var (
 		a  = i.client.DiffService()
 		cs = i.client.ContentStore()
@@ -353,6 +366,17 @@ func (i *image) Unpack(ctx context.Context, snapshotterName string, opts ...Unpa
 
 	if err := i.checkSnapshotterSupport(ctx, snapshotterName, manifest,
 		config.CheckPlatformSupported); err != nil {
+		return err
+	}
+
+	// The snapshots of an image that does not use the legacy ChainID are
+	// named by core/unpack, which records them on the image's manifest.
+	if !images.UseLegacyChainID(images.RootFSLayers(manifest.Layers)) {
+		return i.unpackManifest(ctx, snapshotterName, sn, a, config)
+	}
+
+	layers, err := i.getLayers(ctx, manifest)
+	if err != nil {
 		return err
 	}
 
@@ -462,4 +486,59 @@ func (i *image) ContentStore() content.Store {
 
 func (i *image) Platform() platforms.MatchComparer {
 	return i.platform
+}
+
+// rootFSSnapshot returns the name of the snapshot that holds the unpacked
+// root filesystem of i in snapshotter.
+func rootFSSnapshot(ctx context.Context, i Image, snapshotter string) (string, error) {
+	m := i.Metadata()
+	return m.RootFSSnapshot(ctx, i.ContentStore(), i.Platform(), snapshotter)
+}
+
+// unpackManifest unpacks the image's manifest with core/unpack.
+func (i *image) unpackManifest(ctx context.Context, snapshotterName string, sn snapshots.Snapshotter, a diff.Applier, config UnpackConfig) error {
+	cs := i.client.ContentStore()
+	manifest, err := images.ManifestDescriptor(ctx, cs, i.i.Target, i.platform)
+	if err != nil {
+		return err
+	}
+	capabilities, err := i.client.GetSnapshotterCapabilities(ctx, snapshotterName)
+	if err != nil {
+		return fmt.Errorf("unable to get snapshotter capabilities: %w", err)
+	}
+	return unpackManifest(ctx, cs, manifest, unpack.Platform{
+		// checkSnapshotterSupport has checked the platform.
+		Platform:                platforms.All,
+		SnapshotterKey:          snapshotterName,
+		Snapshotter:             sn,
+		SnapshotOpts:            config.SnapshotOpts,
+		SnapshotterCapabilities: capabilities,
+		Applier:                 a,
+		ApplyOpts:               config.ApplyOpts,
+	}, config)
+}
+
+// unpackManifest unpacks a manifest whose content is in cs into the snapshots
+// of platform.
+func unpackManifest(ctx context.Context, cs content.Store, manifest ocispec.Descriptor, platform unpack.Platform, config UnpackConfig) error {
+	opts := []unpack.UnpackerOpt{unpack.WithUnpackPlatform(platform)}
+	if config.DuplicationSuppressor != nil {
+		opts = append(opts, unpack.WithDuplicationSuppressor(config.DuplicationSuppressor))
+	}
+	if config.Limiter != nil {
+		opts = append(opts, unpack.WithUnpackLimiter(config.Limiter))
+	}
+	u, err := unpack.NewUnpacker(ctx, cs, opts...)
+	if err != nil {
+		return err
+	}
+	walkErr := images.Walk(ctx, u.Unpack(images.ChildrenHandler(cs)), manifest)
+	result, err := u.Wait()
+	if err := errors.Join(walkErr, err); err != nil {
+		return err
+	}
+	if result.Unpacks == 0 {
+		return fmt.Errorf("manifest %s was not unpacked: %w", manifest.Digest, errdefs.ErrFailedPrecondition)
+	}
+	return nil
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/containerd/errdefs"
 	"github.com/opencontainers/go-digest"
 
+	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/mount"
 )
 
@@ -42,9 +43,15 @@ func CacheBlobPath(dir string, diffID digest.Digest) string {
 	return filepath.Join(dir, diffID.Algorithm().String(), enc[:2], enc+".erofs")
 }
 
-// IsErofsMediaType returns true if the media type is an EROFS layer type.
+// IsErofsMediaType returns true if the media type is a mountable EROFS
+// filesystem image layer, i.e. containerd's own
+// images.MediaTypeErofsLayer or the EROFS image layer format
+// specification's images.MediaTypeErofs, either optionally suffixed with
+// "+zstd". It does not match images.MediaTypeErofsChunkIndex: a standalone
+// chunk-index layer is not itself a mountable EROFS filesystem image.
 func IsErofsMediaType(mt string) bool {
-	return strings.HasPrefix(mt, "application/vnd.erofs.layer")
+	base, suffix, _ := strings.Cut(mt, "+")
+	return (base == images.MediaTypeErofsLayer || base == images.MediaTypeErofs) && (suffix == "" || suffix == "zstd")
 }
 
 // SupportGenerateFromTar reports whether the tar-index conversion mode is

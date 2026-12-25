@@ -42,7 +42,9 @@ const (
 	LabelSnapshotRef = "containerd.io/snapshot.ref"
 
 	// LabelSnapshotDiffID is set by the unpacker on the extraction Prepare to
-	// the uncompressed digest (diffID) of the layer being unpacked.
+	// the uncompressed digest (diffID) of the layer being unpacked. It is
+	// only set for a layer identified by its DiffID in the image
+	// configuration.
 	LabelSnapshotDiffID = "containerd.io/snapshot/diff-id"
 
 	// LabelSnapshotUIDMapping is the label used for UID mappings

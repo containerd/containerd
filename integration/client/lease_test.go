@@ -25,7 +25,6 @@ import (
 	"github.com/containerd/containerd/v2/core/leases"
 	imagelist "github.com/containerd/containerd/v2/integration/images"
 	"github.com/containerd/errdefs"
-	"github.com/opencontainers/image-spec/identity"
 )
 
 func TestLeaseResources(t *testing.T) {
@@ -74,19 +73,19 @@ func TestLeaseResources(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dgsts, err := image.RootFS(ctx)
+	m := image.Metadata()
+	chainID, err := m.RootFSSnapshot(ctx, image.ContentStore(), image.Platform(), snapshotterName)
 	if err != nil {
 		t.Fatal(err)
 	}
-	chainID := identity.ChainID(dgsts)
 
-	if _, err := sn.Stat(ctx, chainID.String()); err != nil {
+	if _, err := sn.Stat(ctx, chainID); err != nil {
 		t.Fatal(err)
 	}
 
 	// step 2: reference snapshotter with lease
 	r := leases.Resource{
-		ID:   chainID.String(),
+		ID:   chainID,
 		Type: "snapshots/" + snapshotterName,
 	}
 
@@ -113,7 +112,7 @@ func TestLeaseResources(t *testing.T) {
 		t.Fatalf("expected error(%v), but got(%v)", errdefs.ErrNotFound, err)
 	}
 
-	if _, err := sn.Stat(ctx, chainID.String()); err != nil {
+	if _, err := sn.Stat(ctx, chainID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -136,7 +135,7 @@ func TestLeaseResources(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := sn.Stat(ctx, chainID.String()); !errdefs.IsNotFound(err) {
+	if _, err := sn.Stat(ctx, chainID); !errdefs.IsNotFound(err) {
 		t.Fatalf("expected error(%v), but got(%v)", errdefs.ErrNotFound, err)
 	}
 }
