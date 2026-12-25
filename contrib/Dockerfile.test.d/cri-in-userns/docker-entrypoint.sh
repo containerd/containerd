@@ -41,6 +41,17 @@ xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs || :
 sed -e 's/ / +/g' -e 's/^/+/' < /sys/fs/cgroup/cgroup.controllers \
   > /sys/fs/cgroup/cgroup.subtree_control
 
+# SANDBOXER is the sandbox controller, as in script/critest.sh.
+if [ "${SANDBOXER:-}" = "shim" ]; then
+  cat >> /etc/containerd/config.toml <<EOF
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc]
+   runtime_type = "io.containerd.runc.v2"
+   runtime_path = "/usr/local/bin/containerd-shim-sandboxed-runc-v2"
+   sandboxer = "shim"
+   disable_pause_image_pull = true
+EOF
+fi
+
 if [ ! -z "$IS_SYSTEMD_CGROUP" ] && [ "$IS_SYSTEMD_CGROUP" = true ];then
   cat >> /etc/containerd/config.toml <<EOF
 [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]

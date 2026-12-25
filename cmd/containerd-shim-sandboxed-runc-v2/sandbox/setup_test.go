@@ -79,12 +79,14 @@ func TestRuncSpec(t *testing.T) {
 	assert.Equal(t, &specs.Root{Path: "/rootfs", Readonly: true}, spec.Root)
 	assert.Equal(t, specs.Mount{Destination: "/" + InitBinary, Type: "bind", Source: binary, Options: []string{"bind", "ro", "nosuid", "nodev"}}, spec.Mounts[len(spec.Mounts)-1])
 	// The container creates the IPC and UTS namespaces and joins the CRI
-	// network namespace, where runc sets the hostname and the sysctls.
+	// network namespace, where runc sets the hostname and the sysctls. It gets
+	// a PID namespace of its own to mount /proc in.
 	assert.Equal(t, []specs.LinuxNamespace{
 		{Type: specs.MountNamespace},
 		{Type: specs.NetworkNamespace, Path: testNetNS},
 		{Type: specs.IPCNamespace},
 		{Type: specs.UTSNamespace},
+		{Type: specs.PIDNamespace},
 	}, spec.Linux.Namespaces)
 	assert.Equal(t, "pod", spec.Hostname)
 	assert.Equal(t, sysctls, spec.Linux.Sysctl)

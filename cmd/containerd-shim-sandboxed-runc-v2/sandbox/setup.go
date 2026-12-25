@@ -192,9 +192,10 @@ func runcSpec(ctx context.Context, cfg *Config, rootfs, binary string, pins Pins
 	if pins.User != "" {
 		ns = append(ns, specs.LinuxNamespace{Type: specs.UserNamespace, Path: pins.User})
 	}
-	if cfg.UserNS && !cfg.SharedPID {
-		// A process in a user namespace can mount /proc only when that user
-		// namespace owns its PID namespace. The shim does not pin this one.
+	if !cfg.SharedPID {
+		// A process in a user namespace, of the pod or of rootless containerd,
+		// can mount /proc only when that user namespace owns its PID
+		// namespace. The shim does not pin this one.
 		ns = append(ns, specs.LinuxNamespace{Type: specs.PIDNamespace})
 	}
 	var mounts []specs.Mount
