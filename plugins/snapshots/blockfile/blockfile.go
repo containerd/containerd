@@ -18,12 +18,14 @@ package blockfile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/snapshots"
@@ -250,6 +252,18 @@ func (o *snapshotter) Usage(ctx context.Context, key string) (usage snapshots.Us
 			usage.Inodes = 1
 		}
 
+		if info.Kind == snapshots.KindView && info.Parent != "" {
+			// A view that needed journal replay owns its backing file.
+			st, err := os.Stat(o.getBlockFile(id))
+			if err == nil {
+				usage = snapshots.Usage{Size: st.Size(), Inodes: 1}
+				return nil
+			}
+			if !os.IsNotExist(err) {
+				return err
+			}
+		}
+
 		if info.Parent != "" {
 			// GetInfo returns total number of bytes used by a snapshot (including parent).
 			// So subtract parent usage in order to get delta consumed by layer itself.
@@ -296,7 +310,7 @@ func (o *snapshotter) Mounts(ctx context.Context, key string) (_ []mount.Mount, 
 		return nil, err
 	}
 
-	return o.mounts(s), nil
+	return o.mounts(s)
 }
 
 func (o *snapshotter) Commit(ctx context.Context, name, key string, opts ...snapshots.Opt) error {
@@ -377,7 +391,10 @@ func (o *snapshotter) Walk(ctx context.Context, fn snapshots.WalkFunc, fs ...str
 }
 
 func (o *snapshotter) createSnapshot(ctx context.Context, kind snapshots.Kind, key, parent string, opts []snapshots.Opt) (_ []mount.Mount, err error) {
-	var s storage.Snapshot
+	var (
+		s         storage.Snapshot
+		recovered bool
+	)
 
 	err = o.ms.WithTransaction(ctx, true, func(ctx context.Context) error {
 		s, err = storage.CreateSnapshot(ctx, kind, key, parent, opts...)
@@ -400,6 +417,21 @@ func (o *snapshotter) createSnapshot(ctx context.Context, kind snapshots.Kind, k
 			}
 		} else {
 			path = o.getBlockFile(s.ParentIDs[0])
+			viewPath := o.getBlockFile(s.ID)
+			// A crash before the metadata transaction commits can leave a file
+			// behind for an ID the metastore later reuses.
+			if err := os.Remove(viewPath); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			if o.recoversExt4Views() {
+				recovered, err = recoverExt4View(ctx, path, viewPath)
+				if err != nil {
+					return fmt.Errorf("recovering ext4 journal for %s: %w", path, err)
+				}
+				if recovered {
+					path = viewPath
+				}
+			}
 		}
 
 		if o.testViewHookHelper != nil {
@@ -408,22 +440,66 @@ func (o *snapshotter) createSnapshot(ctx context.Context, kind snapshots.Kind, k
 			}
 		}
 
+		if recovered {
+			return ctx.Err()
+		}
 		return nil
 	})
 	if err != nil {
+		if recovered {
+			err = errors.Join(err, o.cleanupRecoveryImage(ctx, s.ID))
+		}
 		return nil, err
 	}
 
-	return o.mounts(s), nil
+	return o.mounts(s)
+}
+
+func (o *snapshotter) cleanupRecoveryImage(ctx context.Context, id string) (err error) {
+	// A failed creation can release the ID for reuse. Check ownership and
+	// remove the image under the same write transaction that excludes reuse.
+	ctx, tx, err := o.ms.TransactionContext(ctx, true)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		err = errors.Join(err, tx.Rollback())
+	}()
+
+	ids, err := storage.IDMap(ctx)
+	if err != nil {
+		return err
+	}
+	if _, ok := ids[id]; ok {
+		return nil
+	}
+	if err := os.Remove(o.getBlockFile(id)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("removing unowned recovery image %s: %w", id, err)
+	}
+	return nil
 }
 
 func (o *snapshotter) getBlockFile(id string) string {
 	return filepath.Join(o.root, "snapshots", id)
 }
 
-func (o *snapshotter) mounts(s storage.Snapshot) []mount.Mount {
+func (o *snapshotter) recoversExt4Views() bool {
+	if runtime.GOOS != "linux" || o.fsType != "ext4" {
+		return false
+	}
+	for _, options := range o.options {
+		for option := range strings.SplitSeq(options, ",") {
+			if option == "noload" || option == "norecovery" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (o *snapshotter) mounts(s storage.Snapshot) ([]mount.Mount, error) {
 	var (
-		mountOptions = o.options
+		mountOptions = slices.Clone(o.options)
 		source       string
 	)
 
@@ -437,6 +513,12 @@ func (o *snapshotter) mounts(s storage.Snapshot) []mount.Mount {
 		source = o.getBlockFile(s.ID)
 	} else {
 		source = o.getBlockFile(s.ParentIDs[0])
+		viewPath := o.getBlockFile(s.ID)
+		if _, err := os.Stat(viewPath); err == nil {
+			source = viewPath
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
 	}
 
 	return []mount.Mount{
@@ -445,7 +527,7 @@ func (o *snapshotter) mounts(s storage.Snapshot) []mount.Mount {
 			Type:    o.fsType,
 			Options: mountOptions,
 		},
-	}
+	}, nil
 }
 
 // Close closes the snapshotter
