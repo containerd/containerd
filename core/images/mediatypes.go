@@ -58,6 +58,7 @@ const (
 
 	MediaTypeImageLayerEncrypted     = ocispec.MediaTypeImageLayer + "+encrypted"
 	MediaTypeImageLayerGzipEncrypted = ocispec.MediaTypeImageLayerGzip + "+encrypted"
+	MediaTypeImageLayerZstdEncrypted = ocispec.MediaTypeImageLayerZstd + "+encrypted"
 
 	// EROFS media type
 	MediaTypeErofsLayer = "application/vnd.erofs.layer.v1"
