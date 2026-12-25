@@ -48,12 +48,16 @@ func (i *SliceBase[T, C, VC]) setMultiValueParsingConfig(c multiValueParsingConf
 
 // Set parses the value and appends it to the list of values
 func (i *SliceBase[T, C, VC]) Set(value string) error {
-	if !i.hasBeenSet {
-		*i.slice = []T{}
-		i.hasBeenSet = true
-	}
-
 	if s, ok := strings.CutPrefix(value, slPfx()); ok {
+		// encoding/json marshals []uint8 as a base64 string. Arrays from
+		// value sources still need the element parser below.
+		if dest, ok := any(i.slice).(*[]uint8); ok && strings.HasPrefix(strings.TrimLeft(s, " \t\r\n"), `"`) {
+			if err := json.Unmarshal([]byte(s), dest); err != nil {
+				return err
+			}
+			i.hasBeenSet = true
+			return nil
+		}
 		elems, err := serializedListElements(s)
 		if err != nil {
 			return err
@@ -96,6 +100,12 @@ func (i *SliceBase[T, C, VC]) Set(value string) error {
 		trimSpace = false
 	}
 
+	// Only the first successful Set replaces the defaults. Keep the new
+	// length local until every element has parsed, so a retry starts clean.
+	var parsed []T
+	if i.hasBeenSet {
+		parsed = *i.slice
+	}
 	tracef("splitting slice value '%s', separator '%s', disable separator:%v", value, i.sliceSeparator, i.disableSliceSeparator)
 	for _, s := range flagSplitMultiValues(value, i.sliceSeparator, i.disableSliceSeparator) {
 		if trimSpace {
@@ -104,9 +114,11 @@ func (i *SliceBase[T, C, VC]) Set(value string) error {
 		if err := i.value.Set(s); err != nil {
 			return err
 		}
-		*i.slice = append(*i.slice, i.value.Get().(T))
+		parsed = append(parsed, i.value.Get().(T))
 	}
 
+	*i.slice = parsed
+	i.hasBeenSet = true
 	return nil
 }
 

@@ -294,6 +294,11 @@ func (f *FlagBase[T, C, V]) Set(_ string, val string) error {
 	// before a subcommand parses the flag from the command line.
 	if f.fromSource {
 		f.fromSource = false
+		// the value from Sources was counted in Config as well, e.g. in
+		// BoolConfig.Count, so it is taken back out of there too
+		if u, ok := any(&f.Config).(interface{ uncount(int) }); ok {
+			u.uncount(f.count)
+		}
 		f.count = 0
 		f.value = f.newValue()
 		if f.multiValueConfig != nil {
@@ -305,10 +310,10 @@ func (f *FlagBase[T, C, V]) Set(_ string, val string) error {
 		return fmt.Errorf("can't duplicate this flag")
 	}
 
-	f.count++
 	if err := f.value.Set(val); err != nil {
 		return err
 	}
+	f.count++
 	f.hasBeenSet = true
 	if f.Validator != nil {
 		if err := f.Validator(f.getTypedValue()); err != nil {
@@ -349,6 +354,11 @@ func (f *FlagBase[T, C, V]) SetStringer(s FlagStringFunc) {
 // IsSet returns whether or not the flag has been set through env or file
 func (f *FlagBase[T, C, V]) IsSet() bool {
 	return f.hasBeenSet
+}
+
+// isFromSource returns true if the flag's current value came from Sources
+func (f *FlagBase[T, C, V]) isFromSource() bool {
+	return f.fromSource
 }
 
 // Names returns the names of the flag

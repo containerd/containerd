@@ -25,7 +25,7 @@ func (cmd *Command) parseArgsFromStdin() ([]string, error) {
 
 	st := stateSearchForToken
 	linenum := 1
-	token := ""
+	var token strings.Builder
 	args := []string{}
 
 	breader := bufio.NewReader(cmd.Reader)
@@ -36,13 +36,13 @@ outer:
 		if err == io.EOF {
 			switch st {
 			case stateSearchForToken:
-				if token != "" && token != "--" {
-					args = append(args, token)
+				if value := token.String(); value != "" && value != "--" {
+					args = append(args, value)
 				}
 			case stateSearchForString:
 				// make sure string is not empty
-				if strings.TrimSpace(token) != "" {
-					args = append(args, token)
+				if value := token.String(); strings.TrimSpace(value) != "" {
+					args = append(args, value)
 				}
 			}
 			break outer
@@ -56,27 +56,27 @@ outer:
 				if ch == '\n' {
 					linenum++
 				}
-				if token != "" {
+				if token.Len() > 0 {
 					// end the processing here
-					if token == "--" {
+					if token.String() == "--" {
 						break outer
 					}
-					args = append(args, token)
-					token = ""
+					args = append(args, token.String())
+					token.Reset()
 				}
 				if ch == '"' {
 					st = stateSearchForString
 				}
 				continue
 			}
-			token += string(ch)
+			token.WriteRune(ch)
 		case stateSearchForString:
 			if ch != '"' {
-				token += string(ch)
+				token.WriteRune(ch)
 			} else {
-				if token != "" {
-					args = append(args, token)
-					token = ""
+				if token.Len() > 0 {
+					args = append(args, token.String())
+					token.Reset()
 				}
 				/*else {
 					//TODO. Should we pass in empty strings ?
@@ -166,11 +166,27 @@ func (cmd *Command) run(ctx context.Context, osArgs []string) (_ context.Context
 
 	var err error
 
+	// Parsing and dispatch may both need the match for the first positional
+	// argument. A custom matcher should see that argument only once.
+	var matchedCommand *Command
+	var resolved bool
+	resolveFirstCommand := func(name string) *Command {
+		if !resolved {
+			if cmd.SuggestCommandFunc != nil && name != "--" {
+				name = cmd.SuggestCommandFunc(cmd.Commands, name)
+				tracef("suggested command name=%[1]q (cmd=%[2]q)", name, cmd.Name)
+			}
+			matchedCommand = cmd.Command(name)
+			resolved = true
+		}
+		return matchedCommand
+	}
+
 	if cmd.SkipFlagParsing {
 		tracef("skipping flag parsing (cmd=%[1]q)", cmd.Name)
 		cmd.parsedArgs = args
 	} else {
-		cmd.parsedArgs, err = cmd.parseFlags(args)
+		cmd.parsedArgs, err = cmd.parseFlags(args, resolveFirstCommand)
 	}
 
 	tracef("using post-parse arguments %[1]q (cmd=%[2]q)", args, cmd.Name)
@@ -274,11 +290,7 @@ func (cmd *Command) run(ctx context.Context, osArgs []string) (_ context.Context
 
 		tracef("using first positional argument as sub-command name=%[1]q (cmd=%[2]q)", name, cmd.Name)
 
-		if cmd.SuggestCommandFunc != nil && name != "--" {
-			name = cmd.SuggestCommandFunc(cmd.Commands, name)
-			tracef("suggested command name=%1[q] (cmd=%[2]q)", name, cmd.Name)
-		}
-		subCmd = cmd.Command(name)
+		subCmd = resolveFirstCommand(name)
 		if subCmd == nil {
 			hasDefault := cmd.DefaultCommand != ""
 

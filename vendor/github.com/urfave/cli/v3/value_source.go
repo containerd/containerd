@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 )
 
@@ -196,39 +197,26 @@ func (ms *mapSource) GoString() string {
 // If that is the case, it will recursively traverse the map based on the '.' delimited sections to find
 // a nested value for the key.
 func (ms *mapSource) Lookup(name string) (any, bool) {
-	sections := strings.Split(name, ".")
-	if name == "" || len(sections) == 0 {
+	if name == "" {
 		return nil, false
 	}
 
-	node := ms.m
-
-	// traverse into the map based on the dot-separated sections
-	if len(sections) >= 2 { // the last section is the value we want, we will return it directly at the end
-		for _, section := range sections[:len(sections)-1] {
-			child, ok := node[section]
-			if !ok {
-				return nil, false
-			}
-
-			switch child := child.(type) {
-			case map[string]any:
-				node = make(map[any]any, len(child))
-				for k, v := range child {
-					node[k] = v
-				}
-			case map[any]any:
-				node = child
-			default:
-				return nil, false
-			}
+	var node any = ms.m
+	for section := range strings.SplitSeq(name, ".") {
+		var ok bool
+		switch m := node.(type) {
+		case map[any]any:
+			node, ok = m[section]
+		case map[string]any:
+			node, ok = m[section]
+		default:
+			return nil, false
+		}
+		if !ok {
+			return nil, false
 		}
 	}
-
-	if val, ok := node[sections[len(sections)-1]]; ok {
-		return val, true
-	}
-	return nil, false
+	return node, true
 }
 
 type mapValueSource struct {
@@ -253,7 +241,8 @@ func (mvs *mapValueSource) GoString() string {
 
 func (mvs *mapValueSource) Lookup() (string, bool) {
 	v, ok := mvs.ms.Lookup(mvs.key)
-	if !ok {
+	// A key without a value, such as "port:" in YAML, has nothing to parse.
+	if !ok || v == nil {
 		return "", false
 	}
 
@@ -270,6 +259,15 @@ func (mvs *mapValueSource) Lookup() (string, bool) {
 				return slPfx() + string(b), true
 			}
 		}
+	}
+
+	// encoding/json decodes numbers as float64; %+v would print 1000000 as
+	// "1e+06", which integer flags cannot parse.
+	switch f := v.(type) {
+	case float64:
+		return strconv.FormatFloat(f, 'f', -1, 64), true
+	case float32:
+		return strconv.FormatFloat(float64(f), 'f', -1, 32), true
 	}
 
 	return fmt.Sprintf("%+v", v), true

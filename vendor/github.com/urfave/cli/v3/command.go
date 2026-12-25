@@ -211,8 +211,13 @@ func (cmd *Command) checkHelp() bool {
 	helpFlag := cmd.helpFlag
 	if helpFlag == nil && HelpFlag != nil {
 		// A user flag that took the name of the help flag, such as
-		// HelpFlag itself listed in Flags, still shows help.
-		helpFlag = cmd.lFlag(HelpFlag.Names()[0])
+		// HelpFlag itself listed in Flags (including a persistent flag on an
+		// ancestor), still shows help.
+		helpName := HelpFlag.Names()[0]
+		helpFlag = cmd.lookupAppliedFlag(helpName)
+		if helpFlag == nil {
+			helpFlag = cmd.lFlag(helpName)
+		}
 	}
 	return helpFlag != nil && slices.ContainsFunc(helpFlag.Names(), cmd.Bool)
 }
@@ -296,7 +301,7 @@ func (cmd *Command) Names() []string {
 
 // HasName returns true if Command.Name matches given name
 func (cmd *Command) HasName(name string) bool {
-	return slices.Contains(cmd.Names(), name)
+	return cmd.Name == name || slices.Contains(cmd.Aliases, name)
 }
 
 // VisibleCategories returns a slice of categories and commands that are
@@ -414,6 +419,14 @@ func (cmd *Command) Root() *Command {
 }
 
 func (cmd *Command) set(fName string, f Flag, val string) error {
+	// A persistent flag's Sources value is replaced by this one (see
+	// FlagBase.Set), so the ancestor that read it no longer counts it as set
+	// and the flag's action runs once.
+	if sf, ok := f.(sourceFlag); ok && sf.isFromSource() {
+		for pCmd := cmd.parent; pCmd != nil; pCmd = pCmd.parent {
+			delete(pCmd.setFlags, f)
+		}
+	}
 	cmd.setFlags[f] = struct{}{}
 	cmd.setMultiValueParsingConfig(f)
 	if err := f.Set(fName, val); err != nil {

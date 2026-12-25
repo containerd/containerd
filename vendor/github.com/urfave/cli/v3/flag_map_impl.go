@@ -62,11 +62,6 @@ func (i *MapBase[T, C, VC]) setMultiValueParsingConfig(c multiValueParsingConfig
 
 // Set parses the value and appends it to the list of values
 func (i *MapBase[T, C, VC]) Set(value string) error {
-	if !i.hasBeenSet || *i.dict == nil {
-		*i.dict = map[string]T{}
-		i.hasBeenSet = true
-	}
-
 	if s, ok := strings.CutPrefix(value, slPfx()); ok {
 		// Deserializing assumes overwrite: decode into a temporary map so
 		// malformed input is rejected and keys absent from the serialized
@@ -90,6 +85,8 @@ func (i *MapBase[T, C, VC]) Set(value string) error {
 		mvc.SliceFlagSeparator,
 		mvc.DisableSliceFlagSeparator,
 	)
+	// Don't change the destination until every pair has parsed successfully.
+	parsed := map[string]T{}
 	for _, item := range flagSplitMultiValues(value, mvc.SliceFlagSeparator, mvc.DisableSliceFlagSeparator) {
 		key, value, ok := strings.Cut(item, keyValueSeparator)
 		if !ok {
@@ -101,9 +98,15 @@ func (i *MapBase[T, C, VC]) Set(value string) error {
 		if err := i.value.Set(value); err != nil {
 			return err
 		}
-		(*i.dict)[key] = i.value.Get().(T)
+		parsed[key] = i.value.Get().(T)
 	}
 
+	if !i.hasBeenSet || *i.dict == nil {
+		*i.dict = parsed
+	} else {
+		maps.Copy(*i.dict, parsed)
+	}
+	i.hasBeenSet = true
 	return nil
 }
 
@@ -139,8 +142,13 @@ func (i *MapBase[T, C, VC]) Get() any {
 func (i MapBase[T, C, VC]) ToString(t map[string]T) string {
 	var defaultVals []string
 	var vc VC
+	toString := vc.ToString
+	// The element value was created with the flag's Config (e.g. IntegerConfig.Base)
+	if cv, ok := i.value.(interface{ ToString(T) string }); ok {
+		toString = cv.ToString
+	}
 	for _, k := range sortedKeys(t) {
-		defaultVals = append(defaultVals, k+i.multiValueConfig.mapKeyValueSeparator()+vc.ToString(t[k]))
+		defaultVals = append(defaultVals, k+i.multiValueConfig.mapKeyValueSeparator()+toString(t[k]))
 	}
 	return strings.Join(defaultVals, ", ")
 }
