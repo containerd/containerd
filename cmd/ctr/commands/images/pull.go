@@ -157,7 +157,7 @@ command. As part of this process, we do the following:
 
 			opts := []registry.Opt{
 				registry.WithCredentials(ch),
-				registry.WithHostDir(cmd.String("hosts-dir")),
+				registry.WithHostDirs(cmd.StringSlice("hosts-dir")),
 			}
 			if cmd.Bool("plain-http") {
 				opts = append(opts, registry.WithDefaultScheme("http"))
