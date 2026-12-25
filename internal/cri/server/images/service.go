@@ -90,6 +90,8 @@ type CRIImageService struct {
 	imageStore *imagestore.Store
 	// snapshotStore stores information of all snapshots.
 	snapshotStore *snapshotstore.Store
+	// snapshotter is the snapshotter images are unpacked into by default.
+	snapshotter snapshots.Snapshotter
 	// transferrer is used to pull image with transfer service
 	transferrer transfer.Transferrer
 	// transferPolicyMode is the destination policy mode exported by the
@@ -154,6 +156,7 @@ func NewService(config criconfig.ImageConfig, options *CRIImageServiceOptions) (
 		imageFSPaths:                options.ImageFSPaths,
 		runtimePlatforms:            options.RuntimePlatforms,
 		snapshotStore:               snapshotstore.NewStore(),
+		snapshotter:                 options.Snapshotters[config.Snapshotter],
 		transferrer:                 options.Transferrer,
 		transferPolicyMode:          options.TransferDestinationPolicyMode,
 		unpackDuplicationSuppressor: kmutex.New(),
