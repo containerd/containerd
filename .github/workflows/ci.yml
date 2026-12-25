@@ -999,11 +999,11 @@ jobs:
           CGROUP_DRIVER: ${{ matrix.cgroup_driver }}
         # Rootless Podman is used for testing CRI-in-UserNS
         # (We could use rootless Docker or rootless nerdctl, but we are using Podman here because it is preinstalled)
-        run: |
+        run: &run-cri-in-userns |
           if [ "$CGROUP_DRIVER" = "systemd" ];then
               set +e
-              touch ./critest_exit_code.txt
-              podman run --rm --privileged --group-add keep-groups -v ./critest_exit_code.txt:/tmp/critest_exit_code.txt cri-in-userns-systemd
+              : > ./critest_exit_code.txt
+              podman run --rm --privileged -e SANDBOXER --group-add keep-groups -v ./critest_exit_code.txt:/tmp/critest_exit_code.txt cri-in-userns-systemd
               exit_code=`cat ./critest_exit_code.txt`
               echo "exit_code:"$exit_code
               if [ "$exit_code" != "0" ]; then
@@ -1012,8 +1012,15 @@ jobs:
                 exit 0
               fi
           else
-            podman run --rm --privileged cri-in-userns
+            podman run --rm --privileged -e SANDBOXER cri-in-userns
           fi
+
+      # Experimental: the same suite through the pause-less sandbox shim.
+      - name: Run cri-in-userns image (sandbox shim)
+        env:
+          CGROUP_DRIVER: ${{ matrix.cgroup_driver }}
+          SANDBOXER: shim
+        run: *run-cri-in-userns
 
   tests-unit-in-userns:
     name: "Unit tests in UserNS"

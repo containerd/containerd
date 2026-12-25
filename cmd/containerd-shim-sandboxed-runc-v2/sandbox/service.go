@@ -37,7 +37,6 @@ import (
 	"github.com/containerd/plugin/registry"
 	"github.com/containerd/ttrpc"
 	"github.com/containerd/typeurl/v2"
-	"github.com/moby/sys/userns"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/containerd/containerd/v2/pkg/protobuf"
@@ -139,9 +138,6 @@ func (s *Service) CreateSandbox(ctx context.Context, r *api.CreateSandboxRequest
 
 	if s.sandbox != nil {
 		return nil, errgrpc.ToGRPCf(errdefs.ErrAlreadyExists, "shim already hosts sandbox %q", s.sandbox.cfg.ID)
-	}
-	if userns.RunningInUserNS() {
-		return nil, errgrpc.ToGRPCf(errdefs.ErrNotImplemented, "%s does not support rootless containerd", BinaryName)
 	}
 	bundle := r.GetBundlePath()
 	if bundle == "" {

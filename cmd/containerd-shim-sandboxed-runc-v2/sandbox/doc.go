@@ -112,5 +112,5 @@
 // hand over a pidfd. A user namespaced pod needs Linux 6.3 or newer, as in
 // Kubernetes: CRI mounts the pod files with the ID mappings of the pod, and
 // they are on tmpfs with the state directory. user.* sysctls need a pod user
-// namespace and runc 1.4 or newer. The shim does not run rootless.
+// namespace and runc 1.4 or newer.
 package sandbox

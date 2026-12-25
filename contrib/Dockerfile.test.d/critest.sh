@@ -6,6 +6,7 @@ Description=critest script
 [Service]
 Type=simple
 Environment="IS_SYSTEMD_CGROUP=true"
+Environment="SANDBOXER=${SANDBOXER:-}"
 RemainAfterExit=yes
 # containerd and its shims run in this unit. The default TasksMax is 15% of
 # the pids.max of the container, which is too small for critest.
