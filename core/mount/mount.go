@@ -162,10 +162,16 @@ func readonlyOverlay(opt []string) []string {
 	out := make([]string, 0, len(opt))
 	upper := ""
 	for _, o := range opt {
-		if after, ok := strings.CutPrefix(o, "upperdir="); ok {
-			upper = after
-		} else if !isSkippedReadonlyOption(o) {
-			out = append(out, o)
+		// An element may be a comma-joined fragment
+		// ("lowerdir=a,upperdir=b,workdir=c"), so split it first.
+		// Otherwise upperdir/workdir packed into such a fragment
+		// survive and the mount stays writable.
+		for _, o := range splitOverlayOptions(o) {
+			if after, ok := strings.CutPrefix(o, "upperdir="); ok {
+				upper = after
+			} else if !isSkippedReadonlyOption(o) {
+				out = append(out, o)
+			}
 		}
 	}
 	if upper != "" {
@@ -176,6 +182,71 @@ func readonlyOverlay(opt []string) []string {
 		}
 	}
 	return out
+}
+
+// splitOverlayOptions splits a comma-joined overlay option fragment
+// ("lowerdir=a,upperdir=b") into individual options. A comma only
+// separates options when it is not escaped and what follows it looks
+// like another option name: uidmap/gidmap values are themselves
+// comma-separated range lists ("uidmap=0:666:1000,1000:6666:64536"),
+// and a comma in a directory path is escaped ("upperdir=/snap\,shots").
+// Splitting on every comma would leave the tail of such a value behind
+// as a bogus option. Empty tokens from trailing or consecutive commas
+// are dropped rather than left glued to the preceding value.
+func splitOverlayOptions(o string) []string {
+	var out []string
+	start := 0
+	for i := 0; i < len(o); i++ {
+		if o[i] != ',' {
+			continue
+		}
+		if rest := o[i+1:]; rest != "" && rest[0] != ',' && !startsOverlayOption(rest) {
+			continue
+		}
+		// An odd number of backslashes escapes the comma.
+		escapes := 0
+		for j := i - 1; j >= 0 && o[j] == '\\'; j-- {
+			escapes++
+		}
+		if escapes%2 == 1 {
+			continue
+		}
+		if start < i {
+			out = append(out, o[start:i])
+		}
+		start = i + 1
+	}
+	if start < len(o) {
+		out = append(out, o[start:])
+	}
+	return out
+}
+
+// startsOverlayOption reports whether s begins with an option name,
+// i.e. a name made of letters, digits, '-' and '_' followed by '=',
+// ',' or the end of the string (a bare flag such as "ro").
+func startsOverlayOption(s string) bool {
+	if s == "" || !isOverlayOptionNameStart(s[0]) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if c == '=' || c == ',' {
+			return true
+		}
+		if !isOverlayOptionNameChar(c) {
+			return false
+		}
+	}
+	return true
+}
+
+func isOverlayOptionNameStart(c byte) bool {
+	return c == '_' || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
+func isOverlayOptionNameChar(c byte) bool {
+	return isOverlayOptionNameStart(c) || c == '-' || c == '.' || ('0' <= c && c <= '9')
 }
 
 // isSkippedReadonlyOption takes an overlayfs option string and returns
