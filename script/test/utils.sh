@@ -38,7 +38,22 @@ CONTAINERD_CONFIG_FILE=${CONTAINERD_CONFIG_FILE:-""}
 CONTAINERD_RUNTIME=${CONTAINERD_RUNTIME:-""}
 # The shim binary to run it with, instead of the one its type is looked up as
 CONTAINERD_RUNTIME_PATH=${CONTAINERD_RUNTIME_PATH:-""}
+# The sandbox controller to run it with: "podsandbox" (the pause container, the
+# default) or "shim" (the Sandbox API of the shim, without a pause image)
+SANDBOXER=${SANDBOXER:-"podsandbox"}
+if [ "${SANDBOXER}" != "podsandbox" ] && [ -n "${CONTAINERD_CONFIG_FILE}" ]; then
+  echo "SANDBOXER=${SANDBOXER} cannot be used with CONTAINERD_CONFIG_FILE" >&2
+  exit 1
+fi
+if [ "${SANDBOXER}" = "shim" ] && [ -z "${CONTAINERD_RUNTIME_PATH}" ]; then
+  echo "SANDBOXER=shim requires CONTAINERD_RUNTIME_PATH" >&2
+  exit 1
+fi
 if [ -z "${CONTAINERD_CONFIG_FILE}" ]; then
+  if [ "${SANDBOXER}" != "podsandbox" ] && [ -z "${CONTAINERD_RUNTIME}" ]; then
+    echo "SANDBOXER=${SANDBOXER} requires CONTAINERD_RUNTIME" >&2
+    exit 1
+  fi
   config_file="${CONTAINERD_CONFIG_DIR}/containerd-config-cri.toml"
   truncate --size 0 "${config_file}"
   # TODO(fuweid): if the config.Imports supports patch update, it will be easy
@@ -80,7 +95,13 @@ EOF
 [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc]
 runtime_type = "${CONTAINERD_RUNTIME}"
 runtime_path = "${CONTAINERD_RUNTIME_PATH}"
+sandboxer = "${SANDBOXER}"
 EOF
+    if [ "${SANDBOXER}" = "shim" ]; then
+      cat >>${config_file} <<EOF
+disable_pause_image_pull = true
+EOF
+    fi
   fi
   if [ $IS_WINDOWS -eq 0 ]; then
     cat >>${config_file} <<EOF
@@ -98,6 +119,13 @@ if [ $IS_WINDOWS -eq 0 ]; then
   FAILPOINT_CNI_CONF_DIR=${FAILPOINT_CNI_CONF_DIR:-"/tmp/failpoint-cni-net.d"}
   mkdir -p "${FAILPOINT_CNI_CONF_DIR}"
 
+  # containerd ignores the handlers of the old CRI plugin in a version 4 config,
+  # and in a version 3 config that has handlers in the new one.
+  CNI_FP_PLUGIN="io.containerd.grpc.v1.cri"
+  if grep -qE '^ *version *= *4|io\.containerd\.cri\.v1\.runtime.\.containerd\.runtimes' "${CONTAINERD_CONFIG_FILE}"; then
+    CNI_FP_PLUGIN="io.containerd.cri.v1.runtime"
+  fi
+
   # Add runtime with failpoint
   cat << EOF | tee -a "${CONTAINERD_CONFIG_FILE}"
 [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc-fp]
@@ -105,7 +133,20 @@ if [ $IS_WINDOWS -eq 0 ]; then
   cni_max_conf_num = 1
   pod_annotations = ["io.containerd.runtime.v2.shim.failpoint.*"]
   runtime_type = "${FAILPOINT_CONTAINERD_RUNTIME}"
+
+# The failpoints of the CNI plugin only, with the sandbox controller under test
+[plugins."${CNI_FP_PLUGIN}".containerd.runtimes.cni-fp]
+  cni_conf_dir = "${FAILPOINT_CNI_CONF_DIR}"
+  cni_max_conf_num = 1
+  runtime_type = "io.containerd.runc.v2"
 EOF
+  if [ "${SANDBOXER}" = "shim" ]; then
+    cat << EOF | tee -a "${CONTAINERD_CONFIG_FILE}"
+  runtime_path = "${CONTAINERD_RUNTIME_PATH}"
+  sandboxer = "shim"
+  disable_pause_image_pull = true
+EOF
+  fi
 
   cat << EOF | tee "${FAILPOINT_CNI_CONF_DIR}/10-containerd-net.conflist"
 {
@@ -169,6 +210,8 @@ if [ $IS_WINDOWS -eq 0 ] && [ ! -v CGROUP_DRIVER ]; then
 elif [ "${CGROUP_DRIVER:-}" = "systemd" ]; then
   cat >> ${CONTAINERD_CONFIG_FILE} << EOF
 [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]
+   SystemdCgroup = true
+[plugins."${CNI_FP_PLUGIN}".containerd.runtimes.cni-fp.options]
    SystemdCgroup = true
 EOF
 fi
@@ -321,6 +364,16 @@ test_teardown() {
       pgid=$(ps -o pgid= -p "${pid}" || true)
       if [ ! -z "${pgid}" ]; then
         ${sudo} pkill -g ${pgid}
+        # The next run may use the same socket and root directory.
+        local deadline=$((SECONDS + 30))
+        while ${sudo} ps -eo pgid=,stat= | awk -v pgid="${pgid}" '$1 == pgid && $2 !~ /^Z/ { found = 1 } END { exit !found }'; do
+          if (( SECONDS >= deadline )); then
+            cat "${REPORT_DIR}/containerd.log" || true
+            echo "containerd did not exit within 30 seconds" >&2
+            exit 1
+          fi
+          sleep 0.1
+        done
       else
         echo "pid(${pid}) not found, skipping pkill"
       fi

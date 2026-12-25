@@ -150,6 +150,10 @@ func buildConfig(id string, sc *types.SandboxConfig, rc *types.RuncSandboxConfig
 		return nil, fmt.Errorf("sandbox %q: no network namespace path for a pod with its own network namespace: %w", id, errdefs.ErrInvalidArgument)
 	}
 
+	if cfg.HostNetwork && cfg.Hostname != "" {
+		// A pod in the host network also uses the UTS namespace of the node.
+		return nil, fmt.Errorf("sandbox %q: hostname %q for a pod in the host network: %w", id, cfg.Hostname, errdefs.ErrInvalidArgument)
+	}
 	if cfg.Hostname == "" {
 		hostname, err := os.Hostname()
 		if err != nil {
@@ -158,7 +162,7 @@ func buildConfig(id string, sc *types.SandboxConfig, rc *types.RuncSandboxConfig
 		cfg.Hostname = hostname
 	}
 
-	if cfg.Sysctls, err = validateSysctls(rc.GetSysctls(), cfg.HostNetwork, cfg.HostIPC); err != nil {
+	if cfg.Sysctls, err = validateSysctls(rc.GetSysctls(), cfg.HostNetwork, cfg.HostIPC, cfg.UserNS); err != nil {
 		return nil, fmt.Errorf("sandbox %q: %w", id, err)
 	}
 	return cfg, nil
@@ -218,11 +222,11 @@ var ipcSysctls = map[string]bool{
 // (see runcSpec) and rejects the rest before runc runs so that the pod gets a
 // clear error. It follows runc's rules: net.* needs the pod network
 // namespace, the IPC sysctls runc lists need the pod IPC namespace, and
-// kernel.domainname needs the pod UTS namespace. kernel.hostname conflicts
-// with the pod hostname, the shim does not support user.* yet, and runc
-// rejects any other sysctl as not namespaced. It returns the key in dotted
-// form (see sysctlKey).
-func validateSysctl(key string, hostNetwork, hostIPC bool) (string, error) {
+// kernel.domainname needs the pod UTS namespace. user.* needs the pod user
+// namespace and runc 1.4 or newer. kernel.hostname conflicts with the pod
+// hostname, and runc rejects any other sysctl as not namespaced. It returns
+// the key in dotted form (see sysctlKey).
+func validateSysctl(key string, hostNetwork, hostIPC, userNS bool) (string, error) {
 	dotted, err := sysctlKey(key)
 	if err != nil {
 		return "", err
@@ -243,7 +247,9 @@ func validateSysctl(key string, hostNetwork, hostIPC bool) (string, error) {
 	case dotted == "kernel.hostname":
 		return "", fmt.Errorf("sysctl %q is not allowed: the pod hostname sets it: %w", key, errdefs.ErrInvalidArgument)
 	case strings.HasPrefix(dotted, "user."):
-		return "", fmt.Errorf("sysctl %q: user.* sysctls are not supported by %s: %w", key, BinaryName, errdefs.ErrNotImplemented)
+		if !userNS {
+			return "", fmt.Errorf("sysctl %q is not allowed for a pod using the host user namespace: %w", key, errdefs.ErrInvalidArgument)
+		}
 	default:
 		return "", fmt.Errorf("sysctl %q cannot be set for a pod: it is not namespaced, or runc does not allow it: %w", key, errdefs.ErrInvalidArgument)
 	}
@@ -263,10 +269,10 @@ func podIDMapping(m []*types.LinuxSandboxConfig_IDMapping) (specs.LinuxIDMapping
 // validateSysctls validates the sysctls of a pod. The keys of the result are
 // in dotted form. A sysctl under two spellings does not have a single value
 // and is rejected.
-func validateSysctls(sysctls map[string]string, hostNetwork, hostIPC bool) (map[string]string, error) {
+func validateSysctls(sysctls map[string]string, hostNetwork, hostIPC, userNS bool) (map[string]string, error) {
 	out := make(map[string]string, len(sysctls))
 	for k, v := range sysctls {
-		dotted, err := validateSysctl(k, hostNetwork, hostIPC)
+		dotted, err := validateSysctl(k, hostNetwork, hostIPC, userNS)
 		if err != nil {
 			return nil, err
 		}

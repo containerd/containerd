@@ -43,8 +43,9 @@ version = 3
 
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc]
   cgroup_writable = %t
+%s
 `,
-			cgroupWritableEnabled),
+			cgroupWritableEnabled, RuncHandlerConfig("")),
 	}, daemon.CRIReady)
 }
 

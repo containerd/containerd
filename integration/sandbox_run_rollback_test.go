@@ -41,7 +41,9 @@ import (
 
 const (
 	failpointRuntimeHandler = "runc-fp"
-	failpointCNIBinary      = "cni-bridge-fp"
+	// cniFailpointRuntimeHandler uses the sandbox controller under test.
+	cniFailpointRuntimeHandler = "cni-fp"
+	failpointCNIBinary         = "cni-bridge-fp"
 
 	failpointShimPrefixKey = "io.containerd.runtime.v2.shim.failpoint."
 
@@ -62,12 +64,12 @@ func TestRunPodSandboxWithSetupCNIFailure(t *testing.T) {
 	injectCNIFailpoint(t, sbConfig, conf)
 
 	t.Logf("Create a sandbox")
-	_, err := runtimeService.RunPodSandbox(sbConfig, failpointRuntimeHandler)
+	_, err := runtimeService.RunPodSandbox(sbConfig, cniFailpointRuntimeHandler)
 	require.Error(t, err)
 	require.ErrorContains(t, err, "you-shall-not-pass!")
 
 	t.Logf("Retry to create sandbox with same config")
-	sb, err := runtimeService.RunPodSandbox(sbConfig, failpointRuntimeHandler)
+	sb, err := runtimeService.RunPodSandbox(sbConfig, cniFailpointRuntimeHandler)
 	require.NoError(t, err)
 
 	err = runtimeService.StopPodSandbox(sb)
@@ -259,7 +261,7 @@ func TestRunPodSandboxAndTeardownCNISlow(t *testing.T) {
 
 	wg.Go(func() {
 		t.Log("Create a sandbox")
-		_, err := runtimeService.RunPodSandbox(sbConfig, failpointRuntimeHandler)
+		_, err := runtimeService.RunPodSandbox(sbConfig, cniFailpointRuntimeHandler)
 		require.Error(t, err)
 		require.ErrorContains(t, err, "error reading from server: EOF")
 	})

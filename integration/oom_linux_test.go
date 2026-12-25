@@ -37,9 +37,8 @@ func TestOOMEventMonitor(t *testing.T) {
 version = 3
 
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc]
-  runtime_type = "io.containerd.runc.v2"
-  runtime_path = "%s/containerd-shim-runc-v2"
-`, *buildDir),
+%s
+`, RuncHandlerConfig(filepath.Join(*buildDir, "containerd-shim-runc-v2"))),
 	}, daemon.CRIReady)
 
 	var busyboxImage = images.Get(images.BusyBox)

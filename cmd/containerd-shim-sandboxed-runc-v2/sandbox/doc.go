@@ -107,10 +107,10 @@
 //
 // # Not supported yet
 //
-// The shim rejects user.* sysctls and sysctls whose names contain a "." (runc
-// maps every "." to "/"). It requires cgroup v2, and runc 1.2 or newer on
-// Linux 5.3 or newer to hand over a pidfd. A user namespaced pod needs Linux
-// 6.3 or newer, as in Kubernetes: CRI mounts the pod files with the ID
-// mappings of the pod, and they are on tmpfs with the state directory. The
-// shim does not run rootless.
+// The shim rejects sysctls whose names contain a "." (runc maps every "." to
+// "/"). It requires cgroup v2, and runc 1.2 or newer on Linux 5.3 or newer to
+// hand over a pidfd. A user namespaced pod needs Linux 6.3 or newer, as in
+// Kubernetes: CRI mounts the pod files with the ID mappings of the pod, and
+// they are on tmpfs with the state directory. user.* sysctls need a pod user
+// namespace and runc 1.4 or newer. The shim does not run rootless.
 package sandbox

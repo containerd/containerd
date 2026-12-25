@@ -222,6 +222,7 @@ func TestContainerdSandboxImage(t *testing.T) {
 	ctx := context.Background()
 
 	t.Log("make sure the pause image exist")
+	EnsureImageExists(t, pauseImage)
 	pauseImg, err := containerdClient.GetImage(ctx, pauseImage)
 	require.NoError(t, err)
 	t.Log("ensure correct labels are set on pause image")

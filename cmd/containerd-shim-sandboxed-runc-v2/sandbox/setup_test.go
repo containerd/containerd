@@ -19,6 +19,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -37,6 +38,7 @@ import (
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/mod/semver"
 	"golang.org/x/sys/unix"
 
 	"github.com/containerd/containerd/v2/cmd/containerd-shim-runc-v2/process"
@@ -317,6 +319,15 @@ func TestSetupNamespacesUserNS(t *testing.T) {
 	if userns.RunningInUserNS() {
 		t.Skip("runc cannot create cgroups and its state directory in a user namespace")
 	}
+	if _, err := exec.LookPath("runc"); err != nil {
+		t.Skip("runc is not installed")
+	}
+	out, err := exec.Command("runc", "--version").Output()
+	require.NoError(t, err)
+	var version string
+	_, err = fmt.Sscanf(string(out), "runc version %s", &version)
+	require.NoError(t, err)
+	userSysctls := semver.Compare("v"+version, "v1.4.0") >= 0
 	umask := unix.Umask(0o077)
 	t.Cleanup(func() { unix.Umask(umask) })
 	const hostID = 100000
@@ -342,8 +353,12 @@ func TestSetupNamespacesUserNS(t *testing.T) {
 				t.Cleanup(func() { _ = podNetNS.Remove() })
 				cfg.Hostname, cfg.NetNSPath = "sandbox-test", podNetNS.GetPath()
 			}
+			cfg.Sysctls = map[string]string{}
+			if userSysctls {
+				cfg.Sysctls["user.max_user_namespaces"] = "10"
+			}
 			if !cfg.HostIPC {
-				cfg.Sysctls = map[string]string{"kernel.shm_rmid_forced": "1"}
+				cfg.Sysctls["kernel.shm_rmid_forced"] = "1"
 			}
 			ctx, bundle, pins, c := setupPod(t, cfg)
 			require.Equal(t, filepath.Join(bundle, pinDir, "user"), pins.User)
@@ -366,12 +381,26 @@ func TestSetupNamespacesUserNS(t *testing.T) {
 				owner.Close()
 			}
 
-			// runc set the hostname and the sysctl in the pod namespaces.
+			// runc set the hostname and the sysctls in the pod namespaces.
 			if !cfg.HostNetwork {
 				assert.Equal(t, "sandbox-test", inNamespace(t, pins.UTS, unix.CLONE_NEWUTS, nodename))
 			}
 			if !cfg.HostIPC {
 				assert.Equal(t, "1", inNamespace(t, pins.IPC, unix.CLONE_NEWIPC, readSysctl("/proc/sys/kernel/shm_rmid_forced")))
+			}
+			if userSysctls {
+				// setns(2) does not let a multithreaded process, such as this
+				// test, join a user namespace. nsenter is single-threaded.
+				// startReaper reaps it, and reaper.Default reports its exit.
+				var out bytes.Buffer
+				cmd := exec.Command("nsenter", "--user="+pins.User, "cat", "/proc/sys/user/max_user_namespaces")
+				cmd.Stdout, cmd.Stderr = &out, &out
+				ec, err := reaper.Default.Start(cmd)
+				require.NoError(t, err)
+				status, err := reaper.Default.Wait(cmd, ec)
+				require.NoError(t, err)
+				require.Zero(t, status, "%s", &out)
+				assert.Equal(t, "10", strings.TrimSpace(out.String()))
 			}
 
 			if cfg.SharedPID {

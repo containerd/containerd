@@ -7,6 +7,11 @@ on:
         required: false
         default: 'master'
         type: string
+      sandboxer:
+        description: 'Sandbox controller to test: podsandbox (the pause container) or shim (containerd-shim-sandboxed-runc-v2)'
+        required: false
+        default: 'podsandbox'
+        type: string
 permissions:
   contents: read
 
@@ -78,6 +83,8 @@ jobs:
           sudo make install
 
       - name: Configure and Start containerd
+        env:
+          SANDBOXER: ${{ inputs.sandboxer }}
         run: |
           set -e -x
           # Stop and disable pre-existing containerd service to ensure a clean state.
@@ -88,6 +95,13 @@ jobs:
             sudo systemctl disable containerd
           fi
 
+          SANDBOX_CONFIG="sandboxer = \"${SANDBOXER}\""
+          if [ "${SANDBOXER}" = "shim" ]; then
+            SANDBOX_CONFIG="${SANDBOX_CONFIG}
+            runtime_path = \"/usr/local/bin/containerd-shim-sandboxed-runc-v2\"
+            disable_pause_image_pull = true"
+          fi
+
           sudo mkdir -p /etc/containerd
           sudo tee /etc/containerd/config.toml > /dev/null <<EOF
           version = 2
@@ -96,6 +110,7 @@ jobs:
             default_runtime_name = "runc"
           [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc]
             runtime_type = "io.containerd.runc.v2"
+            ${SANDBOX_CONFIG}
           [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]
             # Ensure containerd uses the runc binary installed from source.
             BinaryName = "/usr/local/sbin/runc"
@@ -103,6 +118,7 @@ jobs:
           # Required for certain node e2e tests.
           [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.test-handler]
             runtime_type = "io.containerd.runc.v2"
+            ${SANDBOX_CONFIG}
           [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.test-handler.options]
             # Ensure containerd uses the runc binary installed from source.
             BinaryName = "/usr/local/sbin/runc"
@@ -142,5 +158,5 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-logs
+          name: e2e-logs-${{ inputs.sandboxer }}
           path: ./_artifacts/

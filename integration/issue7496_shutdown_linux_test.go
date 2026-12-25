@@ -117,6 +117,10 @@ func TestKillShimPublishesTaskExitAndDeleteEvents(t *testing.T) {
 		require.NoError(t, runtimeService.RemovePodSandbox(sbID))
 	})
 
+	if !SandboxHasPause(ctx, t, sbID) {
+		t.Skip("the test checks the events of the pause container")
+	}
+
 	container, err := containerdClient.LoadContainer(ctx, sbID)
 	require.NoError(t, err)
 	task, err := container.Task(ctx, nil)
@@ -434,6 +438,44 @@ func countTaskExitDeleteEventsUntilBarrier(t *testing.T, id, barrierTopic string
 	}
 }
 
+// killPause kills the pause container of the sandbox and waits for CRI to
+// delete its task.
+func killPause(ctx context.Context, t *testing.T, sbID string) {
+	t.Helper()
+	t.Log("Load pause task and wait")
+	pauseContainer, err := containerdClient.LoadContainer(ctx, sbID)
+	require.NoError(t, err)
+	pauseTask, err := pauseContainer.Task(ctx, nil)
+	require.NoError(t, err)
+	pauseExitCh, err := pauseTask.Wait(ctx)
+	require.NoError(t, err)
+
+	t.Log("Kill pause container by containerd client API")
+	require.NoError(t, pauseTask.Kill(ctx, syscall.SIGKILL))
+
+	select {
+	case status := <-pauseExitCh:
+		pauseExitStatus, _, err := status.Result()
+		require.NoError(t, err)
+		require.Equal(t, uint32(137), pauseExitStatus)
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for pause task exit")
+	}
+
+	t.Log("Wait for pause task deletion")
+	require.NoError(t, Eventually(func() (bool, error) {
+		_, err := pauseContainer.Task(ctx, nil)
+		if err == nil {
+			return false, nil
+		}
+
+		if errdefs.IsNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	}, time.Second, 30*time.Second))
+}
+
 func TestShutdownShimWhenPauseExitsBeforeWorkload(t *testing.T) {
 	if runtimeHandlerIsRunsc() {
 		t.Skip("runsc uses grouped shims; direct shim socket connection is not supported")
@@ -469,14 +511,6 @@ func TestShutdownShimWhenPauseExitsBeforeWorkload(t *testing.T) {
 	t.Log("Start the container")
 	require.NoError(t, runtimeService.StartContainer(cnID))
 
-	t.Log("Load pause task and wait")
-	pauseContainer, err := containerdClient.LoadContainer(ctx, sbID)
-	require.NoError(t, err)
-	pauseTask, err := pauseContainer.Task(ctx, nil)
-	require.NoError(t, err)
-	pauseExitCh, err := pauseTask.Wait(ctx)
-	require.NoError(t, err)
-
 	t.Log("Load workload task and wait")
 	workloadContainer, err := containerdClient.LoadContainer(ctx, cnID)
 	require.NoError(t, err)
@@ -485,30 +519,16 @@ func TestShutdownShimWhenPauseExitsBeforeWorkload(t *testing.T) {
 	workloadExitCh, err := workloadTask.Wait(ctx)
 	require.NoError(t, err)
 
-	t.Log("Kill pause container by containerd client API")
-	require.NoError(t, pauseTask.Kill(ctx, syscall.SIGKILL))
-
-	select {
-	case status := <-pauseExitCh:
-		pauseExitStatus, _, err := status.Result()
-		require.NoError(t, err)
-		require.Equal(t, uint32(137), pauseExitStatus)
-	case <-time.After(30 * time.Second):
-		t.Fatal("timed out waiting for pause task exit")
+	if SandboxHasPause(ctx, t, sbID) {
+		killPause(ctx, t, sbID)
+	} else {
+		StopSandboxOutsideCRI(ctx, t, sbID)
 	}
 
-	t.Log("Wait for pause task deletion")
-	require.NoError(t, Eventually(func() (bool, error) {
-		_, err := pauseContainer.Task(ctx, nil)
-		if err == nil {
-			return false, nil
-		}
-
-		if errdefs.IsNotFound(err) {
-			return true, nil
-		}
-		return false, err
-	}, time.Second, 30*time.Second))
+	t.Log("Workload should still be running")
+	workloadStatus, err := workloadTask.Status(ctx)
+	require.NoError(t, err)
+	require.Equal(t, containerd.Running, workloadStatus.Status)
 
 	t.Log("Stop sandbox and wait for workload")
 	require.NoError(t, runtimeService.StopPodSandbox(sbID))
