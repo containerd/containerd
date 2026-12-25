@@ -17,6 +17,7 @@
 package fsverity
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -67,6 +68,13 @@ func IsSupported(rootPath string) (bool, error) {
 
 	eerr := Enable(digestPath)
 	if eerr != nil {
+		// EOPNOTSUPP: the filesystem supports fs-verity but the feature is
+		// not enabled on it. ENOTTY: the filesystem does not implement
+		// fs-verity at all (e.g. tmpfs, overlayfs). Both are an answer, not
+		// a failure to check.
+		if errors.Is(eerr, unix.EOPNOTSUPP) || errors.Is(eerr, unix.ENOTTY) {
+			return false, nil
+		}
 		return false, eerr
 	}
 
