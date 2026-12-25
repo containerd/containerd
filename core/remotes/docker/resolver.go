@@ -698,11 +698,14 @@ func (r *request) addNamespace(ns string) error {
 }
 
 type request struct {
-	method         string
-	path           string
-	header         http.Header
-	host           RegistryHost
-	body           func() (io.ReadCloser, error)
+	method string
+	path   string
+	header http.Header
+	host   RegistryHost
+	body   func() (io.ReadCloser, error)
+	// appendOnlyBody marks a body the server appends in arrival order, which
+	// must not be replayed once any of it may have been accepted.
+	appendOnlyBody bool
 	size           int64
 	refspec        reference.Spec
 	warningHandler WarningHandler
@@ -867,6 +870,15 @@ func (r *request) doWithRetriesInner(ctx context.Context, responses []*http.Resp
 	return resp, err
 }
 
+// retryable reports whether the request body may be replayed on retry. Blob
+// upload bodies are appended server-side in arrival order, so replaying them
+// after a partial attempt corrupts the stored blob. The marker is set where the
+// upload request is built: its destination comes from the registry's Location
+// header, so the path cannot identify it reliably.
+func (r *request) retryable() bool {
+	return !r.appendOnlyBody
+}
+
 // doWithTransportRetries calls r.do, retrying on transient transport errors
 // (e.g. response header timeouts). Retries are only attempted on the last host
 // to match the response-status retry policy for 5xx errors and preserve mirror
@@ -878,7 +890,7 @@ func (r *request) doWithTransportRetries(ctx context.Context, attempts *int, las
 		if err == nil {
 			return resp, nil
 		}
-		if !lastHost || !isTransientTransportErr(err) {
+		if !lastHost || !isTransientTransportErr(err) || !r.retryable() {
 			return nil, err
 		}
 		if ctx.Err() != nil {
@@ -916,6 +928,12 @@ func isTransientTransportErr(err error) bool {
 
 func (r *request) retryRequest(ctx context.Context, responses []*http.Response, lastHost bool) (bool, error) {
 	last := responses[len(responses)-1]
+	// Blob upload PATCH/PUT bodies are appended server-side in arrival order.
+	// Replaying them after a partial attempt corrupts the stored blob, so only
+	// auth challenges may retry such requests.
+	if !r.retryable() && last.StatusCode != http.StatusUnauthorized && last.StatusCode != http.StatusForbidden {
+		return false, nil
+	}
 	switch last.StatusCode {
 	case http.StatusUnauthorized:
 		log.G(ctx).WithField("header", last.Header.Get("WWW-Authenticate")).Debug("Unauthorized")
