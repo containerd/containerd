@@ -31,6 +31,7 @@ import (
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/core/snapshots/storage"
+	"github.com/containerd/containerd/v2/internal/kmutex"
 	"github.com/containerd/containerd/v2/plugins/snapshots/devmapper/dmsetup"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
@@ -59,6 +60,10 @@ type Snapshotter struct {
 	config    *Config
 	cleanupFn []closeFunc
 	closeOnce sync.Once
+
+	// Serialize creation and device use by key through the temporary mount.
+	// Always take this lock before opening a metadata transaction.
+	snapshotLocks kmutex.KeyedLocker
 }
 
 // NewSnapshotter creates new device mapper snapshotter.
@@ -95,10 +100,11 @@ func NewSnapshotter(ctx context.Context, config *Config) (*Snapshotter, error) {
 	cleanupFn = append(cleanupFn, poolDevice.Close)
 
 	return &Snapshotter{
-		store:     store,
-		config:    config,
-		pool:      poolDevice,
-		cleanupFn: cleanupFn,
+		store:         store,
+		config:        config,
+		pool:          poolDevice,
+		cleanupFn:     cleanupFn,
+		snapshotLocks: kmutex.New(),
 	}, nil
 }
 
@@ -178,6 +184,11 @@ func (s *Snapshotter) Usage(ctx context.Context, key string) (snapshots.Usage, e
 func (s *Snapshotter) Mounts(ctx context.Context, key string) ([]mount.Mount, error) {
 	log.G(ctx).WithField("key", key).Debug("mounts")
 
+	if err := s.snapshotLocks.Lock(ctx, key); err != nil {
+		return nil, err
+	}
+	defer s.snapshotLocks.Unlock(key)
+
 	var (
 		snap storage.Snapshot
 		err  error
@@ -204,34 +215,14 @@ func (s *Snapshotter) Mounts(ctx context.Context, key string) ([]mount.Mount, er
 func (s *Snapshotter) Prepare(ctx context.Context, key, parent string, opts ...snapshots.Opt) ([]mount.Mount, error) {
 	log.G(ctx).WithFields(log.Fields{"key": key, "parent": parent}).Debug("prepare")
 
-	var (
-		mounts []mount.Mount
-		err    error
-	)
-
-	err = s.store.WithTransaction(ctx, true, func(ctx context.Context) error {
-		mounts, err = s.createSnapshot(ctx, snapshots.KindActive, key, parent, opts...)
-		return err
-	})
-
-	return mounts, err
+	return s.createSnapshot(ctx, snapshots.KindActive, key, parent, opts...)
 }
 
 // View creates readonly thin device for the given snapshot key
 func (s *Snapshotter) View(ctx context.Context, key, parent string, opts ...snapshots.Opt) ([]mount.Mount, error) {
 	log.G(ctx).WithFields(log.Fields{"key": key, "parent": parent}).Debug("view")
 
-	var (
-		mounts []mount.Mount
-		err    error
-	)
-
-	err = s.store.WithTransaction(ctx, true, func(ctx context.Context) error {
-		mounts, err = s.createSnapshot(ctx, snapshots.KindView, key, parent, opts...)
-		return err
-	})
-
-	return mounts, err
+	return s.createSnapshot(ctx, snapshots.KindView, key, parent, opts...)
 }
 
 // Commit marks an active snapshot as committed in meta store.
@@ -239,6 +230,11 @@ func (s *Snapshotter) View(ctx context.Context, key, parent string, opts ...snap
 // additional actions needed within Commit operation.
 func (s *Snapshotter) Commit(ctx context.Context, name, key string, opts ...snapshots.Opt) error {
 	log.G(ctx).WithFields(log.Fields{"name": name, "key": key}).Debug("commit")
+
+	if err := s.snapshotLocks.Lock(ctx, key); err != nil {
+		return err
+	}
+	defer s.snapshotLocks.Unlock(key)
 
 	return s.store.WithTransaction(ctx, true, func(ctx context.Context) error {
 		id, snapInfo, _, err := storage.GetInfo(ctx, key)
@@ -296,6 +292,11 @@ func (s *Snapshotter) Commit(ctx context.Context, name, key string, opts ...snap
 // Remove removes thin device and snapshot metadata by key
 func (s *Snapshotter) Remove(ctx context.Context, key string) error {
 	log.G(ctx).WithField("key", key).Debug("remove")
+
+	if err := s.snapshotLocks.Lock(ctx, key); err != nil {
+		return err
+	}
+	defer s.snapshotLocks.Unlock(key)
 
 	return s.store.WithTransaction(ctx, true, func(ctx context.Context) error {
 		return s.removeDevice(ctx, key)
@@ -374,6 +375,33 @@ func (s *Snapshotter) Close() error {
 }
 
 func (s *Snapshotter) createSnapshot(ctx context.Context, kind snapshots.Kind, key, parent string, opts ...snapshots.Opt) ([]mount.Mount, error) {
+	return s.createSnapshotWithCleanup(ctx, key, func(ctx context.Context) ([]mount.Mount, error) {
+		return s.createSnapshotInTransaction(ctx, kind, key, parent, opts...)
+	}, removeLostAndFound)
+}
+
+func (s *Snapshotter) createSnapshotWithCleanup(ctx context.Context, key string, create func(context.Context) ([]mount.Mount, error), cleanup func(context.Context, []mount.Mount)) ([]mount.Mount, error) {
+	if err := s.snapshotLocks.Lock(ctx, key); err != nil {
+		return nil, err
+	}
+	defer s.snapshotLocks.Unlock(key)
+
+	var mounts []mount.Mount
+	if err := s.store.WithTransaction(ctx, true, func(ctx context.Context) error {
+		var err error
+		mounts, err = create(ctx)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+
+	// Mount I/O should not hold the metadata writer lock. Keep the key
+	// locked so Mounts, Commit and Remove cannot race the mount and unmount.
+	cleanup(ctx, mounts)
+	return mounts, nil
+}
+
+func (s *Snapshotter) createSnapshotInTransaction(ctx context.Context, kind snapshots.Kind, key, parent string, opts ...snapshots.Opt) ([]mount.Mount, error) {
 	var fileSystemType fsType
 
 	// For snapshots with no parents, we use file system type as configured in config.
@@ -453,14 +481,14 @@ func (s *Snapshotter) createSnapshot(ctx context.Context, kind snapshots.Kind, k
 		}
 	}
 
-	mounts := s.buildMounts(ctx, snap, fileSystemType)
+	return s.buildMounts(ctx, snap, fileSystemType), nil
+}
 
-	// Remove default directories not expected by the container image
+func removeLostAndFound(ctx context.Context, mounts []mount.Mount) {
+	// Remove the default directory not expected by the container image.
 	_ = mount.WithTempMount(ctx, mounts, func(root string) error {
 		return os.Remove(filepath.Join(root, "lost+found"))
 	})
-
-	return mounts, nil
 }
 
 // mkfs creates filesystem on the given devmapper device based on type
