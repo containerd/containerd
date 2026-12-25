@@ -38,9 +38,10 @@ import (
 const outputLimitBytes = 1 << 15 // 32 KiB
 
 type Config struct {
-	BinDir             string           `toml:"bin_dir"`
-	MaxVerifiers       int              `toml:"max_verifiers"`
-	PerVerifierTimeout tomlext.Duration `toml:"per_verifier_timeout"`
+	BinDir                string           `toml:"bin_dir"`
+	MaxVerifiers          int              `toml:"max_verifiers"`
+	PerVerifierTimeout    tomlext.Duration `toml:"per_verifier_timeout"`
+	ProfilePolicyRevision string           `toml:"profile_policy_revision"`
 }
 
 type ImageVerifier struct {
@@ -55,14 +56,25 @@ func NewImageVerifier(c *Config) *ImageVerifier {
 	}
 }
 
+// SecurityProfilePolicyRevision requires an operator-managed revision because
+// verifier programs may depend on policy outside the binary directory.
+func (v *ImageVerifier) SecurityProfilePolicyRevision() string {
+	if v.config.MaxVerifiers == 0 {
+		return ""
+	}
+	return v.config.ProfilePolicyRevision
+}
+
 func (v *ImageVerifier) VerifyImage(ctx context.Context, name string, desc ocispec.Descriptor) (*imageverifier.Judgement, error) {
 	// os.ReadDir sorts entries by name.
 	entries, err := os.ReadDir(v.config.BinDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return &imageverifier.Judgement{
-				OK:     true,
-				Reason: fmt.Sprintf("image verifier directory %v does not exist", v.config.BinDir),
+				OK:       true,
+				Offline:  true,
+				NoPolicy: true,
+				Reason:   fmt.Sprintf("image verifier directory %v does not exist", v.config.BinDir),
 			}, nil
 		}
 
@@ -71,8 +83,10 @@ func (v *ImageVerifier) VerifyImage(ctx context.Context, name string, desc ocisp
 
 	if len(entries) == 0 {
 		return &imageverifier.Judgement{
-			OK:     true,
-			Reason: fmt.Sprintf("no image verifier binaries found in %v", v.config.BinDir),
+			OK:       true,
+			Offline:  true,
+			NoPolicy: true,
+			Reason:   fmt.Sprintf("no image verifier binaries found in %v", v.config.BinDir),
 		}, nil
 	}
 
@@ -105,8 +119,10 @@ func (v *ImageVerifier) VerifyImage(ctx context.Context, name string, desc ocisp
 	}
 
 	return &imageverifier.Judgement{
-		OK:     true,
-		Reason: reason.String(),
+		OK: true,
+		// External programs do not report whether they contacted a registry.
+		Offline: v.config.MaxVerifiers == 0,
+		Reason:  reason.String(),
 	}, nil
 }
 

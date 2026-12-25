@@ -34,6 +34,7 @@ import (
 	cstore "github.com/containerd/containerd/v2/internal/cri/store/container"
 	sstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
 	ctrdutil "github.com/containerd/containerd/v2/internal/cri/util"
+	"github.com/containerd/containerd/v2/internal/ocispec"
 	"github.com/containerd/containerd/v2/pkg/blockio"
 	cdispec "github.com/containerd/containerd/v2/pkg/cdi"
 	"github.com/containerd/containerd/v2/pkg/protobuf"
@@ -375,7 +376,7 @@ func (a *API) WithContainerAdjustment() containerd.NewContainerOpts {
 			return fmt.Errorf("failed to NRI-adjust container Spec: %w", err)
 		}
 
-		adjusted, err := typeurl.MarshalAny(spec)
+		adjusted, err := ocispec.Marshal(spec)
 		if err != nil {
 			return fmt.Errorf("failed to marshal NRI-adjusted Spec: %w", err)
 		}

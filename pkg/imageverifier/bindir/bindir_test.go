@@ -148,6 +148,8 @@ func TestBinDirVerifyImage(t *testing.T) {
 		})
 		assert.NoError(t, err)
 		assert.True(t, j.OK)
+		assert.False(t, j.Offline)
+		assert.False(t, j.NoPolicy)
 		assert.Equal(t, fmt.Sprintf("verifier-0%[1]v => Reason A line 1\nReason A line 2", exeIfWindows()), j.Reason)
 
 		b, err := os.ReadFile(data.ArgsFile)
@@ -191,19 +193,24 @@ func TestBinDirVerifyImage(t *testing.T) {
 		assert.NoError(t, err)
 		assert.True(t, j.OK)
 		assert.NotEmpty(t, j.Reason)
+		assert.True(t, j.Offline)
 	})
 
 	t.Run("empty directory", func(t *testing.T) {
 		v := NewImageVerifier(&Config{
-			BinDir:             t.TempDir(),
-			MaxVerifiers:       10,
-			PerVerifierTimeout: tomlext.FromStdTime(5 * time.Second),
+			ProfilePolicyRevision: "release-1",
+			BinDir:                t.TempDir(),
+			MaxVerifiers:          10,
+			PerVerifierTimeout:    tomlext.FromStdTime(5 * time.Second),
 		})
 
 		j, err := v.VerifyImage(ctx, "registry.example.com/image:abc", ocispec.Descriptor{})
 		assert.NoError(t, err)
 		assert.True(t, j.OK)
 		assert.NotEmpty(t, j.Reason)
+		assert.True(t, j.Offline)
+		assert.True(t, j.NoPolicy)
+		assert.Equal(t, "release-1", v.SecurityProfilePolicyRevision())
 	})
 
 	t.Run("max verifiers = 0", func(t *testing.T) {
@@ -221,6 +228,7 @@ func TestBinDirVerifyImage(t *testing.T) {
 		assert.NoError(t, err)
 		assert.True(t, j.OK)
 		assert.Empty(t, j.Reason)
+		assert.True(t, j.Offline)
 	})
 
 	t.Run("max verifiers = 1", func(t *testing.T) {
