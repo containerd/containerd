@@ -607,7 +607,7 @@ func (t *task) Checkpoint(ctx context.Context, opts ...CheckpointTaskOpts) (Imag
 	}
 	// if checkpoint image path passed, jump checkpoint image,
 	// return an empty image
-	if isCheckpointPathExist(cr.Runtime.Name, i.Options) {
+	if isCheckpointPathExist(i.Options) {
 		return NewImage(t.client, images.Image{}), nil
 	}
 
@@ -800,18 +800,10 @@ func writeContent(ctx context.Context, store content.Ingester, mediaType, ref st
 	}, nil
 }
 
-// isCheckpointPathExist only suitable for runc runtime now
-func isCheckpointPathExist(runtime string, v any) bool {
-	if v == nil {
-		return false
-	}
-
-	switch runtime {
-	case plugins.RuntimeRuncV2:
-		if opts, ok := v.(*options.CheckpointOptions); ok && opts.ImagePath != "" {
-			return true
-		}
-	}
-
-	return false
+// isCheckpointPathExist reports whether an image path was given. The tasks service
+// then writes no checkpoint data to the content store, whatever the runtime, so
+// there is no checkpoint image to build.
+func isCheckpointPathExist(v any) bool {
+	opts, ok := v.(*options.CheckpointOptions)
+	return ok && opts.ImagePath != ""
 }
