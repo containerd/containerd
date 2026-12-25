@@ -23,6 +23,7 @@ import (
 	"io"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/emptypb"
 
@@ -37,6 +38,7 @@ import (
 
 	"github.com/containerd/containerd/v2/core/streaming"
 	"github.com/containerd/containerd/v2/core/transfer"
+	"github.com/containerd/containerd/v2/core/transfer/archive"
 	tstreaming "github.com/containerd/containerd/v2/core/transfer/streaming"
 	"github.com/containerd/containerd/v2/pkg/oci"
 )
@@ -151,8 +153,37 @@ func (p *proxyTransferrer) Transfer(ctx context.Context, src any, dst any, opts 
 		},
 		Options: apiOpts,
 	}
+	if export, ok := dst.(*archive.ImageExportStream); ok {
+		if client, ok := p.client.(convertClient); ok {
+			return client.transferExport(ctx, req, export)
+		}
+	}
 	_, err = p.client.Transfer(ctx, req)
 	return errgrpc.ToNative(err)
+}
+
+func (c convertClient) transferExport(ctx context.Context, req *transferapi.TransferRequest, export *archive.ImageExportStream) error {
+	// A failed destination write can leave the server waiting for more window credit.
+	rpcCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	go func() {
+		if err := export.WaitForExport(rpcCtx); err != nil && rpcCtx.Err() == nil {
+			cancel(err)
+		}
+	}()
+
+	var trailer metadata.MD
+	_, err := c.TransferClient.Transfer(rpcCtx, req, grpc.Trailer(&trailer))
+	if cause := context.Cause(rpcCtx); cause != nil && ctx.Err() == nil {
+		return cause
+	}
+	if err != nil {
+		return errgrpc.ToNative(err)
+	}
+	if len(trailer.Get(archive.ExportCompletionTrailer)) == 0 {
+		return nil
+	}
+	return export.WaitForExport(ctx)
 }
 func (p *proxyTransferrer) marshalAny(ctx context.Context, i any) (typeurl.Any, error) {
 	switch m := i.(type) {
