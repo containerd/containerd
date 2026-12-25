@@ -44,7 +44,6 @@ import (
 	"github.com/containerd/containerd/v2/internal/cri/server/podsandbox"
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
 	"github.com/containerd/containerd/v2/internal/cri/util"
-	"github.com/containerd/containerd/v2/pkg/netns"
 	"github.com/containerd/containerd/v2/pkg/tracing"
 )
 
@@ -249,7 +248,7 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 		}
 
 		if !userNsEnabled {
-			sandbox.NetNS, err = netns.NewNetNS(netnsMountDir)
+			sandbox.NetNS, sandbox.WindowsReadyOnCreate, err = createSandboxNetNS(netnsMountDir, config)
 		} else {
 			usernsOpts := config.GetLinux().GetSecurityContext().GetNamespaceOptions().GetUsernsOptions()
 			sandbox.NetNS, err = c.setupNetnsWithinUserns(netnsMountDir, usernsOpts)

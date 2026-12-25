@@ -19,6 +19,7 @@ package podsandbox
 import (
 	"testing"
 
+	hcsshimannotations "github.com/Microsoft/hcsshim/pkg/annotations"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
 	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
@@ -27,6 +28,7 @@ import (
 	"github.com/containerd/containerd/v2/internal/cri/annotations"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	"github.com/containerd/containerd/v2/internal/cri/opts"
+	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
 )
 
 func getRunPodSandboxTestData(criCfg criconfig.Config) (*runtime.PodSandboxConfig, *imagespec.ImageConfig, func(*testing.T, string, *runtimespec.Spec)) {
@@ -109,4 +111,39 @@ func TestSandboxWindowsNetworkNamespace(t *testing.T) {
 	assert.NotNil(t, spec.Windows)
 	assert.NotNil(t, spec.Windows.Network)
 	assert.Equal(t, nsPath, spec.Windows.Network.NetworkNamespace)
+}
+
+func TestSandboxWindowsReadyOnCreateAnnotation(t *testing.T) {
+	for _, testCase := range []struct {
+		name     string
+		nsPath   string
+		created  bool
+		allowRaw bool
+		want     string
+	}{
+		{name: "resolved decision without passthrough", nsPath: "test-cni", created: true, want: "true"},
+		{name: "unconfirmed passthrough", nsPath: "test-cni", allowRaw: true},
+		{name: "host network passthrough", allowRaw: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			c := newControllerService()
+			config, imageConfig, _ := getRunPodSandboxTestData(c.config)
+			config.Annotations[hcsshimannotations.WCOWReadyOnCreate] = "true"
+			var passthrough []string
+			if testCase.allowRaw {
+				passthrough = []string{hcsshimannotations.WCOWReadyOnCreate}
+			}
+			spec, err := c.sandboxContainerSpec("test-id", config, imageConfig, testCase.nsPath, "", passthrough)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if testCase.allowRaw {
+				assert.Equal(t, "true", spec.Annotations[hcsshimannotations.WCOWReadyOnCreate])
+			}
+			setWindowsReadyOnCreateAnnotation(spec, sandboxstore.Metadata{NetNSPath: testCase.nsPath, WindowsReadyOnCreate: testCase.created})
+			value, present := spec.Annotations[hcsshimannotations.WCOWReadyOnCreate]
+			assert.Equal(t, testCase.want != "", present)
+			assert.Equal(t, testCase.want, value)
+		})
+	}
 }

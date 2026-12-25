@@ -42,6 +42,11 @@ func (c *criService) bringUpLoopback(netns string) error {
 	return nil
 }
 
+func createSandboxNetNS(baseDir string, _ *runtime.PodSandboxConfig) (*netns.NetNS, bool, error) {
+	namespace, err := netns.NewNetNS(baseDir)
+	return namespace, false, err
+}
+
 func (c *criService) setupNetnsWithinUserns(netnsMountDir string, opt *runtime.UserNamespace) (*netns.NetNS, error) {
 	if opt.GetMode() != runtime.NamespaceMode_POD {
 		return nil, errors.New("required pod-level user namespace setting")
