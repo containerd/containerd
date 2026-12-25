@@ -34,6 +34,9 @@ ifeq ($(GOARCH),amd64)
 	TESTFLAGS_RACE= -race
 endif
 
-FAULT_TEST_PACKAGE := $(filter-out ${SKIPTESTS},${PKG}/integration/chaos/fault)
-test coverage: PACKAGES += $(FAULT_TEST_PACKAGE)
-root-test root-coverage: TEST_REQUIRES_ROOT_PACKAGES += $(FAULT_TEST_PACKAGE)
+CHAOS_TEST_PACKAGES := $(filter-out ${SKIPTESTS}, \
+	${PKG}/integration/chaos/fault \
+	${PKG}/integration/chaos/node \
+	${PKG}/integration/chaos/podworker)
+test coverage: PACKAGES += $(CHAOS_TEST_PACKAGES)
+root-test root-coverage: TEST_REQUIRES_ROOT_PACKAGES += $(filter %/fault,$(CHAOS_TEST_PACKAGES))
