@@ -145,7 +145,7 @@ func chown(ctx context.Context, idMap userns.IDMap, seenHardlinks map[inode]stru
 		}
 		stat := info.Sys().(*syscall.Stat_t)
 		if info.Mode().IsRegular() && stat.Nlink > 1 {
-			key := inode{dev: uint64(stat.Dev), ino: stat.Ino}
+			key := inode{dev: uint64(stat.Dev), ino: stat.Ino} //nolint:unconvert // Dev is not uint64 on all platforms
 			if _, ok := seenHardlinks[key]; ok {
 				return nil
 			}
