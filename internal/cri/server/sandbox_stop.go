@@ -26,6 +26,7 @@ import (
 	"github.com/containerd/log"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
+	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
 	"github.com/containerd/errdefs"
 )
@@ -135,6 +136,24 @@ func (c *criService) stopPodSandbox(ctx context.Context, sandbox sandboxstore.Sa
 	err = c.cleanupImageMounts(ctx, id)
 	if err != nil {
 		return fmt.Errorf("failed to cleanup image mounts for sandbox %q: %w", id, err)
+	}
+
+	// CRI requires StopPodSandbox to stop every process of the sandbox and to
+	// reclaim its network resources. At this point the containers are stopped and
+	// the network namespace is removed. A stopped sandbox is never started again,
+	// so its shim does not have anything left to manage.
+	//
+	// RemovePodSandbox may not be called for a long time: kubelet normally keeps
+	// the latest sandbox of a completed pod until the pod is deleted. Shut the
+	// sandbox down eagerly here. The shutdown does not depend on the sandbox
+	// state, which lets the next StopPodSandbox retry a failed ShutdownSandbox.
+	//
+	// TODO: drop the condition once podsandbox/ is removed. Its shim exits when
+	// the pause container stops. Its Shutdown deletes the pause container.
+	if sandbox.Sandboxer != string(criconfig.ModePodSandbox) {
+		if err := c.sandboxService.ShutdownSandbox(ctx, sandbox.Sandboxer, id); err != nil && !errdefs.IsNotFound(err) {
+			return fmt.Errorf("failed to shutdown sandbox %q: %w", id, err)
+		}
 	}
 	return nil
 }

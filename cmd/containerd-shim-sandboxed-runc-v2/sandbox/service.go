@@ -375,10 +375,10 @@ func (s *Service) PingSandbox(ctx context.Context, r *api.PingRequest) (*api.Pin
 }
 
 // ShutdownSandbox stops the sandbox if needed, forgets it and ends the shim.
-// The containers of the pod are gone by then: CRI removes them before it
-// removes the pod. Shutting down twice, or a shim that hosts no sandbox (its
-// creation failed), is fine; a request for another sandbox than the hosted
-// one is NotFound and leaves it running.
+// CRI stops the containers of the pod before it calls ShutdownSandbox.
+// Shutting down twice, or a shim that hosts no sandbox (its creation failed),
+// is fine; a request for another sandbox than the hosted one is NotFound and
+// leaves it running.
 func (s *Service) ShutdownSandbox(ctx context.Context, r *api.ShutdownSandboxRequest) (*api.ShutdownSandboxResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

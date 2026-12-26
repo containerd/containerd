@@ -115,6 +115,10 @@ sequenceDiagram
     containerd->>containerd: SandboxController.Stop
     containerd->>shim: SandboxService.StopSandbox
     shim-->>containerd: OK
+    containerd->>containerd: Teardown pod network
+    containerd->>containerd: SandboxController.Shutdown
+    containerd->>shim: SandboxService.ShutdownSandbox
+    shim-->>containerd: OK (the shim exits)
     containerd-->>kubelet: OK
 
     Note over kubelet,shim: RemovePodSandbox
@@ -305,10 +309,15 @@ apply to every shim. Returning the `/etc` files and `/dev/shm` is optional. CRI 
 - When `CreateSandbox` fails, the shim releases everything it created. CRI tears down the pod network.
 - When `CreateSandbox` or `StartSandbox` fails, the `shim` controller calls `ShutdownSandbox` and deletes the shim.
 - `StopPodSandbox`: CRI stops the containers, calls `StopSandbox`, then runs the CNI teardown and removes the network
-  namespace. The shim releases the namespaces, files and mounts of the sandbox in `StopSandbox`.
-- CRI skips `StopSandbox` for a sandbox that it has marked as not ready, and can call it more than once. `ShutdownSandbox`
-  releases everything that the sandbox still holds.
-- `RemovePodSandbox`: CRI runs the stop sequence, removes the containers, then calls `ShutdownSandbox`.
+  namespace. The shim releases the namespaces, files and mounts of the sandbox in `StopSandbox`. CRI then calls
+  `ShutdownSandbox`. A stopped pod can stay on the node for a long time before `RemovePodSandbox`.
+- `StopSandbox` and `ShutdownSandbox` must be idempotent. Like `StopPodSandbox` and `RemovePodSandbox` in CRI, they can be
+  called more than once for the same sandbox, for example to retry a failed call. A repeated call releases what is left
+  and succeeds if there is nothing to release.
+- CRI skips `StopSandbox` for a sandbox that it has marked as not ready. `ShutdownSandbox` releases everything that the
+  sandbox still holds.
+- `RemovePodSandbox`: CRI runs the stop sequence, removes the containers, then calls `ShutdownSandbox` again. The
+  repeated call does not reach a shim that has exited. The container records can outlive the shim.
 - Only `ShutdownSandbox` ends the shim. The shim keeps running after `TaskService.Shutdown`, which containerd calls after
   it deletes each task.
 - When the shim is gone, containerd runs the [`delete`](runtime-v2.md#delete) subcommand of the shim binary to

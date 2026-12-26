@@ -85,11 +85,12 @@ func (c *criService) UpdatePodSandboxResources(ctx context.Context, r *runtime.U
 	// TODO: include "config" when the shim advertises
 	// CAPABILITY_SANDBOX_CONFIG.
 	if err := c.sandboxService.UpdateSandbox(ctx, sandboxInfo.Sandboxer, sandboxInfo.ID, sandboxInfo, "extensions"); err != nil {
-		// Tolerate these errors for older sandbox controllers that may not support this yet.
-		if !errdefs.IsNotImplemented(err) {
+		// Older sandbox controllers may not support this yet. A stopped sandbox
+		// does not have a shim to update.
+		if !errdefs.IsNotImplemented(err) && !errdefs.IsNotFound(err) {
 			return nil, fmt.Errorf("failed to update sandbox controller: %w", err)
 		}
-		log.G(ctx).Tracef("sandbox controller %q does not implement Update endpoint", sandboxInfo.Sandboxer)
+		log.G(ctx).WithError(err).Tracef("sandbox controller %q did not update sandbox %q", sandboxInfo.Sandboxer, sandboxInfo.ID)
 	}
 
 	err = c.nri.PostUpdatePodSandboxResources(ctx, &sandbox)

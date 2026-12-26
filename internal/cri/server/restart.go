@@ -513,6 +513,9 @@ func cleanupOrphanedIDDirs(ctx context.Context, live map[string]struct{}, base s
 	return nil
 }
 
+// createContainerIO creates the IO of a recovered container that is not started.
+// It returns nil if the sandbox is not ready, because the container cannot be
+// started then.
 func (c *criService) createContainerIO(containerID, sandboxID string, config *runtime.ContainerConfig) (*cio.ContainerIO, error) {
 	if config == nil {
 		return nil, errors.New("ContainerConfig must not be nil when creating container IO")
@@ -520,6 +523,10 @@ func (c *criService) createContainerIO(containerID, sandboxID string, config *ru
 	sb, err := c.sandboxStore.Get(sandboxID)
 	if err != nil {
 		return nil, fmt.Errorf("an error occurred when try to find sandbox %q: %w", sandboxID, err)
+	}
+	if sb.Status.Get().State == sandboxstore.StateNotReady {
+		// Streaming IO needs the address of the shim, which has exited.
+		return nil, nil
 	}
 	ociRuntime, err := c.config.GetSandboxRuntime(sb.Config, sb.Metadata.RuntimeHandler)
 	if err != nil {

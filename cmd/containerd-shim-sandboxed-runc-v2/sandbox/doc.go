@@ -99,8 +99,8 @@
 // One shim process serves one pod: its sandbox and, through the wrapped task
 // service of containerd-shim-runc-v2 (task.go in package main), the runc tasks
 // of its containers. StopSandbox releases what the sandbox holds and
-// ShutdownSandbox ends the shim; CRI stops and removes the containers of a
-// pod before either. Everything the shim creates lives at fixed paths, under
+// ShutdownSandbox ends the shim. When a pod stops, CRI stops its containers and
+// then calls both. Everything the shim creates lives at fixed paths, under
 // its bundle except for the rootfs of the setup container, so Cleanup needs
 // no state and runs the same way on create failure, on stop and from "shim
 // delete".

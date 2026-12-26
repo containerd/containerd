@@ -34,6 +34,7 @@ import (
 	apitypes "github.com/containerd/containerd/api/types"
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/sandbox"
+	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
 )
 
@@ -395,6 +396,29 @@ func TestRecoverSandboxesInvalidRecords(t *testing.T) {
 	for _, record := range records {
 		assert.Contains(t, live, record.ID)
 	}
+}
+
+func TestCreateContainerIOWithoutShim(t *testing.T) {
+	c := newTestCRIService()
+	c.config.Runtimes = map[string]criconfig.Runtime{
+		"streaming": {IOType: criconfig.IOTypeStreaming},
+	}
+	for id, state := range map[string]sandboxstore.State{
+		"stopped": sandboxstore.StateNotReady,
+		"unknown": sandboxstore.StateUnknown,
+	} {
+		require.NoError(t, c.sandboxStore.Add(sandboxstore.NewSandbox(
+			sandboxstore.Metadata{ID: id, RuntimeHandler: "streaming"},
+			sandboxstore.Status{State: state},
+		)))
+	}
+
+	containerIO, err := c.createContainerIO("c1", "stopped", &runtime.ContainerConfig{})
+	require.NoError(t, err)
+	assert.Nil(t, containerIO)
+
+	_, err = c.createContainerIO("c2", "unknown", &runtime.ContainerConfig{})
+	require.ErrorContains(t, err, "address can not be empty")
 }
 
 func TestCleanupOrphanedIDDirs(t *testing.T) {
