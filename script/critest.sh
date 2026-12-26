@@ -40,10 +40,41 @@ BDIR="$(mktemp -d -p $PWD)"
 # that does the right thing.
 traverse_path "$BDIR"
 
+containerd_pid=""
+
+function stop_pid() {
+    local pid=$1
+    local state=""
+    kill "${pid}" 2>/dev/null || true
+    for _ in $(seq 1 50); do
+        state="$(awk -F') ' '{split($2, a, " "); print a[1]}' "/proc/${pid}/stat" 2>/dev/null || true)"
+        if [[ -z "${state}" || "${state}" == "Z" ]]; then
+            break
+        fi
+        sleep 0.1
+    done
+    if [[ -n "${state}" && "${state}" != "Z" ]]; then
+        kill -9 "${pid}" 2>/dev/null || true
+    fi
+    wait "${pid}" 2>/dev/null || true
+}
+
 function cleanup() {
     local status=$?
-    pkill containerd || true
-    if [[ $status -ne 0 ]]; then
+    if [[ -n "${containerd_pid}" ]] && kill -0 "${containerd_pid}" 2>/dev/null; then
+        # Stop and remove any leftover sandboxes while containerd is still up.
+        if [[ -S "${BDIR}/c.sock" ]]; then
+            timeout 30 crictl --runtime-endpoint "unix://${BDIR}/c.sock" rmp -fa >/dev/null 2>&1 || true
+        fi
+        stop_pid "${containerd_pid}"
+    fi
+    # Stop any shims still attached to this test containerd socket.
+    local shim_pid
+    while IFS= read -r shim_pid; do
+        [[ -n "${shim_pid}" ]] || continue
+        stop_pid "${shim_pid}"
+    done < <(ps -eo pid=,args= | awk -v self="$$" -v pat="-address ${BDIR}/c.sock" '$1 != self && $2 !~ /^(awk|ps)$/ && index($0, pat) > 0 { print $1 }')
+    if [[ $status -ne 0 ]] && [[ -f "$report_dir/containerd.log" ]]; then
         echo ::group::containerd logs
         if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
             # The whole log can be too large for GitHub to show, and the
@@ -55,7 +86,23 @@ function cleanup() {
         fi
         echo ::endgroup::
     fi
-    rm -rf ${BDIR}
+    if [[ -d "${BDIR}" ]]; then
+        # Unmount any leftover mounts under BDIR (deepest first, preserving stacked mounts).
+        local bdir_real unmount_failed=0
+        bdir_real="$(readlink -f "${BDIR}")"
+        while IFS= read -r target; do
+            [[ -n "${target}" ]] || continue
+            if ! umount "${target}" 2>/dev/null && ! umount -l "${target}" 2>/dev/null; then
+                if awk -v t="${target}" '$5 == t { found = 1 } END { exit !found }' /proc/self/mountinfo; then
+                    echo "failed to unmount ${target}; skipping removal of ${BDIR}" >&2
+                    unmount_failed=1
+                fi
+            fi
+        done < <(awk -v prefix="${bdir_real}/" 'index($5, prefix) == 1 { print $5 }' /proc/self/mountinfo | sort -r)
+        if [[ "${unmount_failed}" -eq 0 ]]; then
+            rm --one-file-system -rf "${BDIR}"
+        fi
+    fi
 }
 trap cleanup EXIT
 
@@ -153,6 +200,7 @@ ls /etc/cni/net.d
     --root ${BDIR}/root \
     --state ${BDIR}/state \
     --log-level debug &> "$report_dir/containerd.log" &
+containerd_pid=$!
 
 # Make sure containerd is ready before calling critest.
 for i in $(seq 1 10); do
