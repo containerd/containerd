@@ -50,14 +50,11 @@ func (c *criService) PodSandboxStatus(ctx context.Context, r *runtime.PodSandbox
 	)
 	cstatus, err := c.sandboxService.SandboxStatus(ctx, sandbox.Sandboxer, sandbox.ID, r.GetVerbose())
 	if err != nil {
-		// If the shim died unexpectedly (segfault etc.) let's set the state as
-		// NOTREADY and not just error out to make k8s and clients like crictl
-		// happy. If we get back ErrNotFound from controller.Status above while
-		// we're using the shim-mode controller, this is a decent indicator it
-		// exited unexpectedly. We can use the fact that we successfully retrieved
-		// the sandbox object from the store above to tell that this is true, otherwise
-		// if we followed the normal k8s convention of StopPodSandbox -> RemovePodSandbox,
-		// we wouldn't have that object in the store anymore.
+		// The shim controller returns ErrNotFound when the shim is gone. This is
+		// normal after StopPodSandbox, which ends the shim. It also happens when
+		// the shim died unexpectedly (segfault etc.). The sandbox is still in the
+		// store, so set the state as NOTREADY and do not error out, to make k8s and
+		// clients like crictl happy.
 		if !errdefs.IsNotFound(err) {
 			return nil, fmt.Errorf("failed to query controller status: %w", err)
 		}

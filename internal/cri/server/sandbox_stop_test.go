@@ -18,11 +18,15 @@ package server
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/containerd/errdefs"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/containerd/containerd/v2/core/sandbox"
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
 )
 
@@ -74,6 +78,84 @@ func TestWaitSandboxStop(t *testing.T) {
 			}
 			err := c.waitSandboxStop(ctx, sandbox)
 			assert.Equal(t, test.expectErr, err != nil, test.desc)
+		})
+	}
+}
+
+// stopRecorder records the calls that end a sandbox.
+type stopRecorder struct {
+	fakeSandboxService
+	calls       []string
+	shutdownErr error
+}
+
+func (s *stopRecorder) StopSandbox(context.Context, string, string, ...sandbox.StopOpt) error {
+	s.calls = append(s.calls, "stop")
+	return nil
+}
+
+func (s *stopRecorder) ShutdownSandbox(context.Context, string, string) error {
+	s.calls = append(s.calls, "shutdown")
+	return s.shutdownErr
+}
+
+func TestStopPodSandboxShutdown(t *testing.T) {
+	errShutdown := errors.New("shutdown failed")
+
+	for _, test := range []struct {
+		desc        string
+		sandboxer   string
+		state       sandboxstore.State
+		shutdownErr error
+		calls       []string
+		err         error
+	}{
+		{
+			desc:      "shuts down a ready sandbox after the stop",
+			sandboxer: "shim",
+			state:     sandboxstore.StateReady,
+			calls:     []string{"stop", "shutdown"},
+		},
+		{
+			desc:      "shuts down a sandbox that is already stopped",
+			sandboxer: "shim",
+			state:     sandboxstore.StateNotReady,
+			calls:     []string{"shutdown"},
+		},
+		{
+			desc:        "ignores a sandbox that is already shut down",
+			sandboxer:   "shim",
+			state:       sandboxstore.StateNotReady,
+			shutdownErr: errdefs.ErrNotFound,
+			calls:       []string{"shutdown"},
+		},
+		{
+			desc:        "returns a shutdown error",
+			sandboxer:   "shim",
+			state:       sandboxstore.StateNotReady,
+			shutdownErr: errShutdown,
+			calls:       []string{"shutdown"},
+			err:         errShutdown,
+		},
+		{
+			desc:      "does not shut down a pause container sandbox",
+			sandboxer: "podsandbox",
+			state:     sandboxstore.StateReady,
+			calls:     []string{"stop"},
+		},
+	} {
+		t.Run(test.desc, func(t *testing.T) {
+			sb := sandboxstore.NewSandbox(
+				sandboxstore.Metadata{ID: "test-id"},
+				sandboxstore.Status{State: test.state},
+			)
+			sb.Sandboxer = test.sandboxer
+			svc := &stopRecorder{shutdownErr: test.shutdownErr}
+			c := newTestCRIService()
+			c.sandboxService = svc
+
+			require.ErrorIs(t, c.stopPodSandbox(t.Context(), sb), test.err)
+			assert.Equal(t, test.calls, svc.calls)
 		})
 	}
 }
