@@ -498,6 +498,22 @@ func TestInitExit(t *testing.T) {
 	assert.Equal(t, 128+int(unix.SIGKILL), exit.Status)
 }
 
+func TestDelete(t *testing.T) {
+	ctx, bundle, pins, c := newInit(t)
+	startInit(ctx, t, c)
+
+	require.NoError(t, Delete(ctx, bundle, c.id))
+	r := *c.runtime
+	r.Log = ""
+	_, err := r.State(ctx, c.id)
+	require.Error(t, err, "the setup runc container is deleted")
+	<-c.exited
+	assertNoMountsUnder(t, bundle)
+	assert.NoFileExists(t, pins.PID)
+	assert.NoDirExists(t, filepath.Join(bundle, runcDir))
+	assert.NoDirExists(t, rootfsPath(bundle))
+}
+
 // inNamespace runs fn on a thread that entered the namespace pinned at pin
 // and returns what it reads. The thread is locked and discarded afterwards.
 func inNamespace(t *testing.T, pin string, nsType int, fn func() (string, error)) string {

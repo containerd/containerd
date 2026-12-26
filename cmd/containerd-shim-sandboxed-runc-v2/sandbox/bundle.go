@@ -26,13 +26,17 @@ import (
 	"os"
 	"path/filepath"
 
+	gorunc "github.com/containerd/go-runc"
 	"github.com/moby/sys/mountinfo"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 
 	"github.com/containerd/containerd/api/types"
+	"github.com/containerd/containerd/v2/cmd/containerd-shim-runc-v2/process"
+	"github.com/containerd/containerd/v2/cmd/containerd-shim-runc-v2/runc"
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/internal/cri/sandboxfiles"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
 )
 
 // Everything the sandbox creates lives at fixed paths (see the package doc),
@@ -114,6 +118,39 @@ func copyFile(root *os.Root, src, name string) error {
 	return root.WriteFile(name, b, 0o644)
 }
 
+// Delete cleans up a sandbox bundle during "shim delete". If the setup runc
+// container bundle still exists, it force-deletes the container before calling
+// Cleanup.
+func Delete(ctx context.Context, bundle, id string) error {
+	root, err := os.OpenRoot(bundle)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return os.RemoveAll(rootfsPath(bundle))
+		}
+		return fmt.Errorf("failed to open the bundle: %w", err)
+	}
+	fi, err := root.Lstat(runcDir)
+	root.Close()
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("failed to check %s: %w", runcDir, err)
+	}
+	if err == nil && fi.IsDir() {
+		ns, err := namespaces.NamespaceRequired(ctx)
+		if err != nil {
+			return err
+		}
+		opts, err := runc.ReadOptions(bundle)
+		if err != nil {
+			return fmt.Errorf("failed to read the runc options: %w", err)
+		}
+		r := process.NewRunc(opts.GetRoot(), filepath.Join(bundle, runcDir), ns, opts.GetBinaryName(), opts.GetSystemdCgroup())
+		if err := r.Delete(ctx, id, &gorunc.DeleteOpts{Force: true}); err != nil {
+			return fmt.Errorf("failed to remove sandbox runc container: %w", err)
+		}
+	}
+	return Cleanup(ctx, bundle)
+}
+
 // Cleanup removes everything the sandbox shim created under bundle: it
 // unmounts the mounts at their fixed paths (the namespace pins and the shm
 // tmpfs) and removes the pin, container and shared files. A mount that is
@@ -121,9 +158,8 @@ func copyFile(root *os.Root, src, name string) error {
 // would leak.
 // It is idempotent and does not rely on any state, so it serves create
 // failure, StopSandbox and "shim delete" alike; a mount left behind would
-// keep containerd from deleting the bundle. initProcess.stop, or the runc
-// task cleanup of "shim delete", deletes the setup runc container through
-// runc.
+// keep containerd from deleting the bundle. initProcess.stop, or Delete during
+// "shim delete", deletes the setup runc container through runc.
 func Cleanup(ctx context.Context, bundle string) error {
 	root, err := os.OpenRoot(bundle)
 	if err != nil {
