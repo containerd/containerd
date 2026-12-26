@@ -324,6 +324,9 @@ func (s *snapshotter) createSnapshot(ctx context.Context, key, parent string, re
 		}
 		rerr error
 	)
+	if v, ok := base.Labels[snapshots.LabelSnapshotAllowStaged]; ok {
+		bopts = append(bopts, snapshots.WithLabels(map[string]string{snapshots.LabelSnapshotAllowStaged: v}))
+	}
 
 	if err := update(ctx, s.db, func(tx *bolt.Tx) error {
 		bkt, err := createSnapshotterBucket(tx, ns, s.name)
