@@ -80,14 +80,20 @@ var restoredAttachments = &types.SandboxAttachments{
 	LinuxNamespaces: []*types.LinuxNamespace{{Type: "ipc", Scope: types.LinuxNamespace_SCOPE_SANDBOX, Path: "/ns/ipc"}},
 }
 
-// fakeControllerClient records the create, checkpoint and restore requests.
+// fakeControllerClient records the requests of the methods it implements.
 // Calling any other method panics on the nil embedded client.
 type fakeControllerClient struct {
 	api.ControllerClient
 	create     *api.ControllerCreateRequest
 	checkpoint *api.ControllerCheckpointRequest
 	restore    *api.ControllerRestoreRequest
+	update     *api.ControllerUpdateRequest
 	err        error
+}
+
+func (f *fakeControllerClient) Update(_ context.Context, req *api.ControllerUpdateRequest, _ ...grpc.CallOption) (*api.ControllerUpdateResponse, error) {
+	f.update = req
+	return &api.ControllerUpdateResponse{}, f.err
 }
 
 func (f *fakeControllerClient) Create(_ context.Context, req *api.ControllerCreateRequest, _ ...grpc.CallOption) (*api.ControllerCreateResponse, error) {
@@ -136,6 +142,22 @@ func TestCreateNetNSPath(t *testing.T) {
 
 	require.NoError(t, c.Create(context.Background(), sandbox.Sandbox{ID: "sb"}))
 	assert.Empty(t, client.create.GetNetnsPath())
+}
+
+func TestUpdate(t *testing.T) {
+	client := &fakeControllerClient{}
+	c := NewSandboxController(client, "remote")
+
+	require.NoError(t, c.Update(context.Background(), "sb", sandbox.Sandbox{ID: "sb"}, "extensions"))
+	assert.Equal(t, "sb", client.update.GetSandboxID())
+	assert.Equal(t, "remote", client.update.GetSandboxer())
+	assert.Equal(t, "sb", client.update.GetSandbox().GetSandboxID())
+	assert.Equal(t, []string{"extensions"}, client.update.GetFields())
+
+	// CRI tolerates this error from controllers that do not support Update.
+	client.err = status.Error(codes.Unimplemented, "not implemented")
+	err := c.Update(context.Background(), "sb", sandbox.Sandbox{ID: "sb"}, "extensions")
+	require.ErrorIs(t, err, errdefs.ErrNotImplemented)
 }
 
 func TestCheckpoint(t *testing.T) {

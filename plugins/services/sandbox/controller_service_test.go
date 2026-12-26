@@ -42,6 +42,7 @@ import (
 type stubController struct {
 	lastCreateSandbox sandbox.Sandbox
 	lastCreateOpts    sandbox.CreateOptions
+	lastPlatformID    string
 	lastStopID        string
 	lastWaitID        string
 	lastStatusID      string
@@ -59,6 +60,7 @@ type stubController struct {
 	checkpointErr      error
 	restoreErr         error
 
+	platformErr error
 	createErr   error
 	startErr    error
 	stopErr     error
@@ -103,8 +105,18 @@ func (s *stubController) Start(_ context.Context, id string) (sandbox.Controller
 	}, nil
 }
 
-func (s *stubController) Platform(_ context.Context, _ string) (imagespec.Platform, error) {
-	return imagespec.Platform{OS: "linux", Architecture: "amd64"}, nil
+func (s *stubController) Platform(_ context.Context, id string) (imagespec.Platform, error) {
+	s.lastPlatformID = id
+	if s.platformErr != nil {
+		return imagespec.Platform{}, s.platformErr
+	}
+	return imagespec.Platform{
+		OS:           "windows",
+		Architecture: "arm64",
+		Variant:      "v8",
+		OSVersion:    "10.0.20348",
+		OSFeatures:   []string{"win32k"},
+	}, nil
 }
 
 func (s *stubController) Stop(_ context.Context, id string, _ ...sandbox.StopOpt) error {
@@ -330,6 +342,35 @@ func TestStart(t *testing.T) {
 		assert.Equal(t, "ttrpc+unix:///run/sb-1.sock", resp.GetAddress())
 		assert.Equal(t, uint32(3), resp.GetVersion())
 		assert.Equal(t, "spec", resp.GetSpec().GetTypeUrl())
+	})
+}
+
+func TestPlatform(t *testing.T) {
+	t.Run("returns platform fields from controller", func(t *testing.T) {
+		svc, ctrl := newTestService(t)
+
+		resp, err := svc.Platform(nsCtx(), &api.ControllerPlatformRequest{
+			SandboxID: "sb-1",
+			Sandboxer: "test",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "sb-1", ctrl.lastPlatformID)
+		assert.Equal(t, "windows", resp.GetPlatform().GetOS())
+		assert.Equal(t, "arm64", resp.GetPlatform().GetArchitecture())
+		assert.Equal(t, "v8", resp.GetPlatform().GetVariant())
+		assert.Equal(t, "10.0.20348", resp.GetPlatform().GetOsVersion())
+		assert.Equal(t, []string{"win32k"}, resp.GetPlatform().GetOsFeatures())
+	})
+
+	t.Run("propagates controller error", func(t *testing.T) {
+		svc, ctrl := newTestService(t)
+		ctrl.platformErr = errdefs.ErrNotFound
+
+		_, err := svc.Platform(nsCtx(), &api.ControllerPlatformRequest{
+			SandboxID: "sb-1",
+			Sandboxer: "test",
+		})
+		assert.Equal(t, codes.NotFound, status.Code(err))
 	})
 }
 
