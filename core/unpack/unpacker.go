@@ -539,7 +539,7 @@ func (u *Unpacker) unpack(
 				if errdefs.IsAlreadyExists(err) {
 					if snInfo, err := sn.Stat(ctx, chainID); err != nil {
 						if !errdefs.IsNotFound(err) {
-							return nil, fmt.Errorf("failed to stat snapshot %s: %w", chainID, err)
+							return nil, fmt.Errorf("failed to stat snapshot %s: %w", chainID, redactError(ctx, err))
 						}
 						// Try again, this should be rare, log it
 						log.G(ctx).WithField("key", key).WithField("chainid", chainID).Debug("extraction snapshot already exists, chain id not found")
@@ -549,14 +549,14 @@ func (u *Unpacker) unpack(
 						return nil, nil
 					}
 				} else {
-					return nil, fmt.Errorf("failed to prepare extraction snapshot %q: %w", key, err)
+					return nil, fmt.Errorf("failed to prepare extraction snapshot %q: %w", key, redactError(ctx, err))
 				}
 			} else {
 				break
 			}
 		}
 		if err != nil {
-			return nil, fmt.Errorf("unable to prepare extraction snapshot: %w", err)
+			return nil, fmt.Errorf("unable to prepare extraction snapshot: %w", redactError(ctx, err))
 		}
 
 		if isStaged(mounts) {
@@ -591,7 +591,7 @@ func (u *Unpacker) unpack(
 				if errdefs.IsAlreadyExists(err) {
 					return nil
 				}
-				return fmt.Errorf("failed to commit snapshot %s: %w", key, err)
+				return fmt.Errorf("failed to commit snapshot %s: %w", key, redactError(ctx, err))
 			}
 
 			if staged {
@@ -674,7 +674,7 @@ func (u *Unpacker) unpack(
 			diff, err := a.Apply(ctx, desc, mounts, unpack.ApplyOpts...)
 			if err != nil {
 				cleanup.Do(ctx, abort)
-				status.err = fmt.Errorf("failed to extract layer (%s %s) to %s as %q: %w", desc.MediaType, desc.Digest, unpack.SnapshotterKey, key, err)
+				status.err = fmt.Errorf("failed to extract layer (%s %s) to %s as %q: %w", desc.MediaType, desc.Digest, unpack.SnapshotterKey, key, redactError(ctx, err))
 				resCh <- status
 				return
 			}
