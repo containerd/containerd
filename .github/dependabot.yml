@@ -6,18 +6,19 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 10
     groups:
-      golang-x:
-        patterns:
-          - "golang.org/x/*"
+      # A dependency joins the first group it matches, so keep go-deps last.
       k8s:
         patterns:
           - "k8s.io/*"
-      moby-sys:
+      containerd:
         patterns:
-          - "github.com/moby/sys/*"
-      otel:
+          - "github.com/containerd/*"
+      go-deps:
         patterns:
-          - "go.opentelemetry.io/*"
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
     cooldown:
       default-days: 7
   - package-ecosystem: "github-actions"
@@ -28,9 +29,6 @@ updates:
     cooldown:
       default-days: 7
     groups:
-      codeql-actions:
+      github-actions:
         patterns:
-          - "github/codeql-action/*"
-      docker-actions:
-        patterns:
-          - "docker/*"
+          - "*"
