@@ -28,6 +28,7 @@ import (
 	"github.com/containerd/typeurl/v2"
 
 	"github.com/containerd/containerd/api/types"
+	"github.com/containerd/containerd/v2/internal/cri/systemd"
 	"github.com/containerd/containerd/v2/pkg/protobuf"
 )
 
@@ -39,9 +40,13 @@ func (c *Controller) Metrics(ctx context.Context, sandboxID string) (*types.Metr
 		return nil, fmt.Errorf("sandbox %q not found: %w", sandboxID, errdefs.ErrNotFound)
 	}
 
-	cgroupPath := sb.Metadata.Config.GetLinux().GetCgroupParent()
-	if cgroupPath == "" {
+	cgroupParent := sb.Metadata.Config.GetLinux().GetCgroupParent()
+	if cgroupParent == "" {
 		return nil, fmt.Errorf("sandbox %q has no cgroup parent", sandboxID)
+	}
+	cgroupPath, err := systemd.CgroupPath(cgroupParent)
+	if err != nil {
+		return nil, err
 	}
 
 	var (

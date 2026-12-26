@@ -40,6 +40,7 @@ import (
 	"github.com/moby/sys/userns"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
+	"github.com/containerd/containerd/v2/internal/cri/systemd"
 	"github.com/containerd/containerd/v2/pkg/protobuf"
 	"github.com/containerd/containerd/v2/pkg/shutdown"
 	"github.com/containerd/containerd/v2/pkg/sys/reaper"
@@ -417,14 +418,18 @@ func (s *Service) SandboxMetrics(ctx context.Context, r *api.SandboxMetricsReque
 	if cgroupParent == "" {
 		return nil, errgrpc.ToGRPCf(errdefs.ErrNotFound, "sandbox %q has no cgroup parent", id)
 	}
-	cg, err := cgroupsv2.Load(cgroupParent)
+	cgroupPath, err := systemd.CgroupPath(cgroupParent)
 	if err != nil {
-		return nil, errgrpc.ToGRPCf(err, "failed to load sandbox cgroup %q", cgroupParent)
+		return nil, errgrpc.ToGRPCf(err, "failed to resolve sandbox cgroup %q", cgroupParent)
+	}
+	cg, err := cgroupsv2.Load(cgroupPath)
+	if err != nil {
+		return nil, errgrpc.ToGRPCf(err, "failed to load sandbox cgroup %q", cgroupPath)
 	}
 	ts := time.Now()
 	stats, err := cg.StatFiltered(cgroupsv2.StatCPU | cgroupsv2.StatMemory)
 	if err != nil {
-		return nil, errgrpc.ToGRPCf(err, "failed to read sandbox cgroup %q", cgroupParent)
+		return nil, errgrpc.ToGRPCf(err, "failed to read sandbox cgroup %q", cgroupPath)
 	}
 	data, err := typeurl.MarshalAnyToProto(stats)
 	if err != nil {
