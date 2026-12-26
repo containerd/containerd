@@ -381,10 +381,16 @@ type unpackStatus struct {
 	startAt time.Time
 }
 
-// layerSnapshotLabels filters out containerd.io/snapshot/uidmapping and
-// .../gidmapping annotations from the (untrusted) image manifest to prevent
-// snapshotters from incorrectly chowning the extracted layer to the supplied
-// mapped host uid/gid.
+// layerSnapshotLabels filters out containerd.io/snapshot/uidmapping,
+// .../gidmapping and .../max-size annotations from the (untrusted) image
+// manifest. The id-mapping labels drive a host-side chown of the extracted
+// layer in the snapshotter's Prepare. The max-size label is a host
+// resource-allocation hint for the snapshotter's writable layer: an image
+// that carries it can grow the writable layer image beyond what the node
+// operator configured (see the erofs block-mode snapshotter) or starve its
+// own unpack. Both are decisions for the node, not for image content: the
+// sanctioned way to size a container rootfs is the
+// containerd.io/snapshot/max-size annotation on the CRI container config.
 func layerSnapshotLabels(annotations map[string]string) map[string]string {
 	labels := snapshots.FilterInheritedLabels(annotations)
 	if labels == nil {
@@ -392,6 +398,7 @@ func layerSnapshotLabels(annotations map[string]string) map[string]string {
 	}
 	delete(labels, snapshots.LabelSnapshotUIDMapping)
 	delete(labels, snapshots.LabelSnapshotGIDMapping)
+	delete(labels, snapshots.LabelSnapshotMaxSize)
 	return labels
 }
 
