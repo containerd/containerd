@@ -28,9 +28,14 @@ import (
 // such as the snapshotter's state directory below the daemon root or the
 // bundle directory, which snapshotter and archive errors carry. Only a
 // token that begins with "/" at a message boundary is treated as a path, so
-// registry URLs, image digests and media types stay intact. Relative paths
-// and Windows-style paths are not matched: redaction is best-effort.
-var hostPathPattern = regexp.MustCompile("(^|[\\s\"'(\\[=<,])/[^\\s\"'`(){}\\[\\]:]+")
+// registry URLs, image digests and media types stay intact. Colons are
+// allowed between path segments ("lowerdir=/a/fs:/b/fs"-style mount
+// option lists) but a colon alone never starts a match, so "http://"
+// still does not match. Relative paths and Windows-style paths are not
+// matched, and paths that contain spaces or commas are only partially
+// redacted: redaction is best-effort, and no delimiter marks where such a
+// path ends.
+var hostPathPattern = regexp.MustCompile("(^|[\\s\"'(\\[=<,])/[^\\s\"'`(){}\\[\\]:,]+(?::/[^\\s\"'`(){}\\[\\]:,]+)*")
 
 // redactHostPaths returns msg with absolute filesystem paths replaced by a
 // placeholder. The final path segment is kept: it is either the name of the

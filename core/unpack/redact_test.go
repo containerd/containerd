@@ -72,6 +72,26 @@ func TestRedactHostPaths(t *testing.T) {
 			in:   "mount callback failed on /var/lib/containerd/tmpmounts/containerd-mount2149231010: mkparent /var/lib/containerd/tmpmounts/containerd-mount2149231010/SR_1_002_POC: not a directory",
 			want: "mount callback failed on [redacted]/containerd-mount2149231010: mkparent [redacted]/SR_1_002_POC: not a directory",
 		},
+		{
+			name: "colon-separated mount option lists",
+			in:   "mount source: \"overlay\", target: \"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/17/fs\", fstype: overlay, flags: 0, data: \"lowerdir=/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/17/fs:/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/18/fs,upperdir=/var/lib/containerd/x/fs,workdir=/var/lib/containerd/y/work\", err: no such device",
+			want: "mount source: \"overlay\", target: \"[redacted]/fs\", fstype: overlay, flags: 0, data: \"lowerdir=[redacted]/fs,upperdir=[redacted]/fs,workdir=[redacted]/work\", err: no such device",
+		},
+		{
+			// A colon alone must not start a match: that is what keeps URLs
+			// and host:port digests out of the redaction.
+			name: "URL with port preserved",
+			in:   "Get \"http://127.0.0.1:5000/v2/library/blobs/sha256:abc\": connection refused",
+			want: "Get \"http://127.0.0.1:5000/v2/library/blobs/sha256:abc\": connection refused",
+		},
+		{
+			// Documents the best-effort limitation: a daemon root containing
+			// spaces cannot be redacted completely, since no delimiter marks
+			// where such a path ends. The first slash-run is redacted.
+			name: "path containing spaces is partially redacted",
+			in:   "mkdir /srv/containerd state/io.containerd.snapshotter.v1.overlayfs/snapshots/new-123: permission denied",
+			want: "mkdir [redacted]/containerd state/io.containerd.snapshotter.v1.overlayfs/snapshots/new-123: permission denied",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := redactHostPaths(tc.in); got != tc.want {
