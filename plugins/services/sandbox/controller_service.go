@@ -27,12 +27,14 @@ import (
 
 	eventtypes "github.com/containerd/containerd/api/events"
 	api "github.com/containerd/containerd/api/services/sandbox/v1"
+	"github.com/containerd/containerd/api/types"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/errdefs/pkg/errgrpc"
 	"github.com/containerd/log"
 	"github.com/containerd/plugin"
 	"github.com/containerd/plugin/registry"
 	"github.com/containerd/typeurl/v2"
+	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/containerd/containerd/v2/core/events"
 	"github.com/containerd/containerd/v2/core/mount"
@@ -182,6 +184,21 @@ func (s *controllerService) Start(ctx context.Context, req *api.ControllerStartR
 		Spec:      typeurl.MarshalProto(inst.Spec), //nolint:staticcheck // deprecated, used by podsandbox/ and by controllers that return no attachments
 
 		Attachments: inst.Attachments,
+	}, nil
+}
+
+func (s *controllerService) Platform(ctx context.Context, req *api.ControllerPlatformRequest) (*api.ControllerPlatformResponse, error) {
+	log.G(ctx).WithField("req", req).Debug("sandbox platform")
+	ctrl, err := s.getController(req.Sandboxer)
+	if err != nil {
+		return nil, errgrpc.ToGRPC(err)
+	}
+	platform, err := ctrl.Platform(ctx, req.GetSandboxID())
+	if err != nil {
+		return &api.ControllerPlatformResponse{}, errgrpc.ToGRPC(err)
+	}
+	return &api.ControllerPlatformResponse{
+		Platform: types.OCIPlatformToProto([]imagespec.Platform{platform})[0],
 	}, nil
 }
 
