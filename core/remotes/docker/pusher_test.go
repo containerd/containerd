@@ -921,3 +921,247 @@ func TestPusherAuthorizeFailureUnblocksWrite(t *testing.T) {
 	}
 	require.NoError(t, w.Close())
 }
+
+// Close() before any Write() must release the upload request body, otherwise
+// the request (and its connection goroutines) leak.
+func TestPusherCloseBeforeWrite(t *testing.T) {
+	p, reg, _, done := samplePusher(t)
+	defer done()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	reg.uploadable = true
+	putSeen := make(chan struct{})
+	bodyDone := make(chan struct{})
+	reg.putHandlerFunc = func(w http.ResponseWriter, r *http.Request) bool {
+		close(putSeen)
+		_, _ = io.Copy(io.Discard, r.Body)
+		close(bodyDone)
+		w.WriteHeader(http.StatusBadRequest)
+		return true
+	}
+
+	ct := []byte("layer-content")
+	desc := ocispec.Descriptor{
+		MediaType: ocispec.MediaTypeImageLayer,
+		Digest:    digest.FromBytes(ct),
+		Size:      int64(len(ct)),
+	}
+
+	w, err := p.push(ctx, desc, remotes.MakeRefKey(ctx, desc), false)
+	require.NoError(t, err)
+
+	select {
+	case <-putSeen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("PUT request never reached the registry")
+	}
+
+	require.NoError(t, w.Close())
+
+	select {
+	case <-bodyDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upload request body was not closed by Close()")
+	}
+}
+
+// A pipe handed over after Close() must be closed, not left in pipeC. With
+// done closed and pipeC empty, both cases of the select in setPipe are ready
+// and Go picks one at random, so the loop covers the done case and the
+// re-check after the send.
+func TestPushWriterSetPipeAfterClose(t *testing.T) {
+	for range 100 {
+		pw := newPushWriter(nil, "ref", digest.FromString("x"), NewInMemoryTracker(), false)
+		require.NoError(t, pw.Close())
+
+		pr, pwr := io.Pipe()
+		defer pr.Close()
+		pw.setPipe(pwr)
+
+		readErr := make(chan error, 1)
+		go func() {
+			_, err := pr.Read(make([]byte, 1))
+			readErr <- err
+		}()
+		select {
+		case err := <-readErr:
+			require.ErrorIs(t, err, io.ErrClosedPipe)
+		case <-time.After(5 * time.Second):
+			t.Fatal("pipe handed to setPipe after Close() was not closed")
+		}
+		require.Empty(t, pw.pipeC)
+	}
+}
+
+func TestPushWriterConcurrentWriteClose(t *testing.T) {
+	for range 200 {
+		tracker := NewInMemoryTracker()
+		tracker.SetStatus("ref", Status{Status: content.Status{Ref: "ref"}})
+		pw := newPushWriter(nil, "ref", digest.FromString("x"), tracker, false)
+
+		pr, pwr := io.Pipe()
+		defer pr.Close()
+		pw.setPipe(pwr)
+
+		readErr := make(chan error, 1)
+		go func() {
+			_, err := io.Copy(io.Discard, pr)
+			readErr <- err
+		}()
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			pw.Write([]byte("x"))
+		}()
+		go func() {
+			defer wg.Done()
+			pw.Close()
+		}()
+		wg.Wait()
+
+		select {
+		case err := <-readErr:
+			// Close() closes the pipe cleanly (nil from io.Copy); Write()
+			// closes it with ErrClosedPipe when it loses the race.
+			if err != nil {
+				require.ErrorIs(t, err, io.ErrClosedPipe)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("upload pipe was left open after concurrent Write and Close")
+		}
+	}
+}
+
+func TestPushWriterReplacePipeAfterClose(t *testing.T) {
+	pw := newPushWriter(nil, "ref", digest.FromString("x"), NewInMemoryTracker(), false)
+	require.NoError(t, pw.Close())
+
+	pr, pwr := io.Pipe()
+	defer pr.Close()
+	require.ErrorIs(t, pw.replacePipe(pwr), io.ErrClosedPipe)
+
+	_, err := pr.Read(make([]byte, 1))
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+}
+
+func TestPushWriterCloseWithQueuedRetryPipe(t *testing.T) {
+	pw := newPushWriter(nil, "ref", digest.FromString("x"), NewInMemoryTracker(), false)
+
+	// First pipe is already taken by Write.
+	pr1, pwr1 := io.Pipe()
+	defer pr1.Close()
+	require.NoError(t, pw.replacePipe(pwr1))
+
+	// A retry queues a replacement that Write never picks up.
+	pr2, pwr2 := io.Pipe()
+	defer pr2.Close()
+	pw.setPipe(pwr2)
+
+	require.NoError(t, pw.Close())
+
+	readErr := make(chan error, 1)
+	go func() {
+		_, err := pr2.Read(make([]byte, 1))
+		readErr <- err
+	}()
+	select {
+	case err := <-readErr:
+		require.ErrorIs(t, err, io.ErrClosedPipe)
+	case <-time.After(5 * time.Second):
+		t.Fatal("queued retry pipe was not closed by Close()")
+	}
+	require.Empty(t, pw.pipeC)
+}
+
+func TestPushWriterConcurrentSetPipeClose(t *testing.T) {
+	for range 200 {
+		pw := newPushWriter(nil, "ref", digest.FromString("x"), NewInMemoryTracker(), false)
+
+		pr1, pwr1 := io.Pipe()
+		defer pr1.Close()
+		require.NoError(t, pw.replacePipe(pwr1))
+
+		pr2, pwr2 := io.Pipe()
+		defer pr2.Close()
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			pw.setPipe(pwr2)
+		}()
+		go func() {
+			defer wg.Done()
+			pw.Close()
+		}()
+
+		// p1 is already taken by Write, so p2 is never adopted and must
+		// always end up closed with ErrClosedPipe.
+		readErr := make(chan error, 1)
+		go func() {
+			_, err := pr2.Read(make([]byte, 1))
+			readErr <- err
+		}()
+		select {
+		case err := <-readErr:
+			require.ErrorIs(t, err, io.ErrClosedPipe)
+		case <-time.After(5 * time.Second):
+			t.Fatal("pipe sent concurrently with Close() was left open")
+		}
+		wg.Wait()
+	}
+}
+
+// setPipe, the first Write and Close all start together with nothing queued
+// yet. Whatever the order, the pipe must end up closed: by Close (clean EOF)
+// or at the handoff with io.ErrClosedPipe. A hang means a leaked request body.
+func TestPushWriterConcurrentSetPipeWriteClose(t *testing.T) {
+	for range 500 {
+		tracker := NewInMemoryTracker()
+		tracker.SetStatus("ref", Status{Status: content.Status{Ref: "ref"}})
+		pw := newPushWriter(nil, "ref", digest.FromString("x"), tracker, false)
+
+		pr, pwr := io.Pipe()
+		defer pr.Close()
+
+		readErr := make(chan error, 1)
+		go func() {
+			_, err := io.Copy(io.Discard, pr)
+			readErr <- err
+		}()
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			<-start
+			pw.setPipe(pwr)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _ = pw.Write([]byte("x"))
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = pw.Close()
+		}()
+		close(start)
+		wg.Wait()
+
+		select {
+		case err := <-readErr:
+			if err != nil {
+				require.ErrorIs(t, err, io.ErrClosedPipe)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("pipe was left open after concurrent setPipe, Write and Close")
+		}
+	}
+}
