@@ -612,7 +612,7 @@ func parseHostConfig(server string, baseDir string, config hostFileConfig) (host
 	)
 
 	if server != "" {
-		if !strings.HasPrefix(server, "http") {
+		if !strings.Contains(server, "://") {
 			server = "https://" + server
 		}
 		u, err := url.Parse(server)
