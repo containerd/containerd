@@ -30,6 +30,7 @@ import (
 	goruntime "runtime"
 	"slices"
 	"syscall"
+	"time"
 
 	"github.com/containerd/cgroups/v3"
 	cgroupsv2 "github.com/containerd/cgroups/v3/cgroup2"
@@ -275,23 +276,29 @@ func (m *manager) Start(ctx context.Context, opts *bootapi.BootstrapParams) (_ *
 	return &params, nil
 }
 
-// Stop is "shim delete". containerd runs it in a bundle once the shim that
-// served the bundle is gone: in the sandbox bundle, and in the bundle of every
-// container task that joined the shim. Stop does not tell the two apart and
-// runs both cleanups every time:
-//   - The runc task cleanup of containerd-shim-runc-v2 force-deletes the runc
-//     container of that id and detaches its rootfs. In a sandbox bundle that
-//     deletes the setup runc container, which a shared-PID pod or a failed
-//     setup leaves behind.
-//   - The sandbox cleanup unmounts the namespace pins and the shm tmpfs and
-//     removes the pod files. In a task bundle it does nothing.
+// Stop is "shim delete". containerd runs it in the bundle of a sandbox or a
+// container task once its shim is gone. Task bundles carry a "sandbox" file
+// and are delegated to the runc task manager; sandbox bundles are cleaned up
+// by sandbox.Delete.
 func (m *manager) Stop(ctx context.Context, id string) (shim.StopStatus, error) {
-	status, err := m.legacy.Stop(ctx, id)
-	cwd, cwdErr := os.Getwd()
-	if cwdErr != nil {
-		return status, errors.Join(err, cwdErr)
+	cwd, err := os.Getwd()
+	if err != nil {
+		return shim.StopStatus{}, fmt.Errorf("failed to get working directory: %w", err)
 	}
-	return status, errors.Join(err, sandbox.Cleanup(ctx, filepath.Join(filepath.Dir(cwd), id)))
+	bundle := filepath.Join(filepath.Dir(cwd), id)
+
+	// Task bundles carry a "sandbox" file; sandbox bundles do not.
+	sandboxFile := filepath.Join(bundle, "sandbox")
+	if _, err := os.Lstat(sandboxFile); err == nil {
+		return m.legacy.Stop(ctx, id)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return shim.StopStatus{}, fmt.Errorf("failed to stat %s: %w", sandboxFile, err)
+	}
+
+	if err := sandbox.Delete(ctx, bundle, id); err != nil {
+		return shim.StopStatus{}, fmt.Errorf("failed to delete sandbox %q: %w", id, err)
+	}
+	return shim.StopStatus{ExitedAt: time.Now()}, nil
 }
 
 // Info returns the runtime info of containerd-shim-runc-v2. CRI advertises
