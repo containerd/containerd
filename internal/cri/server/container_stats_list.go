@@ -87,20 +87,26 @@ func (c *criService) getMetricsHandler(ctx context.Context, sandboxID string) (m
 		return nil, fmt.Errorf("failed to find sandbox id %q: %w", sandboxID, err)
 	}
 
-	// Grab the platform that this containers sandbox advertises. Reason being, even if
-	// the host may be {insert platform}, if it virtualizes or emulates a different platform
-	// it will return stats in that format, and we need to handle the conversion logic based
-	// off of this info.
-	p, err := c.sandboxService.SandboxPlatform(ctx, sandbox.Sandboxer, sandboxID)
-	if err != nil {
-		return nil, err
-	}
-
 	ociRuntime, err := c.config.GetSandboxRuntime(sandbox.Config, sandbox.RuntimeHandler)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get runtimeHandler %q: %w", sandbox.RuntimeHandler, err)
 	}
 	snapshotter := c.RuntimeSnapshotter(ctx, ociRuntime)
+
+	// Grab the platform that this containers sandbox advertises. Reason being, even if
+	// the host may be {insert platform}, if it virtualizes or emulates a different platform
+	// it will return stats in that format, and we need to handle the conversion logic based
+	// off of this info.
+	p, err := c.sandboxService.SandboxPlatform(ctx, sandbox.Sandboxer, sandboxID)
+	if errdefs.IsNotFound(err) {
+		// The containers of a sandbox without a shim do not have tasks.
+		return func(meta containerstore.Metadata, _ *types.Metric) (containerStats, error) {
+			return containerStats{stats: c.baseContainerStats(meta, snapshotter)}, nil
+		}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 
 	switch p.OS {
 	case "windows":
@@ -313,11 +319,9 @@ func matchLabelSelector(selector, labels map[string]string) bool {
 	return true
 }
 
-func (c *criService) windowsContainerMetrics(
-	meta containerstore.Metadata,
-	stats *types.Metric,
-	snapshotter string,
-) (containerStats, error) {
+// baseContainerStats returns the stats that do not depend on the platform or on
+// a running task: the attributes and the usage of the writable layer.
+func (c *criService) baseContainerStats(meta containerstore.Metadata, snapshotter string) *runtime.ContainerStats {
 	var cs runtime.ContainerStats
 	var usedBytes, inodesUsed uint64
 	sn, err := c.GetSnapshot(meta.ID, snapshotter)
@@ -341,6 +345,15 @@ func (c *criService) windowsContainerMetrics(
 		Labels:      meta.Config.GetLabels(),
 		Annotations: meta.Config.GetAnnotations(),
 	}
+	return &cs
+}
+
+func (c *criService) windowsContainerMetrics(
+	meta containerstore.Metadata,
+	stats *types.Metric,
+	snapshotter string,
+) (containerStats, error) {
+	cs := c.baseContainerStats(meta, snapshotter)
 
 	if stats != nil {
 		s, err := typeurl.UnmarshalAny(stats.Data)
@@ -369,7 +382,7 @@ func (c *criService) windowsContainerMetrics(
 			}
 		}
 	}
-	return containerStats{&cs, 0}, nil
+	return containerStats{cs, 0}, nil
 }
 
 func (c *criService) linuxContainerMetrics(
@@ -377,32 +390,11 @@ func (c *criService) linuxContainerMetrics(
 	stats *types.Metric,
 	snapshotter string,
 ) (containerStats, error) {
-	var cs runtime.ContainerStats
-	var usedBytes, inodesUsed, pids uint64
-	sn, err := c.GetSnapshot(meta.ID, snapshotter)
-	// If snapshotstore doesn't have cached snapshot information
-	// set WritableLayer usage to zero
-	if err == nil {
-		usedBytes = sn.Size
-		inodesUsed = sn.Inodes
-	}
-	cs.WritableLayer = &runtime.FilesystemUsage{
-		Timestamp: sn.Timestamp,
-		FsId: &runtime.FilesystemIdentifier{
-			Mountpoint: c.imageFSPaths[snapshotter],
-		},
-		UsedBytes:  &runtime.UInt64Value{Value: usedBytes},
-		InodesUsed: &runtime.UInt64Value{Value: inodesUsed},
-	}
-	cs.Attributes = &runtime.ContainerAttributes{
-		Id:          meta.ID,
-		Metadata:    meta.Config.GetMetadata(),
-		Labels:      meta.Config.GetLabels(),
-		Annotations: meta.Config.GetAnnotations(),
-	}
+	var pids uint64
+	cs := c.baseContainerStats(meta, snapshotter)
 
 	if stats == nil {
-		return containerStats{&cs, pids}, nil
+		return containerStats{cs, pids}, nil
 	}
 
 	taskMetricsAny, err := typeurl.UnmarshalAny(stats.Data)
@@ -443,7 +435,7 @@ func (c *criService) linuxContainerMetrics(
 	// IO stats (only has PSI for cgroupv2)
 	cs.Io = c.ioContainerStats(metrics, protobuf.FromTimestamp(stats.Timestamp))
 
-	return containerStats{&cs, pids}, nil
+	return containerStats{cs, pids}, nil
 }
 
 // getWorkingSet calculates workingset memory from cgroup memory stats.
