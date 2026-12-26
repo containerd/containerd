@@ -19,10 +19,13 @@ package config
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"net"
 	"net/http"
 	"net/url"
@@ -111,14 +114,24 @@ type HostOptions struct {
 	// override use that host's client.
 	UpdateHostClient func(info HostClientInfo, client *http.Client) error
 	AuthorizerOpts   []docker.AuthorizerOpt
+	AuthCache        *docker.AuthCache
+	RequestHeaders   http.Header
+	// WrapTransport must not modify the underlying transport, which may be shared.
+	WrapTransport func(http.RoundTripper) http.RoundTripper
 }
 
 type hostTransportKey struct {
+	namespace      string
 	scheme         string // pre-fallback host.scheme
 	host           string
 	hasDialTimeout bool
 	dialTimeout    time.Duration
 	tls            string // host TLS file paths and skip_verify; empty if none
+}
+
+type screenedEntry struct {
+	st       *netpolicy.ScreenedTransport
+	configID [32]byte
 }
 
 // ConfigureHosts creates a registry hosts function from the provided
@@ -130,16 +143,17 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 	var (
 		screener     *netpolicy.Screener
 		transportsMu sync.Mutex
-		transports   map[hostTransportKey]*netpolicy.ScreenedTransport
+		transports   map[hostTransportKey]screenedEntry
 	)
 	// When ctx carries an internal netpolicy mode, ConfigureHosts wraps each
 	// host transport directly and does not call UpdateHostClient.
 	if mode != netpolicy.ModeDisabled {
 		screener = netpolicy.NewScreener(mode != netpolicy.ModeReportOnly)
-		transports = make(map[hostTransportKey]*netpolicy.ScreenedTransport)
+		transports = make(map[hostTransportKey]screenedEntry)
 	}
-	getScreenedTransport := func(host *hostConfig, explicitTLSFromHost bool) (*netpolicy.ScreenedTransport, error) {
+	getScreenedTransport := func(refHost string, host *hostConfig, explicitTLSFromHost bool, share bool) (*netpolicy.ScreenedTransport, docker.AuthorizerOpt, error) {
 		key := hostTransportKey{
+			namespace:      refHost,
 			scheme:         host.scheme,
 			host:           host.host,
 			hasDialTimeout: host.dialTimeout != nil,
@@ -153,37 +167,57 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 				key.tls += strconv.FormatBool(*host.skipVerify)
 			}
 		}
-
 		transportsMu.Lock()
-		if st, ok := transports[key]; ok {
-			transportsMu.Unlock()
-			return st, nil
-		}
+		entry, ok := transports[key]
 		transportsMu.Unlock()
-
-		tlsConfig := &tls.Config{}
-		if options.DefaultTLS != nil {
-			tlsConfig = options.DefaultTLS.Clone()
-		}
-		if explicitTLSFromHost {
-			if err := updateTLSConfigFromHost(tlsConfig, host); err != nil {
-				return nil, err
+		if !ok {
+			var fingerprint hash.Hash
+			if share && (explicitTLSFromHost || host.dialTimeout != nil) {
+				fingerprint = sha256.New()
 			}
+			tlsConfig := &tls.Config{}
+			if options.DefaultTLS != nil {
+				tlsConfig = options.DefaultTLS.Clone()
+			}
+			if explicitTLSFromHost {
+				if err := updateTLSConfigFromHost(tlsConfig, host, fingerprint); err != nil {
+					return nil, nil, err
+				}
+			}
+			tr := docker.DefaultHTTPTransport(tlsConfig)
+			st, err := screener.WrapTransport(tr, host.scheme, host.host, host.dialTimeout)
+			if err != nil {
+				return nil, nil, wrapTransportError{err: err}
+			}
+			entry = screenedEntry{st: st}
+			if fingerprint != nil {
+				var timeout time.Duration
+				if host.dialTimeout != nil {
+					timeout = *host.dialTimeout
+				}
+				settings := binary.LittleEndian.AppendUint64(nil, uint64(timeout))
+				if tlsConfig.InsecureSkipVerify {
+					settings = append(settings, 1)
+				}
+				fingerprint.Write(settings)
+				fingerprint.Sum(entry.configID[:0])
+			}
+			transportsMu.Lock()
+			if existing, ok := transports[key]; ok {
+				entry = existing
+			} else {
+				transports[key] = entry
+			}
+			transportsMu.Unlock()
 		}
-		tr := docker.DefaultHTTPTransport(tlsConfig)
-		st, err := screener.WrapTransport(tr, host.scheme, host.host, host.dialTimeout)
-		if err != nil {
-			return nil, wrapTransportError{err: err}
+		if !share {
+			return entry.st, nil, nil
 		}
-
-		transportsMu.Lock()
-		if existing, ok := transports[key]; ok {
-			st = existing
-		} else {
-			transports[key] = st
-		}
-		transportsMu.Unlock()
-		return st, nil
+		// Screened policy state (recorded IP class) is per-operation, so the
+		// screened transport is not pooled across pulls; only tokens are shared.
+		rh := docker.RegistryHost{Scheme: host.scheme, Host: host.host, Path: host.path, Header: host.header}
+		opt := options.AuthCache.HostOpt(refHost, rh, entry.configID, options.RequestHeaders)
+		return entry.st, opt, nil
 	}
 
 	return func(refHost string) ([]docker.RegistryHost, error) {
@@ -250,8 +284,9 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 		tlsConfigured := options.DefaultTLS != nil
 
 		useSharedClient := screener == nil && options.UpdateHostClient == nil
+		poolHosts := options.AuthCache != nil && options.UpdateClient == nil && options.UpdateHostClient == nil && !tlsConfigured
 
-		buildHostAuthorizer := func(c *http.Client, header http.Header, hasHostOverride bool) docker.Authorizer {
+		buildHostAuthorizer := func(c *http.Client, header http.Header, hasHostOverride bool, extra ...docker.AuthorizerOpt) docker.Authorizer {
 			authOpts := make([]docker.AuthorizerOpt, 0, len(options.AuthorizerOpts)+3)
 			if useSharedClient && !hasHostOverride {
 				authOpts = append(authOpts, docker.WithAuthClient(c))
@@ -266,6 +301,7 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 			if hasHostOverride || !useSharedClient {
 				authOpts = append(authOpts, docker.WithAuthClient(c))
 			}
+			authOpts = append(authOpts, extra...)
 			return docker.NewDockerAuthorizer(authOpts...)
 		}
 		var (
@@ -292,9 +328,13 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 			}
 		}
 
-		buildHostClient := func(host *hostConfig, explicitTLSFromHost bool) (*http.Client, bool, error) {
+		buildHostClient := func(host *hostConfig, explicitTLSFromHost bool) (*http.Client, bool, [32]byte, docker.AuthorizerOpt, error) {
+			var configID [32]byte
+			_, port, _ := net.SplitHostPort(host.host)
+			fallback := host.scheme == "http" && (tlsConfigured || explicitTLSFromHost) && port != "80"
+			share := poolHosts && !fallback
 			if screener != nil {
-				st, err := getScreenedTransport(host, explicitTLSFromHost)
+				st, opt, err := getScreenedTransport(refHost, host, explicitTLSFromHost, share)
 				if err != nil {
 					if _, ok := errors.AsType[wrapTransportError](err); ok {
 						hostEntry := formatHostEntry(host.scheme, host.host)
@@ -302,15 +342,15 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 							"host":     hostEntry,
 							"registry": refHost,
 						}).Warnf("skipping malformed host entry %q for registry %q", hostEntry, refHost)
-						return nil, true, nil
+						return nil, true, configID, nil, nil
 					}
-					return nil, false, err
+					return nil, false, configID, nil, err
 				}
 				c := &http.Client{}
 				if err := st.Attach(c, options.UpdateClient); err != nil {
-					return nil, false, err
+					return nil, false, configID, nil, err
 				}
-				return c, false, nil
+				return c, false, configID, opt, nil
 			}
 
 			var c http.Client
@@ -328,17 +368,33 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 					dialer.Timeout = *host.dialTimeout
 				}
 			}
+			var fingerprint hash.Hash
+			if poolHosts && (explicitTLSFromHost || host.dialTimeout != nil) {
+				fingerprint = sha256.New()
+			}
 			if options.UpdateHostClient != nil || explicitTLSFromHost || host.dialTimeout != nil {
 				tr := defaultTransport.Clone()
 				if explicitTLSFromHost {
-					if err := updateTLSConfigFromHost(tr.TLSClientConfig, host); err != nil {
-						return nil, false, err
+					if err := updateTLSConfigFromHost(tr.TLSClientConfig, host, fingerprint); err != nil {
+						return nil, false, configID, nil, err
 					}
 				}
 				if host.dialTimeout != nil {
 					tr.DialContext = dialer.DialContext
 				}
 				c.Transport = tr
+			}
+			if fingerprint != nil {
+				timeout := 30 * time.Second
+				if host.dialTimeout != nil {
+					timeout = *host.dialTimeout
+				}
+				settings := binary.LittleEndian.AppendUint64(nil, uint64(timeout))
+				if c.Transport.(*http.Transport).TLSClientConfig.InsecureSkipVerify {
+					settings = append(settings, 1)
+				}
+				fingerprint.Write(settings)
+				fingerprint.Sum(configID[:0])
 			}
 			if options.UpdateHostClient != nil {
 				info := HostClientInfo{
@@ -347,15 +403,15 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 					Dialer: dialer,
 				}
 				if err := options.UpdateHostClient(info, &c); err != nil {
-					return nil, false, err
+					return nil, false, configID, nil, err
 				}
 			}
 			if options.UpdateClient != nil {
 				if err := options.UpdateClient(&c); err != nil {
-					return nil, false, err
+					return nil, false, configID, nil, err
 				}
 			}
-			return &c, false, nil
+			return &c, false, configID, nil, nil
 		}
 
 		rhosts := make([]docker.RegistryHost, 0, len(hosts))
@@ -365,12 +421,29 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 			explicitTLSFromHost := host.caCerts != nil || host.clientPairs != nil || host.skipVerify != nil
 			explicitTLS := tlsConfigured || explicitTLSFromHost
 			hasHostOverride := explicitTLSFromHost || host.dialTimeout != nil || len(host.header) != 0
+			_, port, _ := net.SplitHostPort(host.host)
+			fallback := host.scheme == "http" && explicitTLS && port != "80"
+			share := poolHosts && !fallback
+			rhost.Scheme = host.scheme
+			rhost.Host = host.host
+			rhost.Path = host.path
+			rhost.Capabilities = host.capabilities
+			rhost.Header = host.header
 
+			var extra []docker.AuthorizerOpt
 			if useSharedClient && !hasHostOverride {
 				rhost.Client = sharedClient
 				rhost.Authorizer = sharedAuthorizer
+				if share {
+					c := *sharedClient
+					pooled, opt := options.AuthCache.ForHost(refHost, rhost, [32]byte{}, options.RequestHeaders, sharedClient.Transport.(*http.Transport))
+					c.Transport = pooled
+					rhost.Client = &c
+					extra = append(extra, opt)
+					rhost.Authorizer = buildHostAuthorizer(&c, nil, false, extra...)
+				}
 			} else {
-				c, skip, err := buildHostClient(&host, explicitTLSFromHost)
+				c, skip, configID, cacheOpt, err := buildHostClient(&host, explicitTLSFromHost)
 				if err != nil {
 					return nil, err
 				}
@@ -378,29 +451,38 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 					continue
 				}
 				rhost.Client = c
-				rhost.Authorizer = buildHostAuthorizer(c, host.header, hasHostOverride)
+				if cacheOpt != nil {
+					extra = append(extra, cacheOpt)
+				} else if share && screener == nil {
+					if tr, ok := c.Transport.(*http.Transport); ok {
+						pooled, opt := options.AuthCache.ForHost(refHost, rhost, configID, options.RequestHeaders, tr)
+						c.Transport = pooled
+						extra = append(extra, opt)
+					}
+				}
+				rhost.Authorizer = buildHostAuthorizer(c, host.header, hasHostOverride, extra...)
 			}
 
 			// When TLS has been configured for the operation or host and
 			// the protocol from the port number is ambiguous, use the
 			// docker.NewHTTPFallback roundtripper to catch TLS errors and re-attempt the
 			// request as http. This allows preference for https when configured but
-			// also catches TLS errors early enough in the request to avoid sending
-			// the request twice or consuming the request body.
-			if host.scheme == "http" && explicitTLS {
-				_, port, _ := net.SplitHostPort(host.host)
-				if port != "80" {
-					log.G(ctx).WithField("host", host.host).Info("host will try HTTPS first since it is configured for HTTP with a TLS configuration, consider changing host to HTTPS or removing unused TLS configuration")
-					host.scheme = "https"
-					rhost.Client.Transport = docker.NewHTTPFallback(rhost.Client.Transport)
-				}
+			// also catches TLS errors early enough in the request to avoid sending the
+			// request twice or consuming the request body.
+			if fallback {
+				log.G(ctx).WithField("host", host.host).Info("host will try HTTPS first since it is configured for HTTP with a TLS configuration, consider changing host to HTTPS or removing unused TLS configuration")
+				host.scheme = "https"
+				rhost.Scheme = "https"
+				rhost.Client.Transport = docker.NewHTTPFallback(rhost.Client.Transport)
 			}
-
-			rhost.Scheme = host.scheme
-			rhost.Host = host.host
-			rhost.Path = host.path
-			rhost.Capabilities = host.capabilities
-			rhost.Header = host.header
+			if options.WrapTransport != nil {
+				// Copy before wrapping: rhost.Client may be the shared template,
+				// and mutating it would stack wrappers across hosts.
+				c := *rhost.Client
+				c.Transport = options.WrapTransport(c.Transport)
+				rhost.Client = &c
+				rhost.Authorizer = buildHostAuthorizer(&c, host.header, hasHostOverride, extra...)
+			}
 			rhosts = append(rhosts, rhost)
 		}
 
@@ -423,7 +505,7 @@ func formatHostEntry(scheme, host string) string {
 	return scheme + "://" + host
 }
 
-func updateTLSConfigFromHost(tlsConfig *tls.Config, host *hostConfig) error {
+func updateTLSConfigFromHost(tlsConfig *tls.Config, host *hostConfig, fingerprint hash.Hash) error {
 	if host.skipVerify != nil {
 		tlsConfig.InsecureSkipVerify = *host.skipVerify
 	}
@@ -443,6 +525,11 @@ func updateTLSConfigFromHost(tlsConfig *tls.Config, host *hostConfig) error {
 			}
 			if !tlsConfig.RootCAs.AppendCertsFromPEM(data) {
 				return fmt.Errorf("unable to load CA cert %q", f)
+			}
+			if fingerprint != nil {
+				sum := sha256.Sum256(data)
+				fingerprint.Write([]byte{0})
+				fingerprint.Write(sum[:])
 			}
 		}
 	}
@@ -467,6 +554,13 @@ func updateTLSConfigFromHost(tlsConfig *tls.Config, host *hostConfig) error {
 			return fmt.Errorf("failed to load X509 key pair: %w", err)
 		}
 		tlsConfig.Certificates = append(tlsConfig.Certificates, cert)
+		if fingerprint != nil {
+			fingerprint.Write(binary.AppendUvarint([]byte{1}, uint64(len(cert.Certificate))))
+			for _, der := range cert.Certificate {
+				sum := sha256.Sum256(der)
+				fingerprint.Write(sum[:])
+			}
+		}
 	}
 
 	return nil
@@ -481,6 +575,19 @@ func HostDirFromRoot(root string) func(string) (string, error) {
 				return p, nil
 			} else if !os.IsNotExist(err) {
 				return "", err
+			}
+		}
+		return "", errdefs.ErrNotFound
+	}
+}
+
+// HostDirFromRoots searches the given roots in order for a host directory.
+func HostDirFromRoots(roots []string) func(string) (string, error) {
+	return func(host string) (string, error) {
+		for _, root := range roots {
+			dir, err := HostDirFromRoot(root)(host)
+			if !errdefs.IsNotFound(err) {
+				return dir, err
 			}
 		}
 		return "", errdefs.ErrNotFound

@@ -293,8 +293,9 @@ func (c *CRIImageService) pullImageWithLocalPull(
 	}
 	resolver := docker.NewResolver(docker.ResolverOptions{
 		Headers:             c.config.Registry.Headers,
-		Hosts:               c.registryHosts(ctx, credentials, pullReporter.optionUpdateClient),
+		Hosts:               c.registryHosts(ctx, credentials, pullReporter.optionUpdateClient, pullReporter.wrapTransport),
 		DescriptorURLClient: descURLClient,
+		CacheHosts:          true,
 	})
 
 	log.G(ctx).Debugf("PullImage %q with snapshotter %s using client.Pull()", ref, snapshotter)
@@ -378,6 +379,7 @@ func (c *CRIImageService) pullImageWithTransferService(
 		registry.WithCredentials(ch),
 		registry.WithHeaders(c.config.Registry.Headers),
 		registry.WithHostDir(c.config.Registry.ConfigPath),
+		registry.WithPullAuthCache(c.authCache),
 	}
 
 	regCtx := ctx
@@ -580,22 +582,6 @@ func (c *CRIImageService) UpdateImage(ctx context.Context, r string) error {
 	return nil
 }
 
-func hostDirFromRoots(roots []string) func(string) (string, error) {
-	rootfn := make([]func(string) (string, error), len(roots))
-	for i := range roots {
-		rootfn[i] = config.HostDirFromRoot(roots[i])
-	}
-	return func(host string) (dir string, err error) {
-		for _, fn := range rootfn {
-			dir, err = fn(host)
-			if (err != nil && !errdefs.IsNotFound(err)) || (dir != "") {
-				break
-			}
-		}
-		return
-	}
-}
-
 type mirrorTransportKey struct {
 	scheme             string
 	host               string
@@ -607,15 +593,17 @@ func (c *CRIImageService) localPullDestinationPolicyMode() netpolicy.Mode {
 }
 
 // registryHosts is the registry hosts to be used by the resolver.
-func (c *CRIImageService) registryHosts(ctx context.Context, credentials func(host string) (string, string, error), updateClientFn config.UpdateClientFunc) docker.RegistryHosts {
+func (c *CRIImageService) registryHosts(ctx context.Context, credentials func(host string) (string, string, error), updateClientFn config.UpdateClientFunc, wrapTransport func(http.RoundTripper) http.RoundTripper) docker.RegistryHosts {
 	mode := c.localPullDestinationPolicyMode()
 	paths := filepath.SplitList(c.config.Registry.ConfigPath)
 	if len(paths) > 0 {
 		hostOptions := config.HostOptions{
-			UpdateClient: updateClientFn,
+			AuthCache:      c.authCache,
+			RequestHeaders: c.config.Registry.Headers,
+			WrapTransport:  wrapTransport,
 		}
 		hostOptions.Credentials = credentials
-		hostOptions.HostDir = hostDirFromRoots(paths)
+		hostOptions.HostDir = config.HostDirFromRoots(paths)
 		// need to pass cri global headers to per-host authorizers
 		hostOptions.AuthorizerOpts = []docker.AuthorizerOpt{
 			docker.WithAuthHeader(c.config.Registry.Headers),
@@ -693,24 +681,26 @@ func (c *CRIImageService) registryHosts(ctx context.Context, credentials func(ho
 				}
 			}
 
-			authorizer := docker.NewDockerAuthorizer(
-				docker.WithAuthClient(client),
-				docker.WithAuthCreds(credentials),
-				docker.WithAuthHeader(c.config.Registry.Headers),
-			)
-
 			if u.Path == "" {
 				u.Path = "/v2"
 			}
-
-			registries = append(registries, docker.RegistryHost{
+			rhost := docker.RegistryHost{
 				Client:       client,
-				Authorizer:   authorizer,
 				Host:         u.Host,
 				Scheme:       u.Scheme,
 				Path:         u.Path,
 				Capabilities: docker.HostCapabilityResolve | docker.HostCapabilityPull | docker.HostCapabilityReferrers,
-			})
+			}
+			opts := []docker.AuthorizerOpt{
+				docker.WithAuthClient(client),
+				docker.WithAuthCreds(credentials),
+				docker.WithAuthHeader(c.config.Registry.Headers),
+			}
+			if updateClientFn == nil && wrapTransport != nil {
+				client.Transport = wrapTransport(client.Transport)
+			}
+			rhost.Authorizer = docker.NewDockerAuthorizer(opts...)
+			registries = append(registries, rhost)
 		}
 		return registries, nil
 	}
@@ -814,6 +804,13 @@ func newPullProgressReporter(ref string, cancel context.CancelFunc, timeout time
 		cancel:      cancel,
 		reqReporter: pullRequestReporter{},
 		timeout:     timeout,
+	}
+}
+
+func (reporter *pullProgressReporter) wrapTransport(rt http.RoundTripper) http.RoundTripper {
+	return &pullRequestReporterRoundTripper{
+		rt:          rt,
+		reqReporter: &reporter.reqReporter,
 	}
 }
 

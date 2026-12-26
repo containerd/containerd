@@ -19,6 +19,7 @@ package config
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
@@ -60,6 +61,50 @@ import (
 
 func TestMain(m *testing.M) {
 	netpolicytest.MainWithoutProxy(m)
+}
+
+func TestConfigureHostsAuthCacheCARotation(t *testing.T) {
+	dir := t.TempDir()
+	const host = "registry.example"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "hosts.toml"), []byte("server = \"https://registry.example\"\nca = \"ca.pem\"\n"), 0644))
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	writeCA := func(serial int64) {
+		t.Helper()
+		ca := &x509.Certificate{
+			SerialNumber:          big.NewInt(serial),
+			Subject:               pkix.Name{CommonName: "test registry CA"},
+			IsCA:                  true,
+			BasicConstraintsValid: true,
+			KeyUsage:              x509.KeyUsageCertSign,
+		}
+		der, err := x509.CreateCertificate(rand.Reader, ca, ca, public, private)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "ca.pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0644))
+	}
+	load := ConfigureHosts(t.Context(), HostOptions{
+		HostDir:   func(string) (string, error) { return dir, nil },
+		AuthCache: docker.NewAuthCache(),
+	})
+	lookup := func() docker.RegistryHost {
+		t.Helper()
+		hosts, err := load(host)
+		require.NoError(t, err)
+		require.Len(t, hosts, 1)
+		return hosts[0]
+	}
+
+	writeCA(1)
+	first, second := lookup(), lookup()
+	assert.NotSame(t, first.Client, second.Client)
+	assert.NotSame(t, first.Authorizer, second.Authorizer)
+	assert.Same(t, first.Client.Transport, second.Client.Transport)
+	writeCA(2)
+	rotated := lookup()
+	assert.NotSame(t, first.Client.Transport, rotated.Client.Transport)
+	firstCA := first.Client.Transport.(*http.Transport).TLSClientConfig.RootCAs
+	rotatedCA := rotated.Client.Transport.(*http.Transport).TLSClientConfig.RootCAs
+	assert.False(t, firstCA.Equal(rotatedCA))
 }
 
 func TestResolverWithHostsDir(t *testing.T) {
@@ -1258,4 +1303,61 @@ func TestHostClientInfoURL(t *testing.T) {
 	_, err := hostsFn("example.invalid")
 	require.NoError(t, err)
 	assert.Equal(t, "http://[fe80::1%25eth0]:5000", got)
+}
+
+func TestConfigureHostsScreenedPolicyPerOperation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	for _, ns := range []string{"one.example", "two.example"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, ns), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ns, "hosts.toml"), []byte(fmt.Sprintf("server = %q\n", srv.URL)), 0o600))
+	}
+	ctx := netpolicy.WithMode(t.Context(), netpolicy.ModeReportOnly)
+	cache := docker.NewAuthCache()
+	hostsFn := ConfigureHosts(ctx, HostOptions{
+		HostDir:   HostDirFromRoot(dir),
+		AuthCache: cache,
+	})
+	first, err := hostsFn("one.example")
+	require.NoError(t, err)
+	again, err := hostsFn("one.example")
+	require.NoError(t, err)
+	assert.Same(t, first[0].Client.Transport, again[0].Client.Transport, "one operation reuses its screened transport")
+	other, err := hostsFn("two.example")
+	require.NoError(t, err)
+	assert.NotSame(t, first[0].Client.Transport, other[0].Client.Transport, "namespaces must not share screened transports")
+	// A new operation must get fresh policy state even with the same auth cache.
+	hostsFn2 := ConfigureHosts(ctx, HostOptions{
+		HostDir:   HostDirFromRoot(dir),
+		AuthCache: cache,
+	})
+	fresh, err := hostsFn2("one.example")
+	require.NoError(t, err)
+	assert.NotSame(t, first[0].Client.Transport, fresh[0].Client.Transport, "screened policy state must stay per-operation")
+}
+
+func TestConfigureHostsWrapTransportNotStackedOnSharedClient(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "hosts.toml"), []byte(`[host."https://mirror-one.example"]
+  capabilities = ["pull", "resolve"]
+[host."https://mirror-two.example"]
+  capabilities = ["pull", "resolve"]
+`), 0o600))
+	var wraps atomic.Int32
+	hostsFn := ConfigureHosts(t.Context(), HostOptions{
+		HostDir: func(string) (string, error) { return dir, nil },
+		WrapTransport: func(rt http.RoundTripper) http.RoundTripper {
+			wraps.Add(1)
+			return rt
+		},
+	})
+	for range 2 {
+		hosts, err := hostsFn("registry.example")
+		require.NoError(t, err)
+		require.Len(t, hosts, 3)
+	}
+	assert.EqualValues(t, 6, wraps.Load(), "each host client must be wrapped exactly once per lookup")
 }
