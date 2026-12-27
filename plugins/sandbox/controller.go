@@ -225,6 +225,16 @@ func (c *controllerLocal) Start(ctx context.Context, sandboxID string) (sandbox.
 	}, nil
 }
 
+// shimError converts an error of a sandbox RPC. The connection closes when the
+// shim exits, for example because of a concurrent Shutdown. The controller then
+// has no instance of the sandbox, which it reports as ErrNotFound.
+func shimError(err error) error {
+	if errors.Is(err, ttrpc.ErrClosed) {
+		return fmt.Errorf("%w: %w", errdefs.ErrNotFound, err)
+	}
+	return errgrpc.ToNative(err)
+}
+
 func (c *controllerLocal) Platform(ctx context.Context, sandboxID string) (imagespec.Platform, error) {
 	svc, err := c.getSandbox(ctx, sandboxID)
 	if err != nil {
@@ -233,7 +243,7 @@ func (c *controllerLocal) Platform(ctx context.Context, sandboxID string) (image
 
 	response, err := svc.Platform(ctx, &runtimeAPI.PlatformRequest{SandboxID: sandboxID})
 	if err != nil {
-		return imagespec.Platform{}, fmt.Errorf("failed to get sandbox platform: %w", errgrpc.ToNative(err))
+		return imagespec.Platform{}, fmt.Errorf("failed to get sandbox platform: %w", shimError(err))
 	}
 
 	var platform imagespec.Platform
@@ -264,7 +274,7 @@ func (c *controllerLocal) Stop(ctx context.Context, sandboxID string, opts ...sa
 	}
 
 	if _, err := svc.StopSandbox(ctx, req); err != nil {
-		err = errgrpc.ToNative(err)
+		err = shimError(err)
 		if !errdefs.IsNotFound(err) && !errdefs.IsUnavailable(err) {
 			return fmt.Errorf("failed to stop sandbox: %w", err)
 		}
@@ -333,7 +343,7 @@ func (c *controllerLocal) Status(ctx context.Context, sandboxID string, verbose 
 		Verbose:   verbose,
 	})
 	if err != nil {
-		return sandbox.ControllerStatus{}, fmt.Errorf("failed to query sandbox %s status: %w", sandboxID, errgrpc.ToNative(err))
+		return sandbox.ControllerStatus{}, fmt.Errorf("failed to query sandbox %s status: %w", sandboxID, shimError(err))
 	}
 	address, version := shim.Endpoint()
 
@@ -358,7 +368,7 @@ func (c *controllerLocal) Metrics(ctx context.Context, sandboxID string) (*types
 	req := &runtimeAPI.SandboxMetricsRequest{SandboxID: sandboxID}
 	resp, err := sb.SandboxMetrics(ctx, req)
 	if err != nil {
-		return nil, errgrpc.ToNative(err)
+		return nil, shimError(err)
 	}
 	return resp.Metrics, nil
 }
@@ -382,7 +392,7 @@ func (c *controllerLocal) Update(
 	// Shims are not required to implement UpdateSandbox, in which case ttrpc
 	// answers with an unimplemented error that callers are expected to tolerate.
 	if _, err := svc.UpdateSandbox(ctx, req); err != nil {
-		return fmt.Errorf("failed to update sandbox %s: %w", sandboxID, errgrpc.ToNative(err))
+		return fmt.Errorf("failed to update sandbox %s: %w", sandboxID, shimError(err))
 	}
 
 	return nil

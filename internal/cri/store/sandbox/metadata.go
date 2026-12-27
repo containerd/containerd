@@ -19,6 +19,7 @@ package sandbox
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	cni "github.com/containerd/go-cni"
 	"github.com/containerd/typeurl/v2"
@@ -86,6 +87,9 @@ type Metadata struct {
 	CNIResult *cni.Result
 	// ProcessLabel is the SELinux process label for the container
 	ProcessLabel string
+	// CreatedAt is the creation time that the sandbox controller reported. It
+	// is stored because the shim, which reports it, exits when the pod stops.
+	CreatedAt time.Time `json:",omitzero"`
 }
 
 // MarshalJSON encodes Metadata into bytes in json format.

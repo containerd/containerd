@@ -246,6 +246,22 @@ func TestUpdatePodSandboxResources(t *testing.T) {
 		assert.Equal(t, "test-sandbox-id", recordService.calledID)
 	})
 
+	t.Run("success when the shim of a stopped sandbox is gone", func(t *testing.T) {
+		recordService := &recordSandboxService{returnErr: errdefs.ErrNotFound}
+		c := newTestCRIService(func(service *criService) {
+			service.sandboxService = recordService
+			client, _ := containerd.New("", containerd.WithServices(containerd.WithSandboxStore(&fakeSandboxStore{})))
+			service.client = client
+		})
+		c.sandboxStore.Add(sstore.NewSandbox(mySandbox, sstore.Status{State: sstore.StateNotReady}))
+
+		_, err := c.UpdatePodSandboxResources(context.Background(), &runtime.UpdatePodSandboxResourcesRequest{
+			PodSandboxId: "test-sandbox-id",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "test-sandbox-id", recordService.calledID)
+	})
+
 	t.Run("success when sandbox controller implements update", func(t *testing.T) {
 		recordService := &recordSandboxService{returnErr: nil}
 		c := newTestCRIService(func(service *criService) {
