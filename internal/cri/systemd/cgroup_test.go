@@ -48,6 +48,11 @@ func TestCgroupPath(t *testing.T) {
 			expected: "/",
 		},
 		{
+			desc:     "systemd: should return rootles already resolved parent as is",
+			parent:   "/user.slice/user-1001.slice/user@1001.service/kubepods.slice/kubepods-pod1234.slice",
+			expected: "/user.slice/user-1001.slice/user@1001.service/kubepods.slice/kubepods-pod1234.slice",
+		},
+		{
 			desc:      "systemd: multiple sequential hyphens are not allowed",
 			parent:    "foo--bar.slice",
 			expectErr: true,
@@ -88,18 +93,8 @@ func TestCgroupPath(t *testing.T) {
 			expected: "/containerd.slice/containerd-test.slice",
 		},
 		{
-			desc:     "systemd: should use only the last element of a path",
-			parent:   "/a.slice/b.slice",
-			expected: "/b.slice",
-		},
-		{
-			desc:     "systemd: should use only the last element of a path with a trailing slash",
-			parent:   "/a.slice/b-c.slice/",
-			expected: "/b.slice/b-c.slice",
-		},
-		{
 			desc:      "systemd: should reject an invalid last element of a path",
-			parent:    "/a.slice/b--c.slice",
+			parent:    "b--c.slice",
 			expectErr: true,
 		},
 	} {

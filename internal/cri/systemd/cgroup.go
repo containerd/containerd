@@ -26,10 +26,16 @@ import (
 
 // CgroupPath returns the cgroup path of a cgroup parent, relative to the cgroup mount.
 // Cgroupfs parent, such as /kubepods/burstable/pod1234, is returned as is.
-// For systemd parent /a.slice/b-foo.slice only the last element is expanded and b.slice/b-foo.slice is returned.
+// Rootless already resolved systemd parent /user.slice/kubepoods.slice/kubepods-pod123.slice is returned as is.
+// only the last element is expanded and b.slice/b-foo.slice is returned.
 func CgroupPath(parent string) (string, error) {
 	base := path.Base(parent)
 	if !strings.HasSuffix(base, ".slice") {
+		return parent, nil
+	}
+
+	if strings.LastIndex(parent, "/") > 0 {
+		// Assume already resolved rootless systemd.
 		return parent, nil
 	}
 	return expandSlice(base)
