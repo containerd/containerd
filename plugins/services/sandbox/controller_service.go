@@ -299,7 +299,7 @@ func (s *controllerService) Update(
 		return nil, errgrpc.ToGRPC(err)
 	}
 	if req.Sandbox == nil {
-		return nil, errors.New("sandbox must not be nil")
+		return nil, errgrpc.ToGRPC(fmt.Errorf("sandbox must be set: %w", errdefs.ErrInvalidArgument))
 	}
 	err = ctrl.Update(ctx, req.SandboxID, sandbox.FromProto(req.Sandbox), req.Fields...)
 	if err != nil {
