@@ -20,127 +20,118 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
+	"io/fs"
+	"os"
+	"syscall"
 	"testing"
 
 	"github.com/containerd/errdefs"
+	"github.com/opencontainers/go-digest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/stretchr/testify/require"
+
+	"github.com/containerd/containerd/v2/core/diff"
+	"github.com/containerd/containerd/v2/core/images"
+	"github.com/containerd/containerd/v2/core/images/imagetest"
+	"github.com/containerd/containerd/v2/core/mount"
+	"github.com/containerd/containerd/v2/core/snapshots"
 )
 
-func TestRedactHostPaths(t *testing.T) {
+func TestLayerError(t *testing.T) {
+	const root = "/srv/containerd state,snapshots/17/fs"
+	entry := &fs.PathError{Op: "mkparent", Path: root + "/entry", Err: syscall.ENOTDIR}
+	layer := digest.FromString("layer")
 	for _, tc := range []struct {
-		name string
-		in   string
-		want string
+		description string
+		cause       error
+		expected    string
 	}{
-		{
-			name: "snapshotter state directory",
-			in:   "failed to create directory /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/17/fs/etc: permission denied",
-			want: "failed to create directory [redacted]/etc: permission denied",
-		},
-		{
-			name: "multiple paths",
-			in:   "open /var/lib/containerd/a/fs: no such file or directory, stat /var/lib/containerd/b: no such file",
-			want: "open [redacted]/fs: no such file or directory, stat [redacted]/b: no such file",
-		},
-		{
-			name: "path at message start",
-			in:   "/var/lib/containerd/io.containerd.snapshotter.v1.erofs: is a directory",
-			want: "[redacted]/io.containerd.snapshotter.v1.erofs: is a directory",
-		},
-		{
-			name: "quoted path",
-			in:   `mkdir "/var/lib/containerd/x/y": file exists`,
-			want: `mkdir "[redacted]/y": file exists`,
-		},
-		{
-			name: "image metadata preserved",
-			in:   `failed to extract layer (application/vnd.oci.image.layer.v1.tar+gzip sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef) to overlayfs as "extract-123-0123456789abcdef": wrong diff id`,
-			want: `failed to extract layer (application/vnd.oci.image.layer.v1.tar+gzip sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef) to overlayfs as "extract-123-0123456789abcdef": wrong diff id`,
-		},
-		{
-			name: "registry URL preserved",
-			in:   "failed to fetch https://registry.example.com/v2/library/nginx/blobs/sha256:abc: unexpected status code 404",
-			want: "failed to fetch https://registry.example.com/v2/library/nginx/blobs/sha256:abc: unexpected status code 404",
-		},
-		{
-			name: "relative path is best-effort untouched",
-			in:   "tar: snapshots/17/fs/etc/passwd: cannot open",
-			want: "tar: snapshots/17/fs/etc/passwd: cannot open",
-		},
-		{
-			name: "layer entry name kept",
-			in:   "mount callback failed on /var/lib/containerd/tmpmounts/containerd-mount2149231010: mkparent /var/lib/containerd/tmpmounts/containerd-mount2149231010/SR_1_002_POC: not a directory",
-			want: "mount callback failed on [redacted]/containerd-mount2149231010: mkparent [redacted]/SR_1_002_POC: not a directory",
-		},
-		{
-			name: "colon-separated mount option lists",
-			in:   "mount source: \"overlay\", target: \"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/17/fs\", fstype: overlay, flags: 0, data: \"lowerdir=/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/17/fs:/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/18/fs,upperdir=/var/lib/containerd/x/fs,workdir=/var/lib/containerd/y/work\", err: no such device",
-			want: "mount source: \"overlay\", target: \"[redacted]/fs\", fstype: overlay, flags: 0, data: \"lowerdir=[redacted]/fs,upperdir=[redacted]/fs,workdir=[redacted]/work\", err: no such device",
-		},
-		{
-			// A colon alone must not start a match: that is what keeps URLs
-			// and host:port digests out of the redaction.
-			name: "URL with port preserved",
-			in:   "Get \"http://127.0.0.1:5000/v2/library/blobs/sha256:abc\": connection refused",
-			want: "Get \"http://127.0.0.1:5000/v2/library/blobs/sha256:abc\": connection refused",
-		},
-		{
-			// Documents the best-effort limitation: a daemon root containing
-			// spaces cannot be redacted completely, since no delimiter marks
-			// where such a path ends. The first slash-run is redacted.
-			name: "path containing spaces is partially redacted",
-			in:   "mkdir /srv/containerd state/io.containerd.snapshotter.v1.overlayfs/snapshots/new-123: permission denied",
-			want: "mkdir [redacted]/containerd state/io.containerd.snapshotter.v1.overlayfs/snapshots/new-123: permission denied",
-		},
+		{"mount callback", fmt.Errorf("mount callback failed on %s: %w", root, entry), "not a directory"},
+		{"link paths", &os.LinkError{Op: "link", Old: root, New: root + "/new", Err: fs.ErrPermission}, "permission denied"},
+		{"overlay options", errors.New("lowerdir=/a/fs:/b/fs,upperdir=/c/fs,workdir=/d/work"), "unpack failed"},
+		{"unknown plugin text", errors.New("unexpected file name"), "unpack failed"},
+		{"missing file", fs.ErrNotExist, "no such file or directory"},
+		{"existing file", fs.ErrExist, "file exists"},
+		{"storage full", syscall.ENOSPC, "no space left on device"},
+		{"read only", syscall.EROFS, "read-only file system"},
+		{"classified failure", fmt.Errorf("stat %s: %w", root, errdefs.ErrNotFound), "not found"},
+		{"cancelled", context.Canceled, "context canceled"},
+		{"timeout", context.DeadlineExceeded, "context deadline exceeded"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := redactHostPaths(tc.in); got != tc.want {
-				t.Errorf("redactHostPaths(%q) = %q, want %q", tc.in, got, tc.want)
+		t.Run(tc.description, func(t *testing.T) {
+			got := layerError(t.Context(), "failed to extract layer", layer, tc.cause)
+			require.EqualError(t, got, "failed to extract layer "+layer.String()+": "+tc.expected)
+			require.ErrorIs(t, got, tc.cause)
+			require.Equal(t, errdefs.Resolve(tc.cause), errdefs.Resolve(got))
+			if errors.Is(tc.cause, entry) {
+				original, ok := errors.AsType[*fs.PathError](got)
+				require.True(t, ok)
+				require.Same(t, entry, original)
 			}
 		})
 	}
+	for _, d := range []digest.Digest{"", "sha256:/srv/state/file"} {
+		require.EqualError(t, layerError(t.Context(), "failed to extract layer", d, fs.ErrPermission), "failed to extract layer: permission denied")
+	}
 }
 
-func TestRedactError(t *testing.T) {
-	ctx := context.Background()
+type failingSnapshotter struct {
+	snapshots.Snapshotter
+	prepare, stat, commit error
+	attempts              int
+}
 
-	t.Run("nil error", func(t *testing.T) {
-		if err := redactError(ctx, nil); err != nil {
-			t.Fatalf("expected nil, got %v", err)
-		}
-	})
+func (s *failingSnapshotter) Prepare(context.Context, string, string, ...snapshots.Opt) ([]mount.Mount, error) {
+	s.attempts++
+	return nil, s.prepare
+}
 
-	t.Run("no paths returns the original error", func(t *testing.T) {
-		err := errors.New("failed to fetch sha256:abc: unexpected status code 404")
-		if got := redactError(ctx, err); got != err {
-			t.Fatalf("expected the original error, got %v", got)
-		}
-	})
+func (s *failingSnapshotter) Stat(context.Context, string) (snapshots.Info, error) {
+	return snapshots.Info{}, s.stat
+}
 
-	t.Run("redacts paths and preserves classification", func(t *testing.T) {
-		err := fmt.Errorf("stat %s: %w", "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/17/fs", errdefs.ErrNotFound)
-		got := redactError(ctx, err)
+func (s *failingSnapshotter) Commit(context.Context, string, string, ...snapshots.Opt) error {
+	return s.commit
+}
+func (s *failingSnapshotter) Remove(context.Context, string) error { return nil }
 
-		if got.Error() == err.Error() {
-			t.Fatal("expected the message to be redacted")
-		}
-		if strings.Contains(got.Error(), "/var/lib") {
-			t.Errorf("host path leaked: %v", got)
-		}
-		if !strings.Contains(got.Error(), "[redacted]") {
-			t.Errorf("expected placeholder in message, got %v", got)
-		}
-		if !strings.Contains(got.Error(), "not found") {
-			t.Errorf("expected the sentinel message to survive, got %v", got)
-		}
-		if !errdefs.IsNotFound(got) {
-			t.Error("errdefs classification must survive redaction")
-		}
-		if !errors.Is(got, errdefs.ErrNotFound) {
-			t.Error("errors.Is must survive redaction")
-		}
-		if !errors.Is(got, err) {
-			t.Error("the wrapped error must stay reachable")
-		}
-	})
+type layerApplier struct {
+	digest digest.Digest
+	err    error
+}
+
+func (a layerApplier) Apply(context.Context, ocispec.Descriptor, []mount.Mount, ...diff.ApplyOpt) (ocispec.Descriptor, error) {
+	return ocispec.Descriptor{Digest: a.digest}, a.err
+}
+
+func TestUnpackFailureMessages(t *testing.T) {
+	layer := layerDesc("layer")
+	id := digest.FromString("diff")
+	failure := fmt.Errorf("open /srv/private/file: %w", fs.ErrPermission)
+	for _, tc := range []struct {
+		description                  string
+		prepare, stat, apply, commit error
+		attempts                     int
+		expected                     string
+	}{
+		{"stat", errdefs.ErrAlreadyExists, failure, nil, nil, 1, "failed to stat snapshot for layer " + layer.Digest.String() + ": permission denied"},
+		{"prepare", failure, nil, nil, nil, 1, "failed to prepare snapshot for layer " + layer.Digest.String() + ": permission denied"},
+		{"retry exhausted", errdefs.ErrAlreadyExists, errdefs.ErrNotFound, nil, nil, 3, "failed to prepare snapshot for layer " + layer.Digest.String() + ": already exists"},
+		{"commit", nil, nil, nil, failure, 1, "failed to commit snapshot for layer " + layer.Digest.String() + ": permission denied"},
+		{"apply", nil, nil, failure, nil, 1, "failed to extract layer " + layer.Digest.String() + ": permission denied"},
+	} {
+		t.Run(tc.description, func(t *testing.T) {
+			ctx := t.Context()
+			cs := imagetest.NewContentStore(ctx, t)
+			sn := &failingSnapshotter{prepare: tc.prepare, stat: tc.stat, commit: tc.commit}
+			u, err := NewUnpacker(ctx, cs.Store, WithUnpackPlatform(Platform{
+				Snapshotter: sn, SnapshotterKey: "private-snapshotter", Applier: layerApplier{id, tc.apply},
+			}))
+			require.NoError(t, err)
+			fetch := images.HandlerFunc(func(context.Context, ocispec.Descriptor) ([]ocispec.Descriptor, error) { return nil, nil })
+			err = u.unpack(fetch, configDesc(cs, id), []ocispec.Descriptor{layer})
+			require.EqualError(t, err, tc.expected)
+			require.Equal(t, tc.attempts, sn.attempts)
+		})
+	}
 }

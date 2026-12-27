@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
+	"github.com/containerd/containerd/v2/internal/unpackerr"
 	"github.com/containerd/containerd/v2/pkg/tracing"
 
 	ctrdutil "github.com/containerd/containerd/v2/internal/cri/util"
@@ -367,7 +368,7 @@ func (in *instrumentedService) PullImage(ctx context.Context, r *runtime.PullIma
 	if err != nil {
 		err = ctrdutil.SanitizeError(err)
 	}
-	return res, errgrpc.ToGRPC(err)
+	return res, unpackerr.ToGRPC(err)
 }
 
 func (in *instrumentedService) ListImages(ctx context.Context, r *runtime.ListImagesRequest) (res *runtime.ListImagesResponse, err error) {

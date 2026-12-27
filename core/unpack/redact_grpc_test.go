@@ -21,48 +21,70 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"strings"
 	"testing"
 
+	"github.com/containerd/errdefs"
 	"github.com/containerd/errdefs/pkg/errgrpc"
+	"github.com/opencontainers/go-digest"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/containerd/containerd/v2/internal/unpackerr"
 )
 
-// TestRedactErrorGRPCRoundTrip pins how redacted errors survive the gRPC
-// error encoding used between the daemon and its clients: joining two
-// parallel unpack failures must not resurrect the redacted host paths
-// through the status details that errgrpc attaches for wrapped errors.
-//
-// errgrpc serializes only the deepest error of a chain (the first error
-// without Unwrap) into details; the host paths live in the intermediate
-// wrap messages, which are carried by the (redacted) status message only.
 func TestRedactErrorGRPCRoundTrip(t *testing.T) {
-	ctx := context.Background()
-	pathErr := func(key string) error {
-		return &fs.PathError{
-			Op:   "open",
-			Path: "/var/lib/containerd/SECRET_" + key + "/fs/etc",
-			Err:  errors.New("permission denied"),
-		}
+	layer := digest.FromString("layer")
+	prefix := "failed to extract layer " + layer.String() + ": "
+	failure := func(cause error) error {
+		return layerError(t.Context(), "failed to extract layer", layer, cause)
 	}
-	layer := func(key string) error {
-		return fmt.Errorf("failed to extract layer (tar sha256:%s) to overlayfs as %q: %w",
-			key, key, redactError(ctx, pathErr(key)))
-	}
-
-	for name, err := range map[string]error{
-		"single unpack failure": layer("aaaa"),
-		// unpacker.go joins the per-layer failures of a parallel unpack
-		"joined parallel unpack failures": errors.Join(layer("bbbb"), layer("cccc")),
-		"wrapped joined failures":         fmt.Errorf("failed to pull and unpack image %q: %w", "docker.io/library/x:latest", errors.Join(layer("bbbb"), layer("cccc"))),
+	file := failure(&fs.PathError{Op: "open", Path: "/srv/private/entry", Err: fs.ErrPermission})
+	plain := failure(errors.New("open /srv/private/file"))
+	other := failure(errors.New("mount /srv/private/other"))
+	classified := failure(fmt.Errorf("stat /srv/private: %w", errdefs.ErrNotFound))
+	proxy := failure(errgrpc.ToNative(status.Error(codes.PermissionDenied, "open /srv/private/entry")))
+	joined := errors.Join(file, plain)
+	for _, tc := range []struct {
+		description string
+		err         error
+		code        codes.Code
+		expected    string
+	}{
+		{"single", file, codes.Unknown, prefix + "permission denied"},
+		{"joined", joined, codes.Unknown, prefix + "permission denied\n" + prefix + "unpack failed"},
+		{"wrapped join", fmt.Errorf("pull: %w", joined), codes.Unknown, "pull: " + prefix + "permission denied\n" + prefix + "unpack failed"},
+		{"terminal causes", errors.Join(plain, other), codes.Unknown, prefix + "unpack failed\n" + prefix + "unpack failed"},
+		{"proxy", errors.Join(plain, proxy), codes.PermissionDenied, prefix + "unpack failed\n" + prefix + "permission denied"},
+		{"cancellation first", errors.Join(context.Canceled, classified), codes.Canceled, "context canceled\n" + prefix + "not found"},
+		{"classification first", errors.Join(classified, context.Canceled), codes.NotFound, prefix + "not found\ncontext canceled"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			native := errgrpc.ToNative(errgrpc.ToGRPC(err))
-			if strings.Contains(native.Error(), "SECRET_") {
-				t.Errorf("round-trip leaked a host path: %v", native)
-			}
-			if !strings.Contains(native.Error(), "[redacted]") {
-				t.Errorf("round-trip lost the redacted message: %v", native)
-			}
+		t.Run(tc.description, func(t *testing.T) {
+			wire := unpackerr.ToGRPC(tc.err)
+			st := status.Convert(wire)
+			require.Equal(t, tc.code, st.Code())
+			require.Equal(t, tc.expected, st.Message())
+			require.Empty(t, st.Proto().Details)
+			native := errgrpc.ToNative(wire)
+			require.Contains(t, native.Error(), tc.expected)
+			require.NotContains(t, native.Error(), "/srv")
+		})
+	}
+}
+
+func TestUnrelatedGRPCErrors(t *testing.T) {
+	require.NoError(t, unpackerr.ToGRPC(nil))
+	for _, tc := range []struct {
+		description string
+		expected    error
+	}{
+		{"URL with port", errors.New("Get https://registry.example:5000/data/blob: connection refused")},
+		{"metadata", errors.New("application/vnd.oci.image.layer.v1.tar+gzip sha256:abc")},
+		{"relative path", errors.New("tar: snapshots/17/fs/etc/passwd: cannot open")},
+		{"unrelated join", errors.Join(errdefs.ErrNotFound, errdefs.ErrUnavailable)},
+	} {
+		t.Run(tc.description, func(t *testing.T) {
+			require.Equal(t, status.Convert(errgrpc.ToGRPC(tc.expected)).Proto(), status.Convert(unpackerr.ToGRPC(tc.expected)).Proto())
 		})
 	}
 }
