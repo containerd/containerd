@@ -230,6 +230,7 @@ func (s *remoteSandboxController) Update(
 		SandboxID: sandboxID,
 		Sandbox:   apiSandbox,
 		Fields:    fields,
+		Sandboxer: s.sandboxerName,
 	})
 	if err != nil {
 		return errgrpc.ToNative(err)
