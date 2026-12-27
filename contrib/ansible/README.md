@@ -16,7 +16,7 @@ $ cat hosts
 172.31.13.159
 172.31.1.227
 ```
--  Setup passwordless SSH access from the host where you are running Ansible to all the hosts in the hosts file. The instructions can be found in [here](http://www.linuxproblem.org/art_9.html)
+-  Setup passwordless SSH access from the host where you are running Ansible to all the hosts in the hosts file. The instructions can be found in [here](https://www.geeksforgeeks.org/linux-unix/how-to-login-to-ssh-without-a-password-using-private-key/)
 
 ## Step 1:
 At this point, the ansible playbook should be able to ssh into the machines in the hosts file.
