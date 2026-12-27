@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"runtime"
 	"syscall"
 	"testing"
 
@@ -40,13 +41,18 @@ import (
 func TestLayerError(t *testing.T) {
 	const root = "/srv/containerd state,snapshots/17/fs"
 	entry := &fs.PathError{Op: "mkparent", Path: root + "/entry", Err: syscall.ENOTDIR}
+	mountReason := "not a directory"
+	if runtime.GOOS == "windows" {
+		// Windows aliases ENOTDIR to ERROR_PATH_NOT_FOUND, which matches fs.ErrNotExist.
+		mountReason = "no such file or directory"
+	}
 	layer := digest.FromString("layer")
 	for _, tc := range []struct {
 		description string
 		cause       error
 		expected    string
 	}{
-		{"mount callback", fmt.Errorf("mount callback failed on %s: %w", root, entry), "not a directory"},
+		{"mount callback", fmt.Errorf("mount callback failed on %s: %w", root, entry), mountReason},
 		{"link paths", &os.LinkError{Op: "link", Old: root, New: root + "/new", Err: fs.ErrPermission}, "permission denied"},
 		{"overlay options", errors.New("lowerdir=/a/fs:/b/fs,upperdir=/c/fs,workdir=/d/work"), "unpack failed"},
 		{"unknown plugin text", errors.New("unexpected file name"), "unpack failed"},
