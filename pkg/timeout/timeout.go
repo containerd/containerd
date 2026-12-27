@@ -20,6 +20,7 @@ import (
 	"context"
 	"maps"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -27,9 +28,22 @@ var (
 	mu       sync.RWMutex
 	timeouts = make(map[string]time.Duration)
 
-	// DefaultTimeout of the timeout package
-	DefaultTimeout = 1 * time.Second
+	defaultTimeout atomic.Int64
 )
+
+func init() {
+	defaultTimeout.Store(int64(DefaultTimeout))
+}
+
+// SetDefault sets the timeout used for keys without an explicit value.
+func SetDefault(t time.Duration) {
+	defaultTimeout.Store(int64(t))
+}
+
+// GetDefault returns the timeout used for keys without an explicit value.
+func GetDefault() time.Duration {
+	return time.Duration(defaultTimeout.Load())
+}
 
 // Set the timeout for the key
 func Set(key string, t time.Duration) {
@@ -44,7 +58,7 @@ func Get(key string) time.Duration {
 	t, ok := timeouts[key]
 	mu.RUnlock()
 	if !ok {
-		t = DefaultTimeout
+		t = GetDefault()
 	}
 	return t
 }
