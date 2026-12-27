@@ -33,6 +33,9 @@ var (
 
 // Set the timeout for the key
 func Set(key string, t time.Duration) {
+	if t < 0 {
+		t = 0
+	}
 	mu.Lock()
 	timeouts[key] = t
 	mu.Unlock()
@@ -52,6 +55,9 @@ func Get(key string) time.Duration {
 // WithContext returns a context with the specified timeout for the provided key
 func WithContext(ctx context.Context, key string) (context.Context, func()) {
 	t := Get(key)
+	if t <= 0 {
+		return context.WithCancel(ctx)
+	}
 	return context.WithTimeout(ctx, t)
 }
 
