@@ -117,33 +117,63 @@ func BenchmarkUnpackWithChainIDs(b *testing.B) {
 }
 
 func TestLayerSnapshotLabels(t *testing.T) {
-	// Layer annotations come from the (untrusted) image manifest. The id-mapping
-	// labels drive a host-side chown of the extracted layer in the snapshotter's
-	// Prepare, so they must be filtered out. The max-size label is a host
-	// resource-allocation hint for the snapshotter's writable layer and must not
-	// be set by image content either.
-	got := layerSnapshotLabels(map[string]string{
+	annotations := map[string]string{
 		snapshots.LabelSnapshotUIDMapping: "0:1000:1",
 		snapshots.LabelSnapshotGIDMapping: "0:1000:1",
 		snapshots.LabelSnapshotMaxSize:    "1073741824",
 		"containerd.io/snapshot/remote":   "keep",
 		"unrelated":                       "drop",
-	})
+	}
+	assert.Equal(t, map[string]string{"containerd.io/snapshot/remote": "keep"}, layerSnapshotLabels(annotations))
+}
 
-	if _, ok := got[snapshots.LabelSnapshotUIDMapping]; ok {
-		t.Errorf("uid mapping label from image annotations must be dropped, got %q", got[snapshots.LabelSnapshotUIDMapping])
-	}
-	if _, ok := got[snapshots.LabelSnapshotGIDMapping]; ok {
-		t.Errorf("gid mapping label from image annotations must be dropped, got %q", got[snapshots.LabelSnapshotGIDMapping])
-	}
-	if _, ok := got[snapshots.LabelSnapshotMaxSize]; ok {
-		t.Errorf("max-size label from image annotations must be dropped, got %q", got[snapshots.LabelSnapshotMaxSize])
-	}
-	if got["containerd.io/snapshot/remote"] != "keep" {
-		t.Errorf("inherited snapshot label must be preserved, got %q", got["containerd.io/snapshot/remote"])
-	}
-	if _, ok := got["unrelated"]; ok {
-		t.Error("non-snapshot annotation must not be inherited")
+func TestUnpackSnapshotMaxSize(t *testing.T) {
+	const size = snapshots.LabelSnapshotMaxSize
+	for _, tc := range []struct {
+		description string
+		opts        []snapshots.Opt
+		expected    string
+	}{
+		{
+			description: "ignore image size",
+			expected:    "",
+		},
+		{
+			description: "preserve explicit size",
+			opts:        []snapshots.Opt{snapshots.WithLabels(map[string]string{size: "16777216"})},
+			expected:    "16777216",
+		},
+	} {
+		t.Run(tc.description, func(t *testing.T) {
+			ctx := t.Context()
+			cs := imagetest.NewContentStore(ctx, t)
+			sn := &stagedSnapshotter{}
+			u, err := NewUnpacker(ctx, cs.Store, WithUnpackPlatform(Platform{
+				Snapshotter:  sn,
+				SnapshotOpts: tc.opts,
+				Applier:      failApplier{t},
+			}))
+			require.NoError(t, err)
+
+			layer := layerDesc("layer")
+			layer.Annotations = map[string]string{size: "67108864"}
+			config := configDesc(cs, digest.FromString("diff"))
+			require.NoError(t, u.unpack(images.Handlers(), config, []ocispec.Descriptor{layer}))
+
+			require.Len(t, sn.prepares, 1)
+			require.Len(t, sn.commits, 1)
+			for op, labels := range map[string]map[string]string{
+				"Prepare": sn.prepares[0].labels,
+				"Commit":  sn.commits[0].labels,
+			} {
+				if tc.expected == "" {
+					assert.NotContains(t, labels, size, op)
+				} else {
+					assert.Equal(t, tc.expected, labels[size], op)
+				}
+			}
+			assert.Equal(t, "67108864", layer.Annotations[size])
+		})
 	}
 }
 
@@ -316,19 +346,30 @@ type stagedSnapshotter struct {
 	commits  []call
 }
 
-type call struct{ name, key, parent string }
+type call struct {
+	name, key, parent string
+	labels            map[string]string
+}
 
-func (s *stagedSnapshotter) Prepare(_ context.Context, key, parent string, _ ...snapshots.Opt) ([]mount.Mount, error) {
-	s.prepares = append(s.prepares, call{key: key, parent: parent})
+func (s *stagedSnapshotter) Prepare(_ context.Context, key, parent string, opts ...snapshots.Opt) ([]mount.Mount, error) {
+	var info snapshots.Info
+	for _, opt := range opts {
+		if err := opt(&info); err != nil {
+			return nil, err
+		}
+	}
+	s.prepares = append(s.prepares, call{key: key, parent: parent, labels: info.Labels})
 	return []mount.Mount{{Type: "erofs", Source: "/staged/layer.erofs", Options: []string{"ro"}}}, nil
 }
 
 func (s *stagedSnapshotter) Commit(_ context.Context, name, key string, opts ...snapshots.Opt) error {
 	var info snapshots.Info
-	for _, o := range opts {
-		_ = o(&info)
+	for _, opt := range opts {
+		if err := opt(&info); err != nil {
+			return err
+		}
 	}
-	s.commits = append(s.commits, call{name: name, key: key, parent: info.Parent})
+	s.commits = append(s.commits, call{name: name, key: key, parent: info.Parent, labels: info.Labels})
 	return nil
 }
 
