@@ -335,15 +335,6 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 			return nil, fmt.Errorf("unable to update extensions for sandbox %q: %w", id, err)
 		}
 	}
-	createOpts := []sb.CreateOpt{
-		sb.WithOptions(config),
-		sb.WithNetNSPath(sandbox.NetNSPath),
-		sb.WithRuntimePath(ociRuntime.Path),
-		sb.WithAnnotations(sandboxAnnotations(id, config, ociRuntime.PodAnnotations)),
-	}
-	if err := c.sandboxService.CreateSandbox(ctx, sandboxInfo, createOpts...); err != nil {
-		return nil, fmt.Errorf("failed to create sandbox %q: %w", id, err)
-	}
 
 	// HACK: Ensure pause container image is present before starting the sandbox.
 	// Ideally, this should be called from the sandbox implementation itself, but it's
@@ -358,6 +349,9 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 	//
 	// Runtimes set disable_pause_image_pull = true to tell the CRI layer that they manage
 	// pause image availability on their own (e.g. shim sandboxers).
+	//
+	// This runs before CreateSandbox, which may start a shim: if the pull fails, there
+	// is no sandbox to shut down.
 	if !ociRuntime.DisablePauseImagePull {
 		if err := c.ensurePauseImageExists(ctx, r.GetConfig(), r.GetRuntimeHandler()); err != nil {
 			return nil, err
@@ -365,6 +359,16 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 	} else {
 		log.G(ctx).Debugf("Skipping pause image pull for runtime handler %q (type=%q, sandboxer=%q, disable_pause_image_pull=true)",
 			r.GetRuntimeHandler(), ociRuntime.Type, ociRuntime.Sandboxer)
+	}
+
+	createOpts := []sb.CreateOpt{
+		sb.WithOptions(config),
+		sb.WithNetNSPath(sandbox.NetNSPath),
+		sb.WithRuntimePath(ociRuntime.Path),
+		sb.WithAnnotations(sandboxAnnotations(id, config, ociRuntime.PodAnnotations)),
+	}
+	if err := c.sandboxService.CreateSandbox(ctx, sandboxInfo, createOpts...); err != nil {
+		return nil, fmt.Errorf("failed to create sandbox %q: %w", id, err)
 	}
 
 	ctrl, err := c.sandboxService.StartSandbox(ctx, sandbox.Sandboxer, id)
