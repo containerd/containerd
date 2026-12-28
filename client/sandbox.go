@@ -148,13 +148,17 @@ func (c *Client) NewSandbox(ctx context.Context, sandboxID string, opts ...NewSa
 		}
 	}
 
+	if newSandbox.Sandboxer == "" {
+		newSandbox.Sandboxer = sandboxer
+	}
+
 	metadata, err := c.SandboxStore().Create(ctx, newSandbox)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := c.SandboxController(sandboxer).Create(ctx, newSandbox); err != nil {
-		return nil, fmt.Errorf("failed to create sandbox with %s sandboxer: %w", sandboxer, err)
+	if err := c.SandboxController(newSandbox.Sandboxer).Create(ctx, newSandbox); err != nil {
+		return nil, fmt.Errorf("failed to create sandbox with %s sandboxer: %w", newSandbox.Sandboxer, err)
 	}
 
 	return &sandboxClient{
@@ -178,6 +182,15 @@ func (c *Client) LoadSandbox(ctx context.Context, id string) (Sandbox, error) {
 
 // NewSandboxOpts is a sandbox options and extensions to be provided by client
 type NewSandboxOpts func(ctx context.Context, client *Client, sandbox *api.Sandbox) error
+
+// WithSandboxer sets the sandbox controller that manages the sandbox. An empty
+// name selects the default one of the client
+func WithSandboxer(name string) NewSandboxOpts {
+	return func(ctx context.Context, client *Client, s *api.Sandbox) error {
+		s.Sandboxer = name
+		return nil
+	}
+}
 
 // WithSandboxRuntime allows a user to specify the runtime to be used to run a sandbox
 func WithSandboxRuntime(name string, options any) NewSandboxOpts {
