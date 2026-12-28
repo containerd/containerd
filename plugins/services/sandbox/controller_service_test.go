@@ -504,6 +504,7 @@ func TestUpdate(t *testing.T) {
 			Sandboxer: "test",
 		})
 		require.Error(t, err)
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	})
 }
 
