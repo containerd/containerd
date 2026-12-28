@@ -23,6 +23,8 @@ import (
 	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/internal/cri/constants"
+	"github.com/containerd/containerd/v2/internal/cri/restoreintent"
 	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
 	"github.com/containerd/containerd/v2/pkg/tracing"
 	"github.com/containerd/errdefs"
@@ -130,6 +132,29 @@ func (c *criService) RemoveContainer(ctx context.Context, r *runtime.RemoveConta
 	c.containerStore.Delete(id)
 
 	c.containerNameIndex.ReleaseByKey(id)
+
+	// Release the VM restore session binding for a restore workload. The
+	// binding is created in CreateContainer and guards Start; it is only
+	// cleared on a CreateContainer failure elsewhere. Without releasing it when
+	// the container is removed, a subsequent CreateContainer for the same
+	// sandbox/attempt (e.g. kubelet recreating an exited workload) fails with
+	// "restore workload is already bound". Best-effort: a missing/foreign
+	// binding must not fail removal.
+	if container.Status.Get().Restore && c.restoreSessions != nil && sandbox.ID != "" {
+		if digest := sandbox.Config.GetAnnotations()[restoreintent.ManifestAnnotation]; digest != "" {
+			meta := sandbox.Config.GetMetadata()
+			policy := restoreintent.TargetPolicy{
+				Namespace: constants.K8sContainerdNamespace,
+				PodUID:    meta.GetUid(),
+				Attempt:   meta.GetAttempt(),
+				SandboxID: sandbox.ID,
+				Digest:    digest,
+			}
+			if err := c.restoreSessions.Unbind(ctx, policy, id); err != nil {
+				log.G(ctx).WithError(err).Debugf("failed to release restore session for container %q", id)
+			}
+		}
+	}
 
 	c.generateAndSendContainerEvent(ctx, id, container.SandboxID, runtime.ContainerEventType_CONTAINER_DELETED_EVENT)
 

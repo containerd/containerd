@@ -452,11 +452,16 @@ func (c *CRIImageService) UpdateImage(ctx context.Context, r string) error {
 		if labels[key] != value {
 			// Make sure the image has the image id as its unique
 			// identifier that references the image in its lifetime.
-			configDesc, err := img.Config(ctx)
-			if err != nil {
+			// A checkpoint index image has no OCI config; its id is the
+			// index digest (imagestore derives the same id).
+			var id string
+			if desc, err := img.Config(ctx); err == nil {
+				id = desc.Digest.String()
+			} else if isCheckpointImage(ctx, img) {
+				id = img.Target().Digest.String()
+			} else {
 				return fmt.Errorf("get image id: %w", err)
 			}
-			id := configDesc.Digest.String()
 			if err := c.createOrUpdateImageReference(ctx, id, img.Target(), criLabels); err != nil {
 				return fmt.Errorf("create image id reference %q: %w", id, err)
 			}

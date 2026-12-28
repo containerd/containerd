@@ -23,10 +23,18 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	goruntime "runtime"
 	"slices"
 	"strings"
 
+	"github.com/containerd/containerd/v2/core/containers"
+	"github.com/containerd/containerd/v2/core/mount"
+	"github.com/containerd/containerd/v2/core/runtime"
+	"github.com/containerd/containerd/v2/pkg/protobuf/proto"
+	"github.com/containerd/containerd/v2/pkg/timeout"
+	"github.com/containerd/containerd/v2/plugins"
+	"github.com/containerd/containerd/v2/plugins/services/warning"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
@@ -37,13 +45,6 @@ import (
 	"github.com/opencontainers/runtime-spec/specs-go/features"
 
 	apitypes "github.com/containerd/containerd/api/types"
-
-	"github.com/containerd/containerd/v2/core/mount"
-	"github.com/containerd/containerd/v2/core/runtime"
-	"github.com/containerd/containerd/v2/pkg/protobuf/proto"
-	"github.com/containerd/containerd/v2/pkg/timeout"
-	"github.com/containerd/containerd/v2/plugins"
-	"github.com/containerd/containerd/v2/plugins/services/warning"
 )
 
 const (
@@ -288,6 +289,21 @@ func (m *TaskManager) Tasks(ctx context.Context, all bool) ([]runtime.Task, erro
 	return out, nil
 }
 
+// deleteRouting reports whether deleting the task with the given bundle must
+// keep shared-shim semantics (skip waitShutdown). The bundle's sandbox member
+// file — written by ShimManager.Start only when a task actually joins a
+// sandbox's shared shim — is the durable record of that join; the container
+// record's SandboxID alone is not, because a rerouted legacy VM restore keeps
+// its CRI-assigned SandboxID while running on its own shim. Deleting such a
+// restore as sandboxed would orphan its shim.
+func deleteRouting(container *containers.Container, bundlePath string) bool {
+	if container == nil || container.SandboxID == "" {
+		return false
+	}
+	id, err := os.ReadFile(filepath.Join(bundlePath, "sandbox"))
+	return err == nil && len(id) > 0
+}
+
 // Delete deletes the task and shim instance
 func (m *TaskManager) Delete(ctx context.Context, taskID string) (*runtime.Exit, error) {
 	shim, err := m.manager.shims.Get(ctx, taskID)
@@ -305,7 +321,7 @@ func (m *TaskManager) Delete(ctx context.Context, taskID string) (*runtime.Exit,
 		return nil, err
 	}
 
-	sandboxed := container.SandboxID != ""
+	sandboxed := deleteRouting(&container, shim.Bundle())
 
 	exit, err := shimTask.delete(ctx, sandboxed, func(ctx context.Context, id string) {
 		m.manager.shims.Delete(ctx, id)

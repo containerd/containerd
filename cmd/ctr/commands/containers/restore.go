@@ -71,9 +71,13 @@ var restoreCommand = &cli.Command{
 			checkpoint = containerd.NewImage(client, ck)
 		}
 
+		restoreSpec := containerd.WithRestoreSpec
+		if cliContext.Bool("live") {
+			restoreSpec = containerd.WithRestoreLiveSpec
+		}
 		opts := []containerd.RestoreOpts{
 			containerd.WithRestoreImage,
-			containerd.WithRestoreSpec,
+			restoreSpec,
 			containerd.WithRestoreRuntime,
 		}
 		if cliContext.Bool("rw") {

@@ -58,6 +58,27 @@ func WithNewSnapshot(id string, i containerd.Image, appendSnapshotLabels bool, o
 	}
 }
 
+// WithEmptySnapshot prepares a writable snapshot with no parent image, used for
+// a VM restore workload whose real root filesystem lives inside the restored
+// guest (the kata shim stages the exported rootfs diffs onto the restored
+// drives). The workload references a checkpoint image that has no OCI layers,
+// so the normal WithNewSnapshot/Unpack path cannot build it; an empty snapshot
+// gives the container a valid SnapshotKey without touching the checkpoint
+// image as a layer source.
+func WithEmptySnapshot(id string, opts ...snapshots.Opt) containerd.NewContainerOpts {
+	return func(ctx context.Context, client *containerd.Client, c *containers.Container) error {
+		if c.Snapshotter == "" {
+			return errors.New("no snapshotter set for container")
+		}
+		s := client.SnapshotService(c.Snapshotter)
+		if _, err := s.Prepare(ctx, id, "", opts...); err != nil {
+			return err
+		}
+		c.SnapshotKey = id
+		return nil
+	}
+}
+
 func unpackImage(ctx context.Context, client *containerd.Client, i containerd.Image, snapshotter string, appendSnapshotLabels bool) error {
 	ctx, done, err := client.WithLease(ctx)
 	if err != nil {

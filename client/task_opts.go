@@ -117,6 +117,52 @@ func WithCheckpointImagePath(path string) CheckpointTaskOpts {
 	}
 }
 
+// WithRestoreFromPath restores a task from a previously validated filesystem path.
+func WithRestoreFromPath(path string) NewTaskOpts {
+	return func(ctx context.Context, c *Client, ti *TaskInfo) error {
+		if path == "" {
+			return fmt.Errorf("restore path must not be empty: %w", errdefs.ErrInvalidArgument)
+		}
+		ti.Checkpoint = &types.Descriptor{Annotations: map[string]string{"RestoreFromPath": path}}
+		return nil
+	}
+}
+
+const (
+	RestorePhaseAnnotation      = "io.containerd.restore.phase"
+	RestoreDeferStartAnnotation = "io.containerd.restore.defer-start"
+)
+
+// RestorePhase identifies which phase of a trusted VM restore is being created.
+type RestorePhase string
+
+const (
+	RestorePhaseSandbox  RestorePhase = "sandbox"
+	RestorePhaseWorkload RestorePhase = "workload"
+)
+
+func (p RestorePhase) valid() bool {
+	return p == RestorePhaseSandbox || p == RestorePhaseWorkload
+}
+
+// WithTrustedVMRestore restores a trusted VM task and records its phase in the descriptor.
+func WithTrustedVMRestore(path string, phase RestorePhase, deferStart bool) NewTaskOpts {
+	return func(ctx context.Context, c *Client, ti *TaskInfo) error {
+		if path == "" {
+			return fmt.Errorf("restore path must not be empty: %w", errdefs.ErrInvalidArgument)
+		}
+		if !phase.valid() {
+			return fmt.Errorf("invalid restore phase %q: %w", phase, errdefs.ErrInvalidArgument)
+		}
+		ti.Checkpoint = &types.Descriptor{Annotations: map[string]string{
+			"RestoreFromPath":           path,
+			RestorePhaseAnnotation:      string(phase),
+			RestoreDeferStartAnnotation: fmt.Sprintf("%t", deferStart),
+		}}
+		return nil
+	}
+}
+
 // WithRestoreImagePath sets image path for create option
 func WithRestoreImagePath(path string) NewTaskOpts {
 	return func(ctx context.Context, c *Client, ti *TaskInfo) error {

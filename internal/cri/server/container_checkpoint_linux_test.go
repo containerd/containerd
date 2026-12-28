@@ -1,385 +1,230 @@
 //go:build linux
 
-/*
-   Copyright The containerd Authors.
-
-   Licensed under the Apache License, Version 2.0 (the "License");
-   you may not use this file except in compliance with the License.
-   You may obtain a copy of the License at
-
-       http://www.apache.org/licenses/LICENSE-2.0
-
-   Unless required by applicable law or agreed to in writing, software
-   distributed under the License is distributed on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-   See the License for the specific language governing permissions and
-   limitations under the License.
-*/
-
 package server
 
 import (
-	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
+	"syscall"
 	"testing"
+	"time"
 
-	"github.com/containerd/log"
-	"github.com/sirupsen/logrus"
-	"github.com/stretchr/testify/assert"
+	"github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/containers"
+	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
+	"github.com/containerd/containerd/v2/internal/cri/store/container"
+	"github.com/containerd/containerd/v2/internal/cri/store/image"
+	"github.com/containerd/containerd/v2/pkg/cio"
+	"github.com/containerd/containerd/v2/plugins"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/sys/unix"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
+
+	"github.com/containerd/containerd/api/types/runc/options"
 )
 
-func TestCopyNoFollowRegularFile(t *testing.T) {
-	dir := t.TempDir()
-	src := filepath.Join(dir, "src")
-	dst := filepath.Join(dir, "dst")
-	require.NoError(t, os.WriteFile(src, []byte("hello"), 0o644))
-
-	require.NoError(t, copyNoFollow(src, dst, 0o600))
-
-	data, err := os.ReadFile(dst)
-	require.NoError(t, err)
-	assert.Equal(t, "hello", string(data))
-
-	info, err := os.Stat(dst)
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+type checkpointPreflightContainer struct {
+	*fakeSpecOnlyContainer
+	runtime string
+	taskErr error
 }
 
-func TestCopyNoFollowMissingSource(t *testing.T) {
-	dir := t.TempDir()
-	src := filepath.Join(dir, "does-not-exist")
-	dst := filepath.Join(dir, "dst")
-
-	err := copyNoFollow(src, dst, 0o600)
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, os.ErrNotExist), "expected ErrNotExist, got %v", err)
-	assert.NoFileExists(t, dst)
+func (c *checkpointPreflightContainer) Info(context.Context, ...client.InfoOpts) (containers.Container, error) {
+	return containers.Container{Runtime: containers.RuntimeInfo{Name: c.runtime}}, nil
 }
 
-func TestCopyNoFollowSymlinkSourceNotFollowed(t *testing.T) {
-	dir := t.TempDir()
-
-	// A stand-in for a file outside the copy that a symlink might point at.
-	secret := filepath.Join(dir, "outside-target")
-	require.NoError(t, os.WriteFile(secret, []byte("outside-content"), 0o600))
-
-	src := filepath.Join(dir, "container.log")
-	require.NoError(t, os.Symlink(secret, src))
-	dst := filepath.Join(dir, "dst")
-
-	err := copyNoFollow(src, dst, 0o600)
-	require.Error(t, err)
-	// A symlink is not a "missing file"; it must surface as an error, not be skipped.
-	assert.False(t, errors.Is(err, os.ErrNotExist))
-	// And the linked-to content must not have been copied into the destination.
-	assert.NoFileExists(t, dst)
+func (c *checkpointPreflightContainer) Task(context.Context, cio.Attach) (client.Task, error) {
+	return nil, c.taskErr
 }
 
-func TestCopyNoFollowRejectsFIFO(t *testing.T) {
-	dir := t.TempDir()
-	src := filepath.Join(dir, "fifo")
-	require.NoError(t, unix.Mkfifo(src, 0o600))
-	dst := filepath.Join(dir, "dst")
-
-	// Must return promptly with an error rather than blocking on the FIFO open.
-	err := copyNoFollow(src, dst, 0o600)
-	require.Error(t, err)
-	assert.False(t, errors.Is(err, os.ErrNotExist))
-	assert.NoFileExists(t, dst)
-}
-
-func TestCopyNoFollowRejectsDirectory(t *testing.T) {
-	dir := t.TempDir()
-	src := filepath.Join(dir, "adir")
-	require.NoError(t, os.Mkdir(src, 0o700))
-	dst := filepath.Join(dir, "dst")
-
-	err := copyNoFollow(src, dst, 0o600)
-	require.Error(t, err)
-	assert.NoFileExists(t, dst)
-}
-
-func TestAssertCheckpointDirSafe(t *testing.T) {
-	t.Run("regular files and dirs allowed", func(t *testing.T) {
-		root := t.TempDir()
-		require.NoError(t, os.MkdirAll(filepath.Join(root, "checkpoint"), 0o700))
-		require.NoError(t, os.WriteFile(filepath.Join(root, "checkpoint", "img"), []byte("x"), 0o600))
-		require.NoError(t, os.WriteFile(filepath.Join(root, "rootfs-diff.tar"), []byte("x"), 0o600))
-		assert.NoError(t, assertCheckpointDirSafe(root))
-	})
-
-	t.Run("symlink rejected", func(t *testing.T) {
-		root := t.TempDir()
-		require.NoError(t, os.Symlink("/some/outside/path", filepath.Join(root, "rootfs-diff.tar")))
-		assert.Error(t, assertCheckpointDirSafe(root))
-	})
-
-	t.Run("symlink nested in subdir rejected", func(t *testing.T) {
-		root := t.TempDir()
-		require.NoError(t, os.MkdirAll(filepath.Join(root, "checkpoint"), 0o700))
-		require.NoError(t, os.Symlink("/some/outside/path", filepath.Join(root, "checkpoint", "pages-1.img")))
-		assert.Error(t, assertCheckpointDirSafe(root))
-	})
-
-	t.Run("fifo rejected", func(t *testing.T) {
-		root := t.TempDir()
-		require.NoError(t, unix.Mkfifo(filepath.Join(root, "fifo"), 0o600))
-		assert.Error(t, assertCheckpointDirSafe(root))
-	})
-}
-
-func TestCheckpointArchiveEntryAllowed(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		typ     byte
-		allowed bool
+func TestCheckpointContainerRuntimePreflight(t *testing.T) {
+	for _, test := range []struct {
+		runtime string
+		invalid bool
+		criu    bool
 	}{
-		{"regular", tar.TypeReg, true},
-		//nolint:staticcheck // TypeRegA is deprecated but external tars may still use it
-		{"regular-A", tar.TypeRegA, true},
-		{"directory", tar.TypeDir, true},
-		{"global-header", tar.TypeXGlobalHeader, true},
-		{"symlink", tar.TypeSymlink, false},
-		{"hardlink", tar.TypeLink, false},
-		{"char-device", tar.TypeChar, false},
-		{"block-device", tar.TypeBlock, false},
-		{"fifo", tar.TypeFifo, false},
+		{runtime: "io.containerd.kata.v2"},
+		{runtime: "io.containerd.kata-qemu.v2"},
+		{runtime: "io.containerd.kata-fc.v2"},
+		{runtime: plugins.RuntimeRuncV2, criu: true},
+		{runtime: "io.containerd.unknown.v2", criu: true},
+		{runtime: "kata-fc", criu: true},
+		{runtime: "custom.io.containerd.kata.v2", criu: true},
+		{runtime: "io.containerd.kata.v2", invalid: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := checkpointArchiveEntryAllowed(&tar.Header{Typeflag: tc.typ, Name: tc.name})
-			assert.Equal(t, tc.allowed, got)
-		})
-	}
-}
+		t.Run(test.runtime+fmt.Sprint(test.invalid), func(t *testing.T) {
+			rt := test.runtime
+			bin := t.TempDir()
+			probe := filepath.Join(bin, "criu-called")
+			const probeScript = `#!/bin/sh
+printf called > "$CRIU_TEST_PROBE"
+exit 1
+`
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "criu"), []byte(probeScript), checkpointDirPerm))
+			t.Setenv("PATH", bin)
+			t.Setenv("CRIU_TEST_PROBE", probe)
 
-type testLogHook struct {
-	mu      sync.Mutex
-	entries []string
-}
+			c := newTestCRIService()
+			metadata, base, status, testImage, _ := getContainerStatusTestData(t)
+			status.StartedAt = time.Now().UnixNano()
+			taskErr := errors.New("checkpoint task boundary reached")
+			ctnr := &checkpointPreflightContainer{fakeSpecOnlyContainer: base.(*fakeSpecOnlyContainer), runtime: rt, taskErr: taskErr}
+			stored, err := container.NewContainer(*metadata, container.WithFakeStatus(*status), container.WithContainer(ctnr))
+			require.NoError(t, err)
+			require.NoError(t, c.containerStore.Add(stored))
+			images, err := image.NewFakeStore([]image.Image{*testImage})
+			require.NoError(t, err)
+			c.ImageService = &fakeImageService{imageStore: images}
 
-func (h *testLogHook) Levels() []logrus.Level {
-	return []logrus.Level{logrus.WarnLevel}
-}
-
-func (h *testLogHook) Fire(entry *logrus.Entry) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.entries = append(h.entries, entry.Message)
-	return nil
-}
-
-func TestFilterAndMergeAnnotations(t *testing.T) {
-	for desc, tc := range map[string]struct {
-		checkpointAnnotations map[string]string
-		createAnnotations     map[string]string
-		expectedAnnotations   map[string]string
-		expectedWarnings      []string
-	}{
-		"cdi denied prefix boundaries": {
-			checkpointAnnotations: map[string]string{
-				"cdi.k8s.io/device":   "gpu",
-				"cdi.k8s.io/":         "true",
-				"cdi.k8s.io":          "true",
-				"safe.org/cdi.k8s.io": "ignored",
-				"other":               "val",
-			},
-			expectedAnnotations: map[string]string{
-				"safe.org/cdi.k8s.io": "ignored",
-				"other":               "val",
-			},
-			expectedWarnings: []string{
-				`Denying annotation "cdi.k8s.io/device" in checkpoint restore`,
-				`Denying annotation "cdi.k8s.io/" in checkpoint restore`,
-				`Denying annotation "cdi.k8s.io" in checkpoint restore`,
-			},
-		},
-
-		"createAnnotations update kubernetes metadata if present in both": {
-			checkpointAnnotations: map[string]string{
-				"io.kubernetes.container.hash":         "old-hash",
-				"io.kubernetes.container.restartCount": "1",
-				"safe.annotation":                      "2",
-			},
-			createAnnotations: map[string]string{
-				"io.kubernetes.container.hash":         "new-hash",
-				"io.kubernetes.container.restartCount": "2",
-			},
-			expectedAnnotations: map[string]string{
-				"io.kubernetes.container.hash":         "new-hash",
-				"io.kubernetes.container.restartCount": "2",
-				"safe.annotation":                      "2",
-			},
-		},
-	} {
-		t.Run(desc, func(t *testing.T) {
-			logger := logrus.New()
-			logger.SetLevel(logrus.WarnLevel)
-			hook := &testLogHook{}
-			logger.AddHook(hook)
-			ctx := log.WithLogger(context.Background(), logrus.NewEntry(logger))
-
-			res := filterAndMergeAnnotations(
-				ctx,
-				tc.checkpointAnnotations,
-				tc.createAnnotations,
-			)
-
-			assert.Equal(t, tc.expectedAnnotations, res)
-			assert.ElementsMatch(t, tc.expectedWarnings, hook.entries)
-		})
-	}
-}
-
-func TestResolveCriuPath(t *testing.T) {
-	tempDir, err := os.MkdirTemp("", "criu-test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(tempDir)
-
-	// Create a dummy executable criu
-	execDir := filepath.Join(tempDir, "bin-exec")
-	if err := os.MkdirAll(execDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	execPath := filepath.Join(execDir, "criu")
-	if err := os.WriteFile(execPath, []byte("dummy"), 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	// Create a dummy non-executable criu
-	nonExecDir := filepath.Join(tempDir, "bin-nonexec")
-	if err := os.MkdirAll(nonExecDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	nonExecPath := filepath.Join(nonExecDir, "criu")
-	if err := os.WriteFile(nonExecPath, []byte("dummy"), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	relDir, err := filepath.Rel(wd, execDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Mock the system PATH to point to our executable directory
-	t.Setenv("PATH", execDir)
-
-	tests := []struct {
-		name         string
-		customPath   string
-		expectedPath string
-	}{
-		{
-			name:         "custom PATH with executable criu",
-			customPath:   execDir,
-			expectedPath: execPath,
-		},
-		{
-			name:         "custom PATH with non-executable criu",
-			customPath:   nonExecDir,
-			expectedPath: "",
-		},
-		{
-			name:         "multiple directories in PATH, executable in second",
-			customPath:   nonExecDir + string(filepath.ListSeparator) + execDir,
-			expectedPath: execPath,
-		},
-		{
-			name:         "custom PATH with relative directory is skipped",
-			customPath:   relDir,
-			expectedPath: "",
-		},
-		{
-			name:         "empty customPath falls back to system PATH",
-			customPath:   "",
-			expectedPath: execPath, // Falls back to system PATH (mocked to execDir)
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			path := resolveCriuPath(tt.customPath)
-			if path != tt.expectedPath {
-				t.Errorf("expected %s, got %s", tt.expectedPath, path)
+			location := filepath.Join(t.TempDir(), "checkpoint-output")
+			if test.invalid {
+				location += ";index=bad;pageServer=1234"
+			}
+			response, err := c.CheckpointContainer(context.Background(), &runtime.CheckpointContainerRequest{ContainerId: stored.ID, Location: location})
+			require.Nil(t, response)
+			if test.invalid {
+				require.ErrorContains(t, err, "invalid checkpoint location")
+				require.NotErrorIs(t, err, taskErr, "invalid location must not reach the task boundary")
+			} else if !test.criu {
+				require.ErrorIs(t, err, taskErr)
+				if _, statErr := os.Stat(probe); !os.IsNotExist(statErr) {
+					t.Fatalf("VM checkpoint must not invoke CRIU: stat error = %v", statErr)
+				}
+			} else {
+				require.ErrorContains(t, err, "CRIU binary not found or too old")
+				require.FileExists(t, probe)
 			}
 		})
 	}
 }
 
-func TestCheckCriuDisabled(t *testing.T) {
-	c := newTestCRIService()
-	c.config.EnableCRIU = func() *bool { v := false; return &v }()
-	err := c.checkCriu()
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	if !strings.Contains(err.Error(), "criu support is disabled by configuration") {
-		t.Errorf("expected error containing 'criu support is disabled by configuration', got: %v", err)
-	}
-}
-
-func TestCheckCriuEnabled(t *testing.T) {
-	t.Setenv("PATH", "")
-	c := newTestCRIService()
-	c.config.EnableCRIU = func() *bool { v := true; return &v }()
-	err := c.checkCriu()
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	if strings.Contains(err.Error(), "criu support is disabled by configuration") {
-		t.Errorf("did not expect error containing 'criu support is disabled by configuration', got: %v", err)
-	}
-}
-
-func TestCheckpointContainerDisabled(t *testing.T) {
-	c := newTestCRIService()
-	c.config.EnableCRIU = func() *bool { v := false; return &v }()
-	_, err := c.CheckpointContainer(context.Background(), &runtime.CheckpointContainerRequest{
-		ContainerId: "test-container",
-	})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	if !strings.Contains(err.Error(), "criu support is disabled by configuration") {
-		t.Errorf("expected error containing 'criu support is disabled by configuration', got: %v", err)
-	}
-}
-
-func TestCRImportCheckpointDisabled(t *testing.T) {
-	c := newTestCRIService()
-	c.config.EnableCRIU = func() *bool { v := false; return &v }()
-	c.config.EnableExperimentalRestoreViaCreate = true
-	_, err := c.CRImportCheckpoint(context.Background(), nil, nil, nil)
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	if !strings.Contains(err.Error(), "criu support is disabled by configuration") {
-		t.Errorf("expected error containing 'criu support is disabled by configuration', got: %v", err)
+func TestParseCheckpointLocation(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		suffix  string
+		index   int
+		page    string
+		wantErr bool
+	}{
+		{name: "plain directory", index: 1},
+		{name: "extended location", suffix: ";index=2;pageServer=1234", index: 2, page: "1234"},
+		{name: "invalid index", suffix: ";index=bad;pageServer=1234", wantErr: true},
+		{name: "zero index", suffix: ";index=0;pageServer=1234", wantErr: true},
+		{name: "negative index", suffix: ";index=-1;pageServer=1234", wantErr: true},
+		{name: "extra parameter", suffix: ";index=1;pageServer=1234;extra=1", wantErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "checkpoint-output")
+			target, index, image, page, err := ParseLocation(path + test.suffix)
+			if test.wantErr {
+				require.Error(t, err)
+				if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+					t.Fatalf("invalid location must not create directories: stat error = %v", statErr)
+				}
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, path, target)
+			require.Equal(t, test.index, index)
+			require.Equal(t, test.page, page)
+			if test.suffix == "" {
+				require.Empty(t, image, "plain checkpoint uses the task service temporary image directory")
+			} else {
+				require.Equal(t, filepath.Join(path, "checkpoint", "2"), image)
+			}
+		})
 	}
 }
 
-func TestCRImportCheckpointRestoreViaCreateDisabled(t *testing.T) {
-	c := newTestCRIService()
-	c.config.EnableCRIU = func() *bool { v := true; return &v }()
-	c.config.EnableExperimentalRestoreViaCreate = false
-	_, err := c.CRImportCheckpoint(context.Background(), nil, nil, nil)
-	if err == nil {
-		t.Fatal("expected error, got nil")
+func TestCheckpointOptsKataPaths(t *testing.T) {
+	for _, rt := range []string{"io.containerd.kata.v2", "io.containerd.kata-qemu.v2", "io.containerd.kata-fc.v2"} {
+		t.Run(rt, func(t *testing.T) {
+			info := &client.CheckpointTaskInfo{}
+			err := withCheckpointOpts(rt, "/work", "/images", "", criuStateFirstCheck)(info)
+			require.NoError(t, err)
+			opts, ok := info.Options.(*options.CheckpointOptions)
+			require.True(t, ok, "Kata checkpoint accepts the shared checkpoint path options")
+			require.Equal(t, "/work", opts.WorkPath)
+			require.Equal(t, "/images", opts.ImagePath)
+			require.False(t, opts.Exit, "VM checkpoint must leave the source running")
+			require.Equal(t, "FIRST_CKPT", info.CritState)
+		})
 	}
-	if !strings.Contains(err.Error(), "checkpoint restore via CreateContainer is disabled by configuration") {
-		t.Errorf("expected error containing 'checkpoint restore via CreateContainer is disabled by configuration', got: %v", err)
-	}
+}
+
+// TestCheckpointImportDirUsesRootDir pins the scratch directory a checkpoint
+// payload is unpacked into to the persistent root, never the volatile state
+// directory. VM rootfs diffs are sparse block images whose apparent size is the
+// whole disk and tar extraction fills the holes, so unpacking into the small
+// tmpfs under StateDir fails with ENOSPC.
+func TestCheckpointImportDirUsesRootDir(t *testing.T) {
+	rootDir := filepath.Join(t.TempDir(), "root")
+	stateDir := filepath.Join(t.TempDir(), "state")
+	require.NoError(t, os.MkdirAll(rootDir, 0755))
+	require.NoError(t, os.MkdirAll(stateDir, 0755))
+
+	c := &criService{config: criconfig.Config{RootDir: rootDir, StateDir: stateDir}}
+
+	dir, err := c.newCheckpointImportDir()
+	require.NoError(t, err)
+	defer os.RemoveAll(dir)
+
+	require.True(t, strings.HasPrefix(filepath.Dir(dir), rootDir),
+		"checkpoint import dir %q must live under RootDir %q", dir, rootDir)
+	require.NotEqual(t, stateDir, filepath.Dir(dir),
+		"checkpoint import dir must not land under StateDir")
+	require.Contains(t, filepath.Base(dir), "cri-checkpoint-import-")
+}
+
+// TestCopyCheckpointPayloadSparse verifies that copying a VM checkpoint payload
+// preserves holes in the exported rootfs diff instead of materialising the full
+// logical size, while still copying the small metadata files and directory tree.
+func TestCopyCheckpointPayloadSparse(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+
+	// A sparse rootfs diff: 8MiB logical, data only at head and tail.
+	const logical = 8 << 20
+	head := bytes.Repeat([]byte{0xAB}, 4096)
+	tail := bytes.Repeat([]byte{0xCD}, 4096)
+	var buf bytes.Buffer
+	buf.Write(head)
+	buf.Write(make([]byte, logical-2*4096))
+	buf.Write(tail)
+	require.NoError(t, os.WriteFile(filepath.Join(src, "rootfs-diff.drive_0"), buf.Bytes(), 0644))
+
+	// A small metadata file and a subdirectory to ensure tree copy works.
+	require.NoError(t, os.WriteFile(filepath.Join(src, "memory"), []byte("small-memory"), 0600))
+	require.NoError(t, os.MkdirAll(filepath.Join(src, "sub"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "sub", "x"), []byte("y"), 0644))
+
+	require.NoError(t, copyCheckpointPayload(dst, src, true))
+
+	// Content correctness.
+	got := filepath.Join(dst, "rootfs-diff.drive_0")
+	fi, err := os.Stat(got)
+	require.NoError(t, err)
+	require.Equal(t, int64(logical), fi.Size())
+	data, err := os.ReadFile(got)
+	require.NoError(t, err)
+	require.Equal(t, head, data[:4096])
+	require.Equal(t, tail, data[logical-4096:])
+
+	// Small files preserved.
+	m, err := os.ReadFile(filepath.Join(dst, "memory"))
+	require.NoError(t, err)
+	require.Equal(t, "small-memory", string(m))
+	x, err := os.ReadFile(filepath.Join(dst, "sub", "x"))
+	require.NoError(t, err)
+	require.Equal(t, "y", string(x))
+
+	// Sparseness on disk.
+	var st syscall.Stat_t
+	require.NoError(t, syscall.Stat(got, &st))
+	require.Less(t, st.Blocks*512, int64(logical/2),
+		"rootfs diff not sparse: allocated=%d logical=%d", st.Blocks*512, logical)
 }

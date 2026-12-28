@@ -22,13 +22,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/containerd/log"
-	"github.com/containerd/plugin"
-	"github.com/containerd/plugin/registry"
-	"google.golang.org/grpc"
-	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
-
 	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/metadata"
 	"github.com/containerd/containerd/v2/core/sandbox"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	"github.com/containerd/containerd/v2/internal/cri/constants"
@@ -39,7 +34,12 @@ import (
 	"github.com/containerd/containerd/v2/plugins"
 	"github.com/containerd/containerd/v2/plugins/services/warning"
 	"github.com/containerd/containerd/v2/version"
+	"github.com/containerd/log"
 	"github.com/containerd/platforms"
+	"github.com/containerd/plugin"
+	"github.com/containerd/plugin/registry"
+	"google.golang.org/grpc"
+	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
 // Register CRI service plugin
@@ -56,6 +56,7 @@ func init() {
 			plugins.EventPlugin,
 			plugins.ServicePlugin,
 			plugins.LeasePlugin,
+			plugins.MetadataPlugin,
 			plugins.SandboxStorePlugin,
 			plugins.TransferPlugin,
 			plugins.WarningPlugin,
@@ -133,6 +134,10 @@ func initCRIService(ic *plugin.InitContext) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to get streaming config: %w", err)
 	}
+	metadataPlugin, err := ic.GetSingle(plugins.MetadataPlugin)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get metadata store: %w", err)
+	}
 
 	var shimPath string
 	shimPlugin, err := ic.GetSingle(plugins.ShimPlugin)
@@ -156,6 +161,7 @@ func initCRIService(ic *plugin.InitContext) (any, error) {
 		StreamingConfig:    streamingConfig,
 		NRI:                getNRIAPI(ic),
 		Client:             client,
+		MetadataDB:         metadataPlugin.(*metadata.DB),
 		SandboxControllers: sbControllers,
 		ShimPath:           shimPath,
 		WarningService:     warn,

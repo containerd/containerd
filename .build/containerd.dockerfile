@@ -26,7 +26,8 @@ WORKDIR ${GOPATH}/src/app
 COPY . .
 
 ARG PKG=github.com/containerd/containerd/v2
-RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked --mount=type=cache,target=/var/cache/apt,sharing=shared <<'EOF'
+# APT requires exclusive access to both caches during parallel builds.
+RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked --mount=type=cache,target=/var/cache/apt,sharing=locked <<'EOF'
 #!/bin/bash -xeu
 apt-get update
 apt-get install -y --no-install-recommends libbpf-dev clang llvm bpftool

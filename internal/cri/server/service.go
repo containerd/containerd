@@ -39,10 +39,12 @@ import (
 
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/introspection"
+	"github.com/containerd/containerd/v2/core/metadata"
 	_ "github.com/containerd/containerd/v2/core/runtime" // for typeurl init
 	"github.com/containerd/containerd/v2/core/sandbox"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	"github.com/containerd/containerd/v2/internal/cri/nri"
+	"github.com/containerd/containerd/v2/internal/cri/restoreintent"
 	"github.com/containerd/containerd/v2/internal/cri/server/events"
 	"github.com/containerd/containerd/v2/internal/cri/server/images"
 	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
@@ -145,6 +147,8 @@ type criService struct {
 	netPlugin map[string]cni.CNI
 	// client is an instance of the containerd client
 	client *containerd.Client
+	// restoreSessions owns durable CRI VM restore intent and workload binding.
+	restoreSessions *restoreintent.Sessions
 	// streamServer is the streaming server serves container streaming request.
 	streamServer streaming.Server
 	// eventMonitor is the monitor monitors containerd events.
@@ -197,6 +201,8 @@ type CRIServiceOptions struct {
 	// TODO: Replace this gradually with directly configured instances
 	Client *containerd.Client
 
+	MetadataDB *metadata.DB
+
 	// ShimPath is the custom PATH environment variable value from the shim manager
 	ShimPath string
 
@@ -211,14 +217,23 @@ func NewCRIService(options *CRIServiceOptions) (CRIService, runtime.RuntimeServi
 	labels := label.NewStore()
 	config := options.RuntimeService.Config()
 
+	// Apply the node's restore CPU-template identity before any restore request
+	// can be admitted. An empty value keeps the historical T2 default so
+	// existing nodes are unchanged.
+	restoreintent.SetTargetCPUProfile(config.RestoreTargetCPUProfile)
+
 	// Create the stats collector first so it can be passed to the stores
 	statsCollector := NewStatsCollector(config)
 
 	c := &criService{
-		RuntimeService:     options.RuntimeService,
-		ImageService:       options.ImageService,
-		config:             config,
-		client:             options.Client,
+		RuntimeService: options.RuntimeService,
+		ImageService:   options.ImageService,
+		config:         config,
+		client:         options.Client,
+		restoreSessions: &restoreintent.Sessions{
+			DB:   options.MetadataDB,
+			Root: config.RootDir,
+		},
 		imageFSPaths:       options.ImageService.ImageFSPaths(),
 		os:                 osinterface.RealOS{},
 		sandboxStore:       sandboxstore.NewStore(labels, statsCollector),

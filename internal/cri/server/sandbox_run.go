@@ -26,22 +26,23 @@ import (
 	"strings"
 	"time"
 
-	"github.com/containerd/errdefs"
-	"github.com/containerd/go-cni"
-	"github.com/containerd/log"
-	"github.com/containerd/typeurl/v2"
-	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
-
 	"github.com/containerd/containerd/v2/core/leases"
 	sb "github.com/containerd/containerd/v2/core/sandbox"
 	"github.com/containerd/containerd/v2/internal/cri/annotations"
 	"github.com/containerd/containerd/v2/internal/cri/bandwidth"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
+	"github.com/containerd/containerd/v2/internal/cri/constants"
+	"github.com/containerd/containerd/v2/internal/cri/restoreintent"
 	"github.com/containerd/containerd/v2/internal/cri/server/podsandbox"
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
 	"github.com/containerd/containerd/v2/internal/cri/util"
 	"github.com/containerd/containerd/v2/pkg/netns"
 	"github.com/containerd/containerd/v2/pkg/tracing"
+	"github.com/containerd/errdefs"
+	"github.com/containerd/go-cni"
+	"github.com/containerd/log"
+	"github.com/containerd/typeurl/v2"
+	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
 func init() {
@@ -58,8 +59,22 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 	defer span.End()
 
 	config := r.GetConfig()
+	if config == nil {
+		return nil, fmt.Errorf("sandbox config must be provided: %w", errdefs.ErrInvalidArgument)
+	}
+	if err := restoreintent.Validate(config.GetAnnotations(), r.GetRuntimeHandler()); err != nil {
+		return nil, err
+	}
+	restoreDigest, restoreRequested := config.GetAnnotations()[restoreintent.ManifestAnnotation]
+	if restoreRequested {
+		if c.restoreSessions == nil {
+			return nil, fmt.Errorf("VM restore session service unavailable: %w", errdefs.ErrFailedPrecondition)
+		}
+		if _, err := restoreintent.Resolve(c.restoreSessions.Root, restoreDigest); err != nil {
+			return nil, err
+		}
+	}
 	log.G(ctx).Debugf("Sandbox config %+v", config)
-
 	// Generate unique id and name for the sandbox and reserve the name.
 	id := util.GenerateID()
 	metadata := config.GetMetadata()
@@ -160,6 +175,28 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 
 	if _, err := c.client.SandboxStore().Create(ctx, sandboxInfo); err != nil {
 		return nil, fmt.Errorf("failed to save sandbox metadata: %w", err)
+	}
+	if restoreRequested {
+		policy := restoreintent.TargetPolicy{
+			Namespace: constants.K8sContainerdNamespace,
+			PodUID:    metadata.GetUid(),
+			Attempt:   metadata.GetAttempt(),
+			SandboxID: id,
+			Digest:    restoreDigest,
+		}
+		if _, err := c.restoreSessions.Prepare(util.WithNamespace(ctx), policy); err != nil {
+			return nil, err
+		}
+		defer func() {
+			if retErr != nil {
+				deferCtx, deferCancel := util.DeferContext()
+				defer deferCancel()
+				if err := c.restoreSessions.Delete(deferCtx, policy, ""); err != nil {
+					log.G(deferCtx).WithError(err).Error("failed to delete restore session during sandbox cleanup")
+				}
+			}
+		}()
+		log.G(ctx).WithField("digest", restoreDigest).WithField("sandbox", id).Info("CRI VM restore sandbox prepared")
 	}
 	defer func() {
 		if retErr != nil && cleanupErr == nil {
@@ -298,6 +335,7 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 
 	ctrl, err := c.sandboxService.StartSandbox(ctx, sandbox.Sandboxer, id)
 	if err != nil {
+		log.G(ctx).Debugf("RunPodSandbox StartSandbox err: %v", err)
 		var cerr podsandbox.CleanupErr
 		if errors.As(err, &cerr) {
 			cleanupErr = fmt.Errorf("failed to cleanup sandbox: %w", cerr)

@@ -25,26 +25,22 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/containerd/containerd/v2/pkg/tracing"
-	"github.com/containerd/errdefs"
-	"github.com/containerd/log"
-	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
-
 	crmetadata "github.com/checkpoint-restore/checkpointctl/lib"
+	"github.com/checkpoint-restore/go-criu/v7/stats"
 	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/internal/cri/constants"
 	cio "github.com/containerd/containerd/v2/internal/cri/io"
+	"github.com/containerd/containerd/v2/internal/cri/restoreintent"
 	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
 	ctrdutil "github.com/containerd/containerd/v2/internal/cri/util"
 	containerdio "github.com/containerd/containerd/v2/pkg/cio"
 	cioutil "github.com/containerd/containerd/v2/pkg/ioutil"
+	"github.com/containerd/containerd/v2/pkg/tracing"
+	"github.com/containerd/errdefs"
+	"github.com/containerd/log"
+	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
-
-// checkpointRestoreDir is the subdirectory under a container's persistent state
-// directory into which checkpoint content (CRIU images, container.log,
-// rootfs-diff.tar, ...) is unpacked during restore. Confining it here keeps
-// checkpoint content from colliding with containerd's own files in the state dir.
-const checkpointRestoreDir = "ctrd-restore"
 
 // StartContainer starts the container.
 func (c *criService) StartContainer(ctx context.Context, r *runtime.StartContainerRequest) (retRes *runtime.StartContainerResponse, retErr error) {
@@ -114,33 +110,62 @@ func (c *criService) StartContainer(ctx context.Context, r *runtime.StartContain
 		// If during start the container is detected as a checkpoint the container
 		// will be marked with Restore() == true. In this case not the normal
 		// start code is needed but this code which does a restore.
-		pid, err := container.Restore(
-			ctx,
-			ioCreation,
-			filepath.Join(c.getContainerRootDir(r.GetContainerId()), checkpointRestoreDir, crmetadata.CheckpointDirectory),
-		)
+		restorePath := filepath.Join(c.getContainerRootDir(r.GetContainerId()), crmetadata.CheckpointDirectory)
+		var restoreOpts []containerd.NewTaskOpts
+		if digest, trustedVMRestore := sandbox.Config.GetAnnotations()[restoreintent.ManifestAnnotation]; trustedVMRestore {
+			if err := restoreintent.Validate(sandbox.Config.GetAnnotations(), sandbox.RuntimeHandler); err != nil {
+				return nil, err
+			}
+			if config.GetAnnotations()[restoreintent.RuntimeAnnotation] != "true" {
+				return nil, fmt.Errorf("validated VM restore workload marker is missing: %w", errdefs.ErrFailedPrecondition)
+			}
+			if c.restoreSessions == nil {
+				return nil, fmt.Errorf("VM restore session service unavailable: %w", errdefs.ErrFailedPrecondition)
+			}
+			sandboxMetadata := sandbox.Config.GetMetadata()
+			policy := restoreintent.TargetPolicy{
+				Namespace: constants.K8sContainerdNamespace,
+				PodUID:    sandboxMetadata.GetUid(),
+				Attempt:   sandboxMetadata.GetAttempt(),
+				SandboxID: sandbox.ID,
+				Digest:    digest,
+			}
+			if _, err := c.restoreSessions.RequireBound(ctrdutil.NamespacedContext(), policy, id); err != nil {
+				return nil, err
+			}
+			restorePath, err = restoreintent.Resolve(c.restoreSessions.Root, digest)
+			if err != nil {
+				return nil, fmt.Errorf("resolve trusted VM restore artifact: %w", err)
+			}
+			restoreOpts = append(restoreOpts, containerd.WithTrustedVMRestore(restorePath, containerd.RestorePhaseWorkload, true))
+		}
+		pid, err := container.Restore(ctx, ioCreation, restorePath, restoreOpts...)
 
 		if err != nil {
 			return nil, fmt.Errorf("failed to restore containerd task: %w", err)
 		}
-		// Update container start timestamp.
-		if err := cntr.Status.UpdateSync(func(status containerstore.Status) (containerstore.Status, error) {
-			if pid < 0 {
-				return status, fmt.Errorf("restore returned a PID < 0 (%d); that should not happen", pid)
+		if pid < 0 {
+			return nil, fmt.Errorf("restore returned a PID < 0 (%d); that should not happen", pid)
+		}
+
+		task, err := cntr.Container.Task(ctx, nil)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get task for container %q: %w", id, err)
+		}
+		if config.GetAnnotations()[restoreintent.RuntimeAnnotation] == "true" {
+			if err := task.Start(ctx); err != nil {
+				return nil, fmt.Errorf("failed to start restored Kata task: %w", err)
 			}
+		}
+		if err := cntr.Status.UpdateSync(func(status containerstore.Status) (containerstore.Status, error) {
 			status.Pid = uint32(pid)
 			status.StartedAt = time.Now().UnixNano()
 			return status, nil
 		}); err != nil {
 			return nil, fmt.Errorf("failed to update container %q state: %w", id, err)
 		}
-
 		c.generateAndSendContainerEvent(ctx, id, sandboxID, runtime.ContainerEventType_CONTAINER_STARTED_EVENT)
 
-		task, err := cntr.Container.Task(ctx, nil)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get task for container %q: %w", id, err)
-		}
 		// wait is a long running background request, no timeout needed.
 		exitCh, err := task.Wait(ctrdutil.NamespacedContext())
 		if err != nil {
@@ -161,9 +186,25 @@ func (c *criService) StartContainer(ctx context.Context, r *runtime.StartContain
 		c.startContainerExitMonitor(context.Background(), id, task.Pid(), exitCh)
 
 		// cleanup checkpoint artifacts after restore.
-		restoreDir := filepath.Join(c.getContainerRootDir(r.GetContainerId()), checkpointRestoreDir)
-		if err := os.RemoveAll(restoreDir); err != nil {
-			log.G(ctx).Warnf("Non-fatal: removal of checkpoint restore dir (%s) failed: %v", restoreDir, err)
+		cleanup := [...]string{
+			crmetadata.RestoreLogFile,
+			crmetadata.DumpLogFile,
+			stats.StatsDump,
+			stats.StatsRestore,
+			crmetadata.NetworkStatusFile,
+			crmetadata.RootFsDiffTar,
+			crmetadata.DeletedFilesFile,
+			crmetadata.CheckpointDirectory,
+			crmetadata.StatusDumpFile,
+			crmetadata.ConfigDumpFile,
+			crmetadata.SpecDumpFile,
+			"container.log",
+		}
+		for _, del := range cleanup {
+			file := filepath.Join(c.getContainerRootDir(r.GetContainerId()), del)
+			if err := os.RemoveAll(file); err != nil {
+				log.G(ctx).Warnf("Non-fatal: removal of checkpoint file (%s) failed: %v", file, err)
+			}
 		}
 
 		log.G(ctx).Infof("Restored container %s successfully", r.GetContainerId())

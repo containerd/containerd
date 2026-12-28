@@ -48,7 +48,8 @@ import (
 const rootfsDirPerm os.FileMode = 0o711
 
 // NewContainer returns a new runc container
-func NewContainer(ctx context.Context, platform stdio.Platform, r *task.CreateTaskRequest) (_ *Container, retErr error) {
+func NewContainer(ctx context.Context, platform stdio.Platform,
+	r *task.CreateTaskRequest) (_ *Container, retErr error) {
 	ns, err := namespaces.NamespaceRequired(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("create namespace: %w", err)
@@ -82,6 +83,8 @@ func NewContainer(ctx context.Context, platform stdio.Platform, r *task.CreateTa
 			return nil, err
 		}
 	}
+
+	log.G(ctx).Debugf("NewContainer: r.Checkpoint:%s", r.Checkpoint)
 
 	config := &process.CreateConfig{
 		ID:               r.ID,
@@ -449,6 +452,7 @@ func (c *Container) Checkpoint(ctx context.Context, r *task.CheckpointTaskReques
 			return err
 		}
 	}
+	log.G(ctx).Debugf("Container checkpoint, ImagePath: %s, WorkPath: %s, Path: %s, Exit: %t", opts.ImagePath, opts.WorkPath, r.Path, opts.Exit)
 	return p.(*process.Init).Checkpoint(ctx, &process.CheckpointConfig{
 		Path:                     r.Path,
 		Exit:                     opts.Exit,
@@ -458,6 +462,7 @@ func (c *Container) Checkpoint(ctx context.Context, r *task.CheckpointTaskReques
 		FileLocks:                opts.FileLocks,
 		EmptyNamespaces:          opts.EmptyNamespaces,
 		WorkDir:                  opts.WorkPath,
+		ParentPath:               opts.ParentPath,
 	})
 }
 

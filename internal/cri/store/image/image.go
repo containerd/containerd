@@ -146,8 +146,53 @@ func (s *Store) update(ref string, img *Image) error {
 	return s.store.add(*img)
 }
 
+// checkpointRuntimeLabel marks a checkpoint index image, set by
+// client.Checkpoint when the checkpoint image is created.
+const checkpointRuntimeLabel = "io.containerd.checkpoint.runtime"
+
+// isCheckpointTarget reports whether the image target is a checkpoint index:
+// either the checkpoint runtime annotation is present on the target or any
+// manifest in the index is a containerd checkpoint payload. Such an image has
+// no OCI config or rootfs; the ordinary resolution below rejects it with
+// "unexpected media type" and keeps checkpoint images out of the CRI cache.
+func isCheckpointTarget(ctx context.Context, target imagespec.Descriptor, provider content.InfoReaderProvider) bool {
+	if target.MediaType != imagespec.MediaTypeImageIndex {
+		return false
+	}
+	if target.Annotations[checkpointRuntimeLabel] != "" {
+		return true
+	}
+	if provider == nil {
+		return false
+	}
+	// The provider is the metadata content store behind the CRI in-process
+	// client; it requires a namespace in ctx, so the caller's context must be
+	// carried through (see TestIsCheckpointTargetBlobBranchRequiresNamespace).
+	raw, err := content.ReadBlob(ctx, provider, target)
+	if err != nil {
+		return false
+	}
+	var index imagespec.Index
+	if json.Unmarshal(raw, &index) != nil {
+		return false
+	}
+	for _, m := range index.Manifests {
+		if m.MediaType == images.MediaTypeContainerd1Checkpoint {
+			return true
+		}
+	}
+	return false
+}
+
 // getImage gets image information from containerd for current platform.
 func (s *Store) getImage(ctx context.Context, i images.Image) (*Image, error) {
+	if isCheckpointTarget(ctx, i.Target, s.provider) {
+		// A checkpoint index image is addressed by its index digest and has
+		// no config to derive an id from. Size is the sum of the declared
+		// payload descriptors; the CRI consumer (CRImportCheckpoint) unpacks
+		// the checkpoint blob itself.
+		return s.getCheckpointImage(ctx, i)
+	}
 	diffIDs, err := i.RootFS(ctx, s.provider, s.platform)
 	if err != nil {
 		return nil, fmt.Errorf("get image diffIDs: %w", err)
@@ -186,6 +231,32 @@ func (s *Store) getImage(ctx context.Context, i images.Image) (*Image, error) {
 		Pinned:     pinned,
 	}, nil
 
+}
+
+// getCheckpointImage materializes the cache entry for a checkpoint index
+// image: ID is the index digest, Size sums the declared manifests.
+func (s *Store) getCheckpointImage(ctx context.Context, i images.Image) (*Image, error) {
+	raw, err := content.ReadBlob(ctx, s.provider, i.Target)
+	if err != nil {
+		return nil, fmt.Errorf("read checkpoint index from content store: %w", err)
+	}
+	var index imagespec.Index
+	if err := json.Unmarshal(raw, &index); err != nil {
+		return nil, fmt.Errorf("unmarshal checkpoint index %s: %w", raw, err)
+	}
+	var size int64
+	for _, m := range index.Manifests {
+		if m.Size > 0 {
+			size += m.Size
+		}
+	}
+	pinned := i.Labels[labels.PinnedImageLabelKey] == labels.PinnedImageLabelValue
+	return &Image{
+		ID:         i.Target.Digest.String(),
+		References: []string{i.Name},
+		Size:       size,
+		Pinned:     pinned,
+	}, nil
 }
 
 // Resolve resolves a image reference to image id.
