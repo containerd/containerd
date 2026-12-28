@@ -27,6 +27,7 @@ import (
 
 	"github.com/containerd/containerd/v2/core/containers"
 	api "github.com/containerd/containerd/v2/core/sandbox"
+	"github.com/containerd/containerd/v2/internal/cleanup"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/containerd/containerd/v2/pkg/protobuf/types"
 )
@@ -126,6 +127,17 @@ func (s *sandboxClient) Shutdown(ctx context.Context) error {
 }
 
 // NewSandbox creates new sandbox client
+//
+// If the sandboxer fails to create the sandbox, NewSandbox removes its record
+// from the metadata store, so that the ID can be reused. If the sandboxer may
+// still have a sandbox with this ID, the record is kept and the error says so.
+// Call LoadSandbox and then Shutdown to remove both. That sandbox can be older
+// than this call.
+//
+// The record is always kept if the call was canceled, timed out, or lost its
+// connection, because the sandboxer may still be creating the sandbox. Call
+// Shutdown only when the sandboxer is done: before that, Shutdown can remove
+// just the record.
 func (c *Client) NewSandbox(ctx context.Context, sandboxID string, opts ...NewSandboxOpts) (Sandbox, error) {
 	if sandboxID == "" {
 		return nil, errors.New("sandbox ID must be specified")
@@ -157,14 +169,49 @@ func (c *Client) NewSandbox(ctx context.Context, sandboxID string, opts ...NewSa
 		return nil, err
 	}
 
-	if err := c.SandboxController(newSandbox.Sandboxer).Create(ctx, newSandbox); err != nil {
-		return nil, fmt.Errorf("failed to create sandbox with %s sandboxer: %w", newSandbox.Sandboxer, err)
-	}
-
-	return &sandboxClient{
+	sandbox := &sandboxClient{
 		client:   c,
 		metadata: metadata,
-	}, nil
+	}
+
+	if err := c.SandboxController(newSandbox.Sandboxer).Create(ctx, newSandbox); err != nil {
+		err = fmt.Errorf("failed to create sandbox with %s sandboxer: %w", newSandbox.Sandboxer, err)
+		// The context of the caller can be done by now.
+		cleanup.Do(ctx, func(ctx context.Context) {
+			if kept := sandbox.removeUncreated(ctx, err); kept != nil {
+				err = fmt.Errorf("%w (sandbox kept in store: %v)", err, kept)
+			}
+		})
+		return nil, err
+	}
+
+	return sandbox, nil
+}
+
+// removeUncreated removes the record of a sandbox that the sandboxer failed to
+// create with createErr and does not have. Otherwise, it returns why it kept
+// the record. It does not shut the sandbox down, because the sandboxer can have
+// had it before.
+func (s *sandboxClient) removeUncreated(ctx context.Context, createErr error) error {
+	// These errors can come from the connection and not from the sandboxer. The
+	// sandboxer may then still create the sandbox, even if it reports it as not
+	// found now.
+	if errdefs.IsCanceled(createErr) || errdefs.IsDeadlineExceeded(createErr) || errdefs.IsUnavailable(createErr) {
+		return errors.New("the sandboxer may still be creating it")
+	}
+
+	_, err := s.client.SandboxController(s.metadata.Sandboxer).Status(ctx, s.ID(), false)
+	if err == nil {
+		return errors.New("the sandboxer reports a status for it")
+	}
+	if !errdefs.IsNotFound(err) {
+		return fmt.Errorf("failed to get its status: %w", err)
+	}
+
+	if err := s.client.SandboxStore().Delete(ctx, s.ID()); err != nil && !errdefs.IsNotFound(err) {
+		return fmt.Errorf("failed to delete it: %w", err)
+	}
+	return nil
 }
 
 // LoadSandbox laods existing sandbox metadata object using the id

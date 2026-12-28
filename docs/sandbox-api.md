@@ -213,7 +213,10 @@ running, and the client can call `SandboxController.Start`.
 
 The sandbox store is the inventory of the sandboxes and the source of truth
 about which ones exist. A record is created before the controller is asked to
-create the sandbox and deleted after the controller has shut it down.
+create the sandbox and deleted after the controller has shut it down, or when
+the controller failed to create it and has no instance for the id. If the create
+call was canceled, timed out, or lost its connection, the record is kept, because
+the controller may still be creating the sandbox.
 
 - A controller recovers its own backend state in its plugin initialization,
   before it becomes available to the CRI plugin: `podsandbox` loads its pause
