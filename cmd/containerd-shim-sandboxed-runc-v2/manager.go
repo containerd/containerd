@@ -298,7 +298,10 @@ func (m *manager) Stop(ctx context.Context, id string) (shim.StopStatus, error) 
 	if err := sandbox.Delete(ctx, bundle, id); err != nil {
 		return shim.StopStatus{}, fmt.Errorf("failed to delete sandbox %q: %w", id, err)
 	}
-	return shim.StopStatus{ExitedAt: time.Now()}, nil
+	return shim.StopStatus{
+		ExitedAt:   time.Now(),
+		ExitStatus: 128 + int(syscall.SIGKILL),
+	}, nil
 }
 
 // Info returns the runtime info of containerd-shim-runc-v2. CRI advertises

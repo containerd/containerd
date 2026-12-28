@@ -23,9 +23,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/containerd/containerd/api/types/runc/options"
 	gorunc "github.com/containerd/go-runc"
 	"github.com/containerd/log"
 	"github.com/sirupsen/logrus"
@@ -53,6 +55,7 @@ func TestStopCleansUpTheBundle(t *testing.T) {
 		for _, f := range []string{"hostname", "hosts", "resolv.conf", filepath.Join("ns", "ipc"), filepath.Join("ns", "uts")} {
 			require.NoError(t, os.WriteFile(filepath.Join(bundle, f), nil, 0o600))
 		}
+		require.NoError(t, runc.WriteOptions(bundle, &options.Options{BinaryName: "true"}))
 		t.Chdir(bundle)
 
 		var logs bytes.Buffer
@@ -60,8 +63,10 @@ func TestStopCleansUpTheBundle(t *testing.T) {
 		logger.SetOutput(&logs)
 		ctx := log.WithLogger(namespaces.WithNamespace(context.Background(), "test"), logrus.NewEntry(logger))
 
-		_, err := newManager().Stop(ctx, id)
+		status, err := newManager().Stop(ctx, id)
 		require.NoError(t, err)
+		assert.Equal(t, 128+int(syscall.SIGKILL), status.ExitStatus)
+		assert.False(t, status.ExitedAt.IsZero())
 		assert.Empty(t, logs.String())
 
 		for _, f := range []string{"hostname", "hosts", "resolv.conf", "ns"} {

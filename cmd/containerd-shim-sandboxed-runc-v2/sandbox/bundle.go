@@ -118,37 +118,29 @@ func copyFile(root *os.Root, src, name string) error {
 	return root.WriteFile(name, b, 0o644)
 }
 
-// Delete cleans up a sandbox bundle during "shim delete". If the setup runc
-// container bundle still exists, it force-deletes the container before calling
-// Cleanup.
+// Delete cleans up a sandbox bundle during "shim delete". It always runs
+// "runc delete --force" for the setup container and Cleanup for the sandbox
+// mounts and files, joining any errors.
 func Delete(ctx context.Context, bundle, id string) error {
-	root, err := os.OpenRoot(bundle)
+	deleteErr := deleteRuncContainer(ctx, bundle, id)
+	cleanupErr := Cleanup(ctx, bundle)
+	return errors.Join(deleteErr, cleanupErr)
+}
+
+func deleteRuncContainer(ctx context.Context, bundle, id string) error {
+	ns, err := namespaces.NamespaceRequired(ctx)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return os.RemoveAll(rootfsPath(bundle))
-		}
-		return fmt.Errorf("failed to open the bundle: %w", err)
+		return err
 	}
-	fi, err := root.Lstat(runcDir)
-	root.Close()
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("failed to check %s: %w", runcDir, err)
+	opts, err := runc.ReadOptions(bundle)
+	if err != nil {
+		return fmt.Errorf("failed to read the runc options: %w", err)
 	}
-	if err == nil && fi.IsDir() {
-		ns, err := namespaces.NamespaceRequired(ctx)
-		if err != nil {
-			return err
-		}
-		opts, err := runc.ReadOptions(bundle)
-		if err != nil {
-			return fmt.Errorf("failed to read the runc options: %w", err)
-		}
-		r := process.NewRunc(opts.GetRoot(), filepath.Join(bundle, runcDir), ns, opts.GetBinaryName(), opts.GetSystemdCgroup())
-		if err := r.Delete(ctx, id, &gorunc.DeleteOpts{Force: true}); err != nil {
-			return fmt.Errorf("failed to remove sandbox runc container: %w", err)
-		}
+	r := process.NewRunc(opts.GetRoot(), bundle, ns, opts.GetBinaryName(), opts.GetSystemdCgroup())
+	if err := r.Delete(ctx, id, &gorunc.DeleteOpts{Force: true}); err != nil {
+		return fmt.Errorf("failed to remove sandbox runc container: %w", err)
 	}
-	return Cleanup(ctx, bundle)
+	return nil
 }
 
 // Cleanup removes everything the sandbox shim created under bundle: it
