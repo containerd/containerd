@@ -494,7 +494,7 @@ func (c *fakeSpecOnlyContainer) Update(context.Context, ...containerd.UpdateCont
 }
 
 // Restore implements client.Container.
-func (c *fakeSpecOnlyContainer) Restore(context.Context, cio.Creator, string) (int, error) {
+func (c *fakeSpecOnlyContainer) Restore(context.Context, cio.Creator, string, ...containerd.NewTaskOpts) (int, error) {
 	c.t.Error("fakeSpecOnlyContainer.Restore: not implemented")
 	return -1, errors.New("not implemented")
 }

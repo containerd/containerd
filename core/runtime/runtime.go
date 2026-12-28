@@ -32,6 +32,18 @@ type IO struct {
 	Terminal bool
 }
 
+// RestorePhase identifies a trusted VM restore phase.
+type RestorePhase string
+
+const (
+	RestorePhaseSandbox  RestorePhase = "sandbox"
+	RestorePhaseWorkload RestorePhase = "workload"
+)
+
+func (p RestorePhase) Valid() bool {
+	return p == RestorePhaseSandbox || p == RestorePhaseWorkload
+}
+
 // CreateOpts contains task creation data
 type CreateOpts struct {
 	// Spec is the OCI runtime spec
@@ -44,6 +56,10 @@ type CreateOpts struct {
 	Checkpoint string
 	// Mark this as a restore via a local checkpoint archive (most likely via CRI)
 	RestoreFromPath bool
+	// RestorePhase identifies the trusted VM restore phase.
+	RestorePhase RestorePhase
+	// DeferStart prevents automatic start for a valid trusted VM restore.
+	DeferStart bool
 	// RuntimeOptions for the runtime
 	RuntimeOptions typeurl.Any
 	// TaskOptions received for the task

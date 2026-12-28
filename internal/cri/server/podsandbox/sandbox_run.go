@@ -24,28 +24,38 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/containerd/log"
-	"github.com/containerd/nri"
-	v1 "github.com/containerd/nri/types/v1"
-	"github.com/containerd/typeurl/v2"
-
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/sandbox"
 	"github.com/containerd/containerd/v2/core/snapshots"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	crilabels "github.com/containerd/containerd/v2/internal/cri/labels"
 	customopts "github.com/containerd/containerd/v2/internal/cri/opts"
+	"github.com/containerd/containerd/v2/internal/cri/restoreintent"
 	"github.com/containerd/containerd/v2/internal/cri/server/podsandbox/types"
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
 	ctrdutil "github.com/containerd/containerd/v2/internal/cri/util"
 	containerdio "github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/deprecation"
 	"github.com/containerd/errdefs"
+	"github.com/containerd/log"
+	"github.com/containerd/nri"
+	v1 "github.com/containerd/nri/types/v1"
+	"github.com/containerd/typeurl/v2"
 	dockerref "github.com/distribution/reference"
 )
 
 type CleanupErr struct {
 	error
+}
+
+type CheckpointAndRestoreInfo struct {
+	Type           string `json:"type"`
+	Transport      string `json:"transport"`
+	Round          int    `json:"round"`
+	Location       string `json:"location"`
+	DstNode        string `json:"dstNode"`
+	DataPath       string `json:"dataPath"`
+	PageServerPort int    `json:"pageServerPort"`
 }
 
 // Start creates resources required for the sandbox and starts the sandbox.  If an error occurs, Start attempts to tear
@@ -65,6 +75,18 @@ func (c *Controller) Start(ctx context.Context, id string) (cin sandbox.Controll
 		return cin, fmt.Errorf("unable to find pod sandbox with id %q: %w", id, errdefs.ErrNotFound)
 	}
 	metadata := podSandbox.Metadata
+	annotations := metadata.Config.GetAnnotations()
+	if err := restoreintent.Validate(annotations, metadata.RuntimeHandler); err != nil {
+		return cin, err
+	}
+	var restorePath string
+	if digest, requested := annotations[restoreintent.ManifestAnnotation]; requested {
+		var err error
+		restorePath, err = restoreintent.Resolve(c.config.RootDir, digest)
+		if err != nil {
+			return cin, err
+		}
+	}
 
 	var (
 		config = metadata.Config
@@ -101,6 +123,8 @@ func (c *Controller) Start(ctx context.Context, id string) (cin sandbox.Controll
 		return cin, fmt.Errorf("failed to create sandbox root directory %q: %w",
 			sandboxRootDir, err)
 	}
+
+	log.G(ctx).Debugf("Controller Start sandboxRootDir:%s", sandboxRootDir)
 	defer func() {
 		if retErr != nil && cleanupErr == nil {
 			// Cleanup the sandbox root directory.
@@ -190,12 +214,22 @@ func (c *Controller) Start(ctx context.Context, id string) (cin sandbox.Controll
 
 	opts := []containerd.NewContainerOpts{
 		containerd.WithSnapshotter(sandboxSnapshotter),
-		customopts.WithNewSnapshot(id, pauseImage, !c.imageConfig.DisableSnapshotAnnotations, snapshotterOpt...),
+	}
+	// L2a (OSEP-0015): a VM (kata) snapshot restore rebuilds its workload from the
+	// checkpoint's rootfs-diff and never consumes the pause container's rootfs, so on the
+	// restore path skip creating the pause rootfs snapshot (a devmapper Prepare). Cold start
+	// and runc sandboxes still create it. restorePath is non-empty only for a validated kata
+	// restore (restoreintent.Validate pins the handler), and the kata prefix guards against a
+	// misconfigured sandbox runtime.
+	if restorePath == "" || !strings.HasPrefix(ociRuntime.Type, "io.containerd.kata") {
+		opts = append(opts, customopts.WithNewSnapshot(id, pauseImage, !c.imageConfig.DisableSnapshotAnnotations, snapshotterOpt...))
+	}
+	opts = append(opts,
 		containerd.WithSpec(spec, specOpts...),
 		containerd.WithContainerLabels(sandboxLabels),
 		containerd.WithContainerExtension(crilabels.SandboxMetadataExtension, &metadata),
 		containerd.WithRuntime(ociRuntime.Type, podSandbox.Runtime.Options),
-	}
+	)
 
 	container, err := c.client.NewContainer(ctx, id, opts...)
 	if err != nil {
@@ -233,16 +267,20 @@ func (c *Controller) Start(ctx context.Context, id string) (cin sandbox.Controll
 	}
 
 	// Create sandbox task in containerd.
-	log.G(ctx).Tracef("Create sandbox container (id=%q, name=%q).", id, metadata.Name)
+	log.G(ctx).Tracef("controller Create sandbox container (id=%q, name=%q).", id, metadata.Name)
 
 	var taskOpts []containerd.NewTaskOpts
 	if ociRuntime.Path != "" {
 		taskOpts = append(taskOpts, containerd.WithRuntimePath(ociRuntime.Path))
 	}
+	if restorePath != "" {
+		taskOpts = append(taskOpts, containerd.WithTrustedVMRestore(restorePath, containerd.RestorePhaseSandbox, true))
+	}
 
 	// We don't need stdio for sandbox container.
 	task, err := container.NewTask(ctx, containerdio.NullIO, taskOpts...)
 	if err != nil {
+		log.G(ctx).Errorf("controller failed to create containerd task: %v", err)
 		return cin, fmt.Errorf("failed to create containerd task: %w", err)
 	}
 	defer func() {

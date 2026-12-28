@@ -14,21 +14,30 @@
    limitations under the License.
 */
 
+// Modified from upstream containerd in this fork to support live restore.
+
 package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/images"
+	"github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/containerd/containerd/v2/pkg/protobuf/proto"
 	ptypes "github.com/containerd/containerd/v2/pkg/protobuf/types"
+	"github.com/containerd/typeurl/v2"
 	"github.com/opencontainers/image-spec/identity"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/opencontainers/runtime-spec/specs-go"
 )
+
+const restoreIntentAnnotation = "io.containerd.checkpoint.restore"
 
 var (
 	// ErrImageNameNotFoundInIndex is returned when the image name is not found in the index
@@ -132,6 +141,40 @@ func WithRestoreSpec(ctx context.Context, id string, client *Client, checkpoint 
 			return err
 		}
 		c.Spec = &any
+		return nil
+	}
+}
+
+// WithRestoreLiveSpec restores the checkpoint spec and marks it for a live
+// runtime restore. The durable marker is consumed while the runtime-v2 shim is
+// selected, before the checkpoint path is added to CreateTaskRequest.
+func WithRestoreLiveSpec(ctx context.Context, id string, client *Client, checkpoint Image, index *imagespec.Index) NewContainerOpts {
+	base := WithRestoreSpec(ctx, id, client, checkpoint, index)
+	return func(ctx context.Context, client *Client, c *containers.Container) error {
+		if err := base(ctx, client, c); err != nil {
+			return err
+		}
+
+		var spec specs.Spec
+		if err := json.Unmarshal(c.Spec.GetValue(), &spec); err != nil {
+			return fmt.Errorf("unable to decode checkpoint OCI spec: %w", err)
+		}
+		// Kata restores guest cgroups from VM memory, but its new host shim/VM
+		// must not join or later delete the source's host resource controller.
+		if strings.HasPrefix(index.Annotations[checkpointRuntimeNameLabel], "io.containerd.kata") {
+			if err := oci.WithNamespacedCgroup()(ctx, client, c, &spec); err != nil {
+				return fmt.Errorf("unable to assign restored Kata host cgroup: %w", err)
+			}
+		}
+		if spec.Annotations == nil {
+			spec.Annotations = make(map[string]string)
+		}
+		spec.Annotations[restoreIntentAnnotation] = "true"
+		encoded, err := typeurl.MarshalAny(&spec)
+		if err != nil {
+			return fmt.Errorf("unable to encode checkpoint OCI spec: %w", err)
+		}
+		c.Spec = encoded
 		return nil
 	}
 }

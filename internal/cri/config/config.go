@@ -434,6 +434,14 @@ type RuntimeConfig struct {
 	// that should be ignored for checking "ContainerdHasNoDeprecationWarnings" condition.
 	IgnoreDeprecationWarnings []string `toml:"ignore_deprecation_warnings" json:"ignoreDeprecationWarnings"`
 
+	// RestoreTargetCPUProfile is the CPU-template identity this node reports
+	// when admitting a VM restore checkpoint. It is compared against the value
+	// recorded in the checkpoint manifest. Empty keeps the historical "T2"
+	// default; nodes whose Firecracker snapshot carries a different template (or
+	// a template-agnostic snapshot) must set this to match the manifest instead
+	// of being silently rejected by a hardcoded comparison.
+	RestoreTargetCPUProfile string `toml:"restore_target_cpu_profile" json:"restoreTargetCPUProfile"`
+
 	// StatsCollectPeriod is the period for collecting container/sandbox CPU stats
 	// used for calculating UsageNanoCores. This matches cAdvisor's default housekeeping interval.
 	// The string is in the golang duration format, see:

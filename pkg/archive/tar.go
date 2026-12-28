@@ -363,7 +363,15 @@ func createTarFile(ctx context.Context, path, extractDir string, hdr *tar.Header
 			return err
 		}
 
-		_, err = copyBuffered(ctx, file, reader)
+		// Copy preserving holes: a block-device checkpoint payload (e.g. a
+		// sparse VM rootfs diff) is stored as an all-zero byte stream by
+		// archive/tar even though the on-disk artifact/registry blob is a
+		// sparse file. Writing those zero blocks verbatim materialises the
+		// full logical size (tens of GiB) and is the dominant cost of
+		// restoring such a checkpoint. Seek past all-zero buffers instead so
+		// the destination file stays sparse; the final Truncate pins it to
+		// the header-declared logical size.
+		_, err = copyBufferedSparse(ctx, file, reader, hdr.Size)
 		if err1 := file.Close(); err == nil {
 			err = err1
 		}
@@ -780,6 +788,73 @@ func copyBuffered(ctx context.Context, dst io.Writer, src io.Reader) (written in
 	}
 	return written, err
 
+}
+
+// copyBufferedSparse copies src into the file dst, seeking past all-zero
+// buffers instead of writing them so the destination stays sparse, then
+// truncates it to logicalSize so callers see the header-declared size even if
+// the stream ends with holes. archive/tar presents GNU sparse files (and any
+// file whose payload is mostly zeros) as a plain zero-filled byte stream, so
+// without this the holes are materialised on disk. Only regular files reach
+// here; dst must be seekable (a *os.File from openFile).
+func copyBufferedSparse(ctx context.Context, dst *os.File, src io.Reader, logicalSize int64) (written int64, err error) {
+	buf := make([]byte, 256*1024)
+	var offset int64
+	for {
+		select {
+		case <-ctx.Done():
+			return written, ctx.Err()
+		default:
+		}
+
+		nr, er := src.Read(buf)
+		if nr > 0 {
+			chunk := buf[:nr]
+			if isAllZero(chunk) {
+				// Skip the zero run: advance the offset without writing,
+				// leaving a hole in the file.
+				offset += int64(nr)
+			} else {
+				if _, ew := dst.Seek(offset, io.SeekStart); ew != nil {
+					return written, ew
+				}
+				nw, ew := dst.Write(chunk)
+				written += int64(nw)
+				offset += int64(nw)
+				if ew != nil {
+					return written, ew
+				}
+				if nr != nw {
+					return written, io.ErrShortWrite
+				}
+			}
+		}
+		if er != nil {
+			if er != io.EOF {
+				return written, er
+			}
+			break
+		}
+	}
+	// Pin the file to its logical length so a trailing hole is preserved.
+	end := logicalSize
+	if int64(offset) > end {
+		end = int64(offset)
+	}
+	if err := dst.Truncate(end); err != nil {
+		return written, err
+	}
+	return written, nil
+}
+
+// isAllZero reports whether b is entirely zero bytes.
+func isAllZero(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return len(b) > 0
 }
 
 // hardlinkRootPath returns target linkname, evaluating and bounding any

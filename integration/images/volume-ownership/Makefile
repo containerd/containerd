@@ -73,7 +73,7 @@ push: configure-docker setup-buildx build-registry push-manifest
 
 build-local: $(addprefix sub-container-docker-,$(ALL_OS_ARCH.linux))
 build-tools:
-	GOOS=windows go build -mod=vendor -o tools/get_owner_windows.exe tools/get_owner_windows.go
+	GOOS=windows go build -mod=mod -o tools/get_owner_windows.exe tools/get_owner_windows.go
 
 clean-tools:
 	rm -f tools/get_owner_windows.exe || true

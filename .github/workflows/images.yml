@@ -50,7 +50,7 @@ jobs:
         env:
           CGO_ENABLED: 1
         run: |
-          make binaries GO_BUILD_FLAGS="-mod=vendor" GO_BUILDTAGS="no_btrfs"
+          make binaries GO_BUILD_FLAGS="-mod=mod" GO_BUILDTAGS="no_btrfs"
           sudo -E PATH=$PATH make install
 
       - name: Pull and push image

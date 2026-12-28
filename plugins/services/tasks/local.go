@@ -19,28 +19,15 @@ package tasks
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
-
-	api "github.com/containerd/containerd/api/services/tasks/v1"
-	"github.com/containerd/containerd/api/types"
-	"github.com/containerd/containerd/api/types/runc/options"
-	"github.com/containerd/containerd/api/types/task"
-	"github.com/containerd/errdefs"
-	"github.com/containerd/errdefs/pkg/errgrpc"
-	"github.com/containerd/log"
-	"github.com/containerd/plugin"
-	"github.com/containerd/plugin/registry"
-	"github.com/containerd/typeurl/v2"
-	"github.com/opencontainers/go-digest"
-	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/content"
@@ -49,6 +36,7 @@ import (
 	"github.com/containerd/containerd/v2/core/metadata"
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/runtime"
+	"github.com/containerd/containerd/v2/internal/cri/restoreintent"
 	"github.com/containerd/containerd/v2/pkg/archive"
 	"github.com/containerd/containerd/v2/pkg/blockio"
 	"github.com/containerd/containerd/v2/pkg/deprecation"
@@ -61,6 +49,23 @@ import (
 	"github.com/containerd/containerd/v2/plugins"
 	"github.com/containerd/containerd/v2/plugins/services"
 	"github.com/containerd/containerd/v2/plugins/services/warning"
+	"github.com/containerd/errdefs"
+	"github.com/containerd/errdefs/pkg/errgrpc"
+	"github.com/containerd/log"
+	"github.com/containerd/plugin"
+	"github.com/containerd/plugin/registry"
+	"github.com/containerd/typeurl/v2"
+	"github.com/opencontainers/go-digest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	api "github.com/containerd/containerd/api/services/tasks/v1"
+	"github.com/containerd/containerd/api/types"
+	"github.com/containerd/containerd/api/types/runc/options"
+	"github.com/containerd/containerd/api/types/task"
 )
 
 var (
@@ -178,7 +183,11 @@ func (l *local) Create(ctx context.Context, r *api.CreateTaskRequest, _ ...grpc.
 		checkpointPath string
 		taskAPIAddress = r.TaskApiAddress
 		taskAPIVersion = r.TaskApiVersion
+		restorePhase   runtime.RestorePhase
+		deferStart     bool
 	)
+
+	restoreFromPath := false
 
 	if r.Options != nil {
 		taskOptions, err := formatOptions(container.Runtime.Name, r.Options)
@@ -186,6 +195,12 @@ func (l *local) Create(ctx context.Context, r *api.CreateTaskRequest, _ ...grpc.
 			return nil, err
 		}
 		checkpointPath = taskOptions.CriuImagePath
+		// hot-migration path: a CRIU image path present in runc options marks a
+		// restore-from-path create (bocloud snapshot stack semantics)
+		if checkpointPath != "" {
+			restoreFromPath = true
+			log.G(ctx).Infof("local Create, checkpointPath: %s", checkpointPath)
+		}
 
 		// This path is deprecated and here for backward compatibility,
 		// task address and version should not be passed via runc options,
@@ -201,11 +216,15 @@ func (l *local) Create(ctx context.Context, r *api.CreateTaskRequest, _ ...grpc.
 		}
 	}
 
-	restoreFromPath := false
 	// For a restore via CRI.
 	if r.Checkpoint != nil && r.Checkpoint.Annotations != nil {
+		restorePhase, deferStart, err = parseRestoreAnnotations(r.Checkpoint.Annotations)
+		if err != nil {
+			return nil, errgrpc.ToGRPC(err)
+		}
 		ann, ok := r.Checkpoint.Annotations["RestoreFromPath"]
 		if ok {
+			log.G(ctx).Infof("local Create, id: %s, Annotations: %v", r.ContainerID, r.Checkpoint.Annotations)
 			checkpointPath = ann
 			restoreFromPath = true
 		}
@@ -213,6 +232,7 @@ func (l *local) Create(ctx context.Context, r *api.CreateTaskRequest, _ ...grpc.
 
 	// jump get checkpointPath from checkpoint image
 	if checkpointPath == "" && r.Checkpoint != nil {
+		log.G(ctx).Infof("local Create, r.Checkpoint: %s", r.Checkpoint)
 		checkpointPath, err = os.MkdirTemp(os.Getenv("XDG_RUNTIME_DIR"), "ctrd-checkpoint")
 		if err != nil {
 			return nil, err
@@ -246,12 +266,18 @@ func (l *local) Create(ctx context.Context, r *api.CreateTaskRequest, _ ...grpc.
 		},
 		Checkpoint:      checkpointPath,
 		RestoreFromPath: restoreFromPath,
+		RestorePhase:    restorePhase,
+		DeferStart:      deferStart,
 		Runtime:         container.Runtime.Name,
 		RuntimeOptions:  container.Runtime.Options,
 		TaskOptions:     r.Options,
 		SandboxID:       container.SandboxID,
 		Address:         taskAPIAddress,
 		Version:         taskAPIVersion,
+	}
+	if shouldBypassSandboxShim(container, r) {
+		log.G(ctx).Infof("local Create, VM checkpoint restore task %s runs in its own shim instead of sandbox %s shim", r.ContainerID, container.SandboxID)
+		opts.SandboxID = ""
 	}
 	if r.RuntimePath != "" {
 		opts.Runtime = r.RuntimePath
@@ -274,6 +300,7 @@ func (l *local) Create(ctx context.Context, r *api.CreateTaskRequest, _ ...grpc.
 	if err == nil {
 		return nil, errgrpc.ToGRPC(fmt.Errorf("task %s: %w", r.ContainerID, errdefs.ErrAlreadyExists))
 	}
+	// 调用task_manager.go中的(m *TaskManager) Create
 	c, err := rtime.Create(ctx, r.ContainerID, opts)
 	if err != nil {
 		return nil, errgrpc.ToGRPC(err)
@@ -585,10 +612,15 @@ func (l *local) Checkpoint(ctx context.Context, r *api.CheckpointTaskRequest, _ 
 	if err != nil {
 		return nil, err
 	}
-	image, err := getCheckpointPath(container.Runtime.Name, r.Options)
+	image, err := getCheckpointPath(ctx, container.Runtime.Name, r.Options)
 	if err != nil {
 		return nil, err
 	}
+	err = setContainerExitValue(ctx, r.GetCriuState(), r.Options)
+	if err != nil {
+		return nil, err
+	}
+	log.G(ctx).Infof("local checkpoint, id: %s, image: %s", r.ContainerID, image)
 	checkpointImageExists := false
 	if image == "" {
 		checkpointImageExists = true
@@ -601,11 +633,14 @@ func (l *local) Checkpoint(ctx context.Context, r *api.CheckpointTaskRequest, _ 
 	if err := t.Checkpoint(ctx, image, r.Options); err != nil {
 		return nil, errgrpc.ToGRPC(err)
 	}
-	// do not commit checkpoint image if checkpoint ImagePath is passed,
-	// return if checkpointImageExists is false
-	if !checkpointImageExists {
+
+	log.G(ctx).Infof("local checkpoint image: %s, checkpointImageExists: %v, criuState: %s", image, checkpointImageExists, r.GetCriuState())
+	// The standard checkpoint client leaves CriuState empty. It needs the same
+	// complete archive/config descriptors as an explicit first checkpoint.
+	if state := r.GetCriuState(); state != "" && state != "FIRST_CKPT" {
 		return &api.CheckpointTaskResponse{}, nil
 	}
+
 	// write checkpoint to the content store
 	tar := archive.Diff(ctx, "", image)
 	cp, err := l.writeContent(ctx, images.MediaTypeContainerd1Checkpoint, image, tar)
@@ -760,7 +795,7 @@ func (l *local) getTaskFromContainer(ctx context.Context, container *containers.
 }
 
 // getCheckpointPath only suitable for runc runtime now
-func getCheckpointPath(runtime string, option *ptypes.Any) (string, error) {
+func getCheckpointPath(ctx context.Context, runtime string, option *ptypes.Any) (string, error) {
 	if option == nil {
 		return "", nil
 	}
@@ -774,9 +809,67 @@ func getCheckpointPath(runtime string, option *ptypes.Any) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("invalid task checkpoint option for %s", runtime)
 	}
+	log.G(ctx).Infof("local getCheckpointPath , opts: %+v", opts)
 	checkpointPath = opts.ImagePath
 
 	return checkpointPath, nil
+}
+
+func parseRestoreAnnotations(annotations map[string]string) (runtime.RestorePhase, bool, error) {
+	phaseValue, hasPhase := annotations["io.containerd.restore.phase"]
+	deferValue, hasDefer := annotations["io.containerd.restore.defer-start"]
+	_, hasPath := annotations["RestoreFromPath"]
+	if !hasPhase && !hasDefer {
+		return "", false, nil
+	}
+	if !hasPath {
+		return "", false, fmt.Errorf("restore phase requires RestoreFromPath: %w", errdefs.ErrInvalidArgument)
+	}
+	if !hasPhase || !hasDefer {
+		return "", false, fmt.Errorf("restore phase and defer-start must be specified together: %w", errdefs.ErrInvalidArgument)
+	}
+	phase := runtime.RestorePhase(phaseValue)
+	if !phase.Valid() {
+		return "", false, fmt.Errorf("invalid restore phase %q: %w", phaseValue, errdefs.ErrInvalidArgument)
+	}
+	deferStart, err := strconv.ParseBool(deferValue)
+	if err != nil {
+		return "", false, fmt.Errorf("invalid restore defer-start %q: %w", deferValue, errdefs.ErrInvalidArgument)
+	}
+	return phase, deferStart, nil
+}
+
+// shouldBypassSandboxShim reports whether a restore task must run in its own
+// shim instead of the sandbox's shared shim. A Kata VM checkpoint restore
+// runs on a fresh standalone shim, reproducing the historically successful
+// direct-CRI protocol (ea60b32f6c, w25 r5): routing it into an ordinary
+// sandbox's shim makes the workload dispatch as phase-two adoption and fail
+// ValidateRestoreSource, because a cold sandbox VM never restored the source
+// identity. Required together: a Kata runtime, a checkpoint descriptor, the
+// CRI workload container-type annotation, and the VM-restore marker on the
+// spec (set by CRI checkpoint import; treated as advisory here and
+// re-validated by the shim). Phased restores — trusted two-phase workload
+// restores advertise io.containerd.restore.phase in their checkpoint
+// descriptor (client WithTrustedVMRestore) — keep the sandbox shim adoption
+// dispatch, as do ordinary workloads and CRIU/runc restores.
+func shouldBypassSandboxShim(container *containers.Container, r *api.CreateTaskRequest) bool {
+	if container.SandboxID == "" || r.Checkpoint == nil {
+		return false
+	}
+	if !strings.HasPrefix(container.Runtime.Name, "io.containerd.kata") {
+		return false
+	}
+	if _, phased := r.Checkpoint.Annotations["io.containerd.restore.phase"]; phased {
+		return false
+	}
+	var spec runtimespec.Spec
+	if container.Spec == nil || json.Unmarshal(container.Spec.GetValue(), &spec) != nil || spec.Annotations == nil {
+		return false
+	}
+	if spec.Annotations["io.kubernetes.cri.container-type"] != "container" {
+		return false
+	}
+	return spec.Annotations[restoreintent.RuntimeAnnotation] == "true"
 }
 
 func formatOptions(runtime string, option *ptypes.Any) (*options.Options, error) {
@@ -789,4 +882,24 @@ func formatOptions(runtime string, option *ptypes.Any) (*options.Options, error)
 		return nil, fmt.Errorf("invalid task create option for %s", runtime)
 	}
 	return opts, nil
+}
+
+func setContainerExitValue(ctx context.Context, criuState string, option *ptypes.Any) error {
+	if option == nil {
+		return nil
+	}
+	v, err := typeurl.UnmarshalAny(option)
+	if err != nil {
+		return err
+	}
+	opts, ok := v.(*options.CheckpointOptions)
+	if !ok {
+		return fmt.Errorf("invalid task checkpoint option")
+	}
+	opts.Exit = false
+	if criuState == "LAST_CKPT" {
+		opts.Exit = true
+	}
+	log.G(ctx).Infof("local setContainerExit, opts: %+v", opts)
+	return nil
 }

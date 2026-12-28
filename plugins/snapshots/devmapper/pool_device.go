@@ -16,6 +16,9 @@
    limitations under the License.
 */
 
+// Modified from upstream containerd in this fork to handle snapshot rollback
+// when resuming the source device fails.
+
 package devmapper
 
 import (
@@ -325,7 +328,9 @@ func (p *PoolDevice) CreateSnapshotDevice(ctx context.Context, deviceName string
 	defer func() {
 		// We've created a devmapper device, but failed to activate it, try rollback everything
 		if activeErr != nil {
-			retErr = p.rollbackActivate(ctx, snapInfo, activeErr)
+			// Resume runs before this defer. Preserve its error along with
+			// activation and rollback errors; the source may still be suspended.
+			retErr = p.rollbackActivate(ctx, snapInfo, retErr)
 			return
 		}
 
@@ -349,6 +354,12 @@ func (p *PoolDevice) CreateSnapshotDevice(ctx context.Context, deviceName string
 			err := p.ResumeDevice(ctx, deviceName)
 			if err != nil {
 				log.G(ctx).WithError(err).Errorf("failed to resume base device %q after taking its snapshot", baseInfo.Name)
+				retErr = errors.Join(retErr, err)
+				// The caller rolls back snapshot metadata on any error. A
+				// successfully activated target must not survive that rollback.
+				if metaErr == nil && devErr == nil && activeErr == nil {
+					retErr = errors.Join(retErr, p.RemoveDevice(ctx, snapshotName))
+				}
 			}
 		}()
 	}

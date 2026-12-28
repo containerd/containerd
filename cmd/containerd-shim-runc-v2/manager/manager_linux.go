@@ -319,6 +319,7 @@ func (manager) Stop(ctx context.Context, id string) (shim.StopStatus, error) {
 	}
 
 	path := filepath.Join(filepath.Dir(cwd), id)
+
 	ns, err := namespaces.NamespaceRequired(ctx)
 	if err != nil {
 		return shim.StopStatus{}, err

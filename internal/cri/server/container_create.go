@@ -27,6 +27,26 @@ import (
 	"strings"
 	"time"
 
+	apitypes "github.com/containerd/containerd/api/types"
+	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/containers"
+	"github.com/containerd/containerd/v2/core/snapshots"
+	"github.com/containerd/containerd/v2/internal/cri/annotations"
+	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
+	"github.com/containerd/containerd/v2/internal/cri/constants"
+	cio "github.com/containerd/containerd/v2/internal/cri/io"
+	crilabels "github.com/containerd/containerd/v2/internal/cri/labels"
+	customopts "github.com/containerd/containerd/v2/internal/cri/opts"
+	"github.com/containerd/containerd/v2/internal/cri/restoreintent"
+	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
+	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
+	"github.com/containerd/containerd/v2/internal/cri/util"
+	"github.com/containerd/containerd/v2/internal/registrar"
+	"github.com/containerd/containerd/v2/pkg/blockio"
+	"github.com/containerd/containerd/v2/pkg/deprecation"
+	"github.com/containerd/containerd/v2/pkg/oci"
+	"github.com/containerd/containerd/v2/pkg/tracing"
+	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
 	"github.com/containerd/typeurl/v2"
@@ -35,23 +55,6 @@ import (
 	"github.com/opencontainers/selinux/go-selinux"
 	"github.com/opencontainers/selinux/go-selinux/label"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
-
-	apitypes "github.com/containerd/containerd/api/types"
-	containerd "github.com/containerd/containerd/v2/client"
-	"github.com/containerd/containerd/v2/core/containers"
-	"github.com/containerd/containerd/v2/core/snapshots"
-	"github.com/containerd/containerd/v2/internal/cri/annotations"
-	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
-	cio "github.com/containerd/containerd/v2/internal/cri/io"
-	crilabels "github.com/containerd/containerd/v2/internal/cri/labels"
-	customopts "github.com/containerd/containerd/v2/internal/cri/opts"
-	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
-	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
-	"github.com/containerd/containerd/v2/internal/cri/util"
-	"github.com/containerd/containerd/v2/internal/registrar"
-	"github.com/containerd/containerd/v2/pkg/blockio"
-	"github.com/containerd/containerd/v2/pkg/oci"
-	"github.com/containerd/containerd/v2/pkg/tracing"
 )
 
 func init() {
@@ -63,12 +66,40 @@ func init() {
 func (c *criService) CreateContainer(ctx context.Context, r *runtime.CreateContainerRequest) (_ *runtime.CreateContainerResponse, retErr error) {
 	span := tracing.SpanFromContext(ctx)
 	config := r.GetConfig()
-	log.G(ctx).Debugf("Container config %+v", config)
 	sandboxConfig := r.GetSandboxConfig()
+	// Request annotations cannot opt an existing cold sandbox into VM restore.
+	// Reject them before logging or looking up a controller.
+	if _, present := config.GetAnnotations()[restoreintent.ManifestAnnotation]; present {
+		if err := restoreintent.Gate(config.GetAnnotations(), ""); err != nil {
+			return nil, err
+		}
+	}
+	if config.GetAnnotations()[restoreintent.RuntimeAnnotation] != "" {
+		return nil, fmt.Errorf("runtime restore marker is reserved for validated checkpoint imports: %w", errdefs.ErrInvalidArgument)
+	}
+	if config.GetAnnotations()[restoreintent.PhaseAnnotation] != "" {
+		return nil, fmt.Errorf("restore phase annotation is reserved for trusted two-phase restores: %w", errdefs.ErrInvalidArgument)
+	}
 	sandbox, err := c.sandboxStore.Get(r.GetPodSandboxId())
 	if err != nil {
 		return nil, fmt.Errorf("failed to find sandbox id %q: %w", r.GetPodSandboxId(), err)
 	}
+
+	// Stored metadata is authoritative even if the caller omits the annotation.
+	if err := restoreintent.Validate(sandbox.Config.GetAnnotations(), sandbox.RuntimeHandler); err != nil {
+		return nil, err
+	}
+	restoreDigest, restoreRequested := sandbox.Config.GetAnnotations()[restoreintent.ManifestAnnotation]
+	if echo, present := sandboxConfig.GetAnnotations()[restoreintent.ManifestAnnotation]; present && (!restoreRequested || echo != restoreDigest) {
+		return nil, fmt.Errorf("restore intent must match the stored PodSandbox: %w", errdefs.ErrFailedPrecondition)
+	}
+	if restoreRequested {
+		if checkpointRef := config.GetImage().GetImage(); checkpointRef == "" {
+			return nil, fmt.Errorf("restore workload must reference a checkpoint image: %w", errdefs.ErrFailedPrecondition)
+		}
+		log.G(ctx).WithField("digest", restoreDigest).WithField("sandbox", sandbox.ID).Info("CRI VM restore workload admitted")
+	}
+	log.G(ctx).Debugf("Container config %+v", config)
 
 	cstatus, err := c.sandboxService.SandboxStatus(ctx, sandbox.Sandboxer, sandbox.ID, false)
 	if err != nil {
@@ -100,6 +131,31 @@ func (c *criService) CreateContainer(ctx context.Context, r *runtime.CreateConta
 	}
 	containerName := metadata.Name
 	name := makeContainerName(metadata, sandboxMetadata)
+	if restoreRequested {
+		if c.restoreSessions == nil {
+			return nil, fmt.Errorf("VM restore session service unavailable: %w", errdefs.ErrFailedPrecondition)
+		}
+		sandboxMetadata := sandbox.Config.GetMetadata()
+		policy := restoreintent.TargetPolicy{
+			Namespace: constants.K8sContainerdNamespace,
+			PodUID:    sandboxMetadata.GetUid(),
+			Attempt:   sandboxMetadata.GetAttempt(),
+			SandboxID: sandbox.ID,
+			Digest:    restoreDigest,
+		}
+		if _, err := c.restoreSessions.Bind(util.WithNamespace(ctx), policy, containerName, "workload", id); err != nil {
+			return nil, err
+		}
+		defer func() {
+			if retErr != nil {
+				deferCtx, deferCancel := util.DeferContext()
+				defer deferCancel()
+				if err := c.restoreSessions.Unbind(deferCtx, policy, id); err != nil {
+					log.G(deferCtx).WithError(err).Error("failed to roll back restore workload binding")
+				}
+			}
+		}()
+	}
 	log.G(ctx).Debugf("Generated id %q for container %q", id, name)
 	if _, err := criSignalToOCIStopSignal(config.GetStopSignal()); err != nil {
 		return nil, err
@@ -128,6 +184,67 @@ func (c *criService) CreateContainer(ctx context.Context, r *runtime.CreateConta
 		Name:      name,
 		SandboxID: sandboxID,
 		Config:    config,
+	}
+
+	// Check if image is a file. If it is a file it might be a checkpoint archive.
+	checkpointImage, err := func() (bool, error) {
+		if _, err := c.os.Stat(config.GetImage().GetImage()); err == nil {
+			log.G(ctx).Infof(
+				"%q is a file. Assuming it is a checkpoint archive",
+				config.GetImage().GetImage(),
+			)
+			return true, nil
+		}
+		// Check if this is an OCI checkpoint image
+		imageID, err := c.checkIfCheckpointOCIImage(ctx, config.GetImage().GetImage())
+		if err != nil {
+			return false, fmt.Errorf("failed to check if this is a checkpoint image: %w", err)
+		}
+
+		return imageID != "", nil
+	}()
+	if err != nil {
+		return nil, err
+	}
+
+	if restoreRequested && !checkpointImage {
+		return nil, fmt.Errorf("restore workload must reference a checkpoint image: %w", errdefs.ErrFailedPrecondition)
+	}
+
+	if checkpointImage {
+		// This might be a checkpoint image. Let's pass
+		// it to the checkpoint code.
+
+		if c.warningService != nil {
+			c.warningService.Emit(ctx, deprecation.CRICreateContainerCheckpointRestore)
+			if msg, ok := deprecation.Message(deprecation.CRICreateContainerCheckpointRestore); ok {
+				log.G(ctx).WithFields(log.Fields{
+					"podsandboxid":  sandboxID,
+					"containerid":   id,
+					"containername": name,
+				}).Warn(msg)
+			}
+		}
+
+		if sandboxConfig.GetMetadata() == nil {
+			return nil, fmt.Errorf("sandboxConfig must not be empty")
+		}
+
+		ctrID, err := c.CRImportCheckpoint(
+			ctx,
+			&meta,
+			&sandbox,
+			sandboxConfig,
+		)
+		if err != nil {
+			log.G(ctx).Errorf("failed to prepare %s for restore %q", ctrID, err)
+			return nil, err
+		}
+		log.G(ctx).Infof("Prepared %s for restore", ctrID)
+
+		return &runtime.CreateContainerResponse{
+			ContainerId: id,
+		}, nil
 	}
 
 	// Prepare container image snapshot. For container, the image should have
@@ -187,6 +304,8 @@ type createContainerRequest struct {
 	containerName         string
 	containerdImage       *containerd.Image
 	meta                  *containerstore.Metadata
+	restore               bool
+	restorePhase          string
 	start                 time.Time
 	// sandboxAttachments are the attachments returned by the sandbox
 	// controller on start. They are the source of the pod namespace paths and
@@ -198,6 +317,7 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
 	span := tracing.SpanFromContext(r.ctx)
 	// Create container root directory.
 	containerRootDir := c.getContainerRootDir(r.containerID)
+	log.G(r.ctx).Debugf("criService creatingContainer enter! containerRootDir:%s", containerRootDir)
 	if err := c.os.MkdirAll(containerRootDir, 0755); err != nil {
 		return "", fmt.Errorf(
 			"failed to create container root directory %q: %w",
@@ -289,6 +409,20 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
 	if err != nil {
 		return "", fmt.Errorf("failed to generate container %q spec: %w", r.containerID, err)
 	}
+	if r.restore {
+		if spec.Annotations == nil {
+			spec.Annotations = make(map[string]string)
+		}
+		spec.Annotations[restoreintent.RuntimeAnnotation] = "true"
+		// The phase marker steers the shim's StartShim routing: without it a
+		// trusted phase-two workload would be dispatched standalone like the
+		// legacy direct-CRI restore (run evidence: qdisc conflict on a fresh
+		// VM). Reserved — stripped from checkpoint imports and rejected on
+		// requests above.
+		if r.restorePhase != "" {
+			spec.Annotations[restoreintent.PhaseAnnotation] = r.restorePhase
+		}
+	}
 
 	r.meta.ProcessLabel = spec.Process.SelinuxLabel
 
@@ -321,12 +455,21 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
 	// Set snapshotter before any other options.
 	opts := []containerd.NewContainerOpts{
 		containerd.WithSnapshotter(c.RuntimeSnapshotter(r.ctx, ociRuntime)),
+	}
+	if r.restore {
+		// A VM restore workload references a checkpoint image with no OCI
+		// layers; its real root filesystem is the restored guest, staged by the
+		// kata shim from the exported rootfs diffs. Building a snapshot from the
+		// checkpoint image would try to unpack non-OCI checkpoint layers and
+		// fail, so give the container an empty writable snapshot instead.
+		opts = append(opts, customopts.WithEmptySnapshot(r.containerID, sOpts...))
+	} else {
 		// Prepare container rootfs. This is always writeable even if
 		// the container wants a readonly rootfs since we want to give
 		// the runtime (runc) a chance to modify (e.g. to create mount
 		// points corresponding to spec.Mounts) before making the
 		// rootfs readonly (requested by spec.Root.Readonly).
-		customopts.WithNewSnapshot(r.containerID, *r.containerdImage, !c.ImageService.Config().DisableSnapshotAnnotations, sOpts...),
+		opts = append(opts, customopts.WithNewSnapshot(r.containerID, *r.containerdImage, !c.ImageService.Config().DisableSnapshotAnnotations, sOpts...))
 	}
 	if len(volumeMounts) > 0 {
 		mountMap := make(map[string]string)
@@ -354,7 +497,7 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
 		log.G(r.ctx).Debugf("Composed container full log path %q using sandbox log dir %q and container log path %q",
 			r.meta.LogPath, r.podSandboxConfig.GetLogDirectory(), r.containerConfig.GetLogPath())
 	} else {
-		log.G(r.ctx).Infof("Logging will be disabled due to empty log paths for sandbox (%q) or container (%q)",
+		log.G(r.ctx).Debugf("Logging will be disabled due to empty log paths for sandbox (%q) or container (%q)",
 			r.podSandboxConfig.GetLogDirectory(), r.containerConfig.GetLogPath())
 	}
 
@@ -425,7 +568,8 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
 		}
 	}()
 
-	status := containerstore.Status{CreatedAt: time.Now().UnixNano()}
+	log.G(r.ctx).Infof("criService createContainer Restore: %v", r.restore)
+	status := containerstore.Status{CreatedAt: time.Now().UnixNano(), Restore: r.restore}
 	status = copyResourcesToStatus(spec, status)
 	container, err := containerstore.NewContainer(*r.meta,
 		containerstore.WithStatus(status, containerRootDir),
@@ -461,6 +605,8 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
 	span.AddEvent("container created",
 		tracing.Attribute("container.create.duration", time.Since(r.start).String()),
 	)
+
+	log.G(r.ctx).Infof("criService createContainer successfully")
 
 	return containerRootDir, nil
 }

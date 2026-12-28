@@ -639,6 +639,7 @@ func (r *Runc) Checkpoint(context context.Context, id string, opts *CheckpointOp
 			args = append(args, "--status-fd", "3")
 		}
 	}
+	args = append(args, "--track-mem")
 	for _, a := range actions {
 		args = a(args)
 	}

@@ -865,6 +865,73 @@ func TestDiffApply(t *testing.T) {
 	fstest.FSSuite(t, diffApplier{})
 }
 
+// TestApplySparseFile verifies that applying a tar whose regular-file payload
+// is mostly zero (what archive/tar emits for a sparse block image, e.g. a VM
+// checkpoint rootfs diff) leaves the extracted file sparse rather than writing
+// the full logical size to disk.
+func TestApplySparseFile(t *testing.T) {
+	const logical = 8 << 20 // 8 MiB logical, mostly holes
+	head := bytes.Repeat([]byte{0xAB}, 4096)
+	tail := bytes.Repeat([]byte{0xCD}, 4096)
+
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     "rootfs-diff.drive_0",
+		Typeflag: tar.TypeReg,
+		Mode:     0644,
+		Size:     logical,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(head); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.CopyN(tw, bytes.NewReader(make([]byte, logical-2*4096)), logical-2*4096); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(tail); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := t.TempDir()
+	if _, err := Apply(context.Background(), dest, &buf); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+
+	p := filepath.Join(dest, "rootfs-diff.drive_0")
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Size() != logical {
+		t.Fatalf("logical size = %d, want %d", fi.Size(), logical)
+	}
+
+	// Content correctness: head and tail must be intact.
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(data[:4096], head) {
+		t.Fatal("head bytes mismatch")
+	}
+	if !bytes.Equal(data[logical-4096:], tail) {
+		t.Fatal("tail bytes mismatch")
+	}
+
+	// Sparseness: on Linux, allocated blocks must be far below the logical size.
+	if runtime.GOOS == "linux" {
+		allocated, ok := allocatedBytes(p)
+		if ok && allocated >= logical/2 {
+			t.Fatalf("file not sparse: allocated=%d logical=%d (holes were materialised)", allocated, logical)
+		}
+	}
+}
+
 func TestApplyTar(t *testing.T) {
 	tc := tartest.TarContext{}.WithUIDGID(os.Getuid(), os.Getgid()).WithModTime(time.Now().UTC())
 	directoriesExist := func(dirs ...string) func(string) error {
