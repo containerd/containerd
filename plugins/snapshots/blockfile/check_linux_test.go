@@ -243,6 +243,45 @@ func TestCheckWritableLoopAttachmentEnumerationErrors(t *testing.T) {
 		t.Fatal("expected error when sysfs backing_file exists but /dev/loop0 is missing")
 	}
 
+	// Missing /dev/loop0 backed by a different live file -> ignored.
+	otherBackingImg := filepath.Join(dir, "other-backing.img")
+	if err := os.WriteFile(otherBackingImg, make([]byte, 4096), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sysBlock, "loop0", "loop", "backing_file"), []byte(otherBackingImg+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkWritableLoopAttachmentIn(img, sysBlock, emptyDev); err != nil {
+		t.Fatalf("expected unrelated loop with missing /dev/loop0 to be ignored, got: %v", err)
+	}
+
+	// Missing /dev/loop0 backed by a deleted unrelated file -> fail closed.
+	if err := os.WriteFile(filepath.Join(sysBlock, "loop0", "loop", "backing_file"), []byte(otherBackingImg+" (deleted)\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkWritableLoopAttachmentIn(img, sysBlock, emptyDev); err == nil {
+		t.Fatal("expected error when sysfs backing_file is deleted and /dev/loop0 is missing")
+	}
+
+	// Missing /dev/loop0 backed by target image but marked read-only in sysfs -> ignored.
+	if err := os.WriteFile(filepath.Join(sysBlock, "loop0", "loop", "backing_file"), []byte(img+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sysBlock, "loop0", "ro"), []byte("1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkWritableLoopAttachmentIn(img, sysBlock, emptyDev); err != nil {
+		t.Fatalf("expected read-only loop with missing /dev/loop0 to be ignored, got: %v", err)
+	}
+
+	// Missing /dev/loop0 backed by target image and writable (ro=0) -> fail closed.
+	if err := os.WriteFile(filepath.Join(sysBlock, "loop0", "ro"), []byte("0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkWritableLoopAttachmentIn(img, sysBlock, emptyDev); err == nil {
+		t.Fatal("expected error when writable loop with missing /dev/loop0 backs target image")
+	}
+
 	// Sysfs entry without backing_file represents a detached loop -> ignored.
 	detachedSys := filepath.Join(dir, "detached-sys")
 	if err := os.MkdirAll(filepath.Join(detachedSys, "loop0"), 0700); err != nil {

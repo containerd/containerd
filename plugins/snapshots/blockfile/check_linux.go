@@ -128,8 +128,11 @@ func inspectLoopDevice(loopDev, sysfsROPath, sysfsBackingPath string, fromSysfs 
 				return false, false, nil
 			}
 		}
-		if errors.Is(err, os.ErrPermission) && fromSysfs {
+		if (errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission)) && fromSysfs {
 			if definitelyDifferent, checkErr := isLoopBackedByDifferentFile(sysfsBackingPath, targetDev, targetIno); checkErr == nil && definitelyDifferent {
+				return false, false, nil
+			}
+			if isSysfsLoopReadOnly(sysfsROPath) {
 				return false, false, nil
 			}
 		}
@@ -153,7 +156,7 @@ func inspectLoopDevice(loopDev, sysfsROPath, sysfsBackingPath string, fromSysfs 
 		return true, true, nil
 	}
 
-	if roBytes, err := os.ReadFile(sysfsROPath); err == nil && strings.TrimSpace(string(roBytes)) == "1" {
+	if isSysfsLoopReadOnly(sysfsROPath) {
 		return true, true, nil
 	}
 
@@ -178,4 +181,9 @@ func isLoopBackedByDifferentFile(sysfsBackingPath string, targetDev, targetIno u
 	}
 	// Stat_t.Dev is uint32 on Linux MIPS architectures.
 	return uint64(st.Dev) != targetDev || st.Ino != targetIno, nil //nolint:unconvert
+}
+
+func isSysfsLoopReadOnly(sysfsROPath string) bool {
+	roBytes, err := os.ReadFile(sysfsROPath)
+	return err == nil && strings.TrimSpace(string(roBytes)) == "1"
 }
