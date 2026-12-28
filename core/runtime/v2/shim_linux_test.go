@@ -122,14 +122,14 @@ func TestCleanupShimTaskReturnsAfterTheStoppedShimExits(t *testing.T) {
 	go func() { _ = server.Serve(ctx, listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 
-	deleteAction := shimBinary(bundle, shimBinaryConfig{runtime: exe})
+	deleteAction := shimBinary(bundle.Path, shimBinaryConfig{runtime: exe})
 	dial := func(string, time.Duration) (net.Conn, error) { return net.Dial("unix", address) }
 	params := &bootapi.BootstrapResult{Version: CurrentShimVersion, Protocol: "ttrpc", Address: "unix://" + address}
 	conn, err := makeConnection(ctx, bundle.ID, params, func() {
 		cleanupAfterDeadShim(context.WithoutCancel(ctx), bundle.ID, runtime.NewNSMap[ShimInstance](), exchange.NewExchange(), deleteAction)
 	}, dial)
 	require.NoError(t, err)
-	st, err := newShimTask(&shim{bundle: bundle, client: conn, version: CurrentShimVersion})
+	st, err := newShimTask(&shim{id: bundle.ID, namespace: bundle.Namespace, path: bundle.Path, client: conn, version: CurrentShimVersion})
 	require.NoError(t, err)
 
 	require.Error(t, cleanupShimTask(ctx, st))
