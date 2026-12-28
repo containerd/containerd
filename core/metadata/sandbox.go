@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -129,10 +130,6 @@ func (s *sandboxStore) Update(ctx context.Context, sandbox api.Sandbox, fieldpat
 			if sandbox.Attachments != nil {
 				fieldpaths = append(fieldpaths, "attachments")
 			}
-
-			if updated.Runtime.Name != sandbox.Runtime.Name {
-				return fmt.Errorf("sandbox.Runtime.Name field is immutable: %w", errdefs.ErrInvalidArgument)
-			}
 		}
 
 		for _, path := range fieldpaths {
@@ -150,7 +147,11 @@ func (s *sandboxStore) Update(ctx context.Context, sandbox api.Sandbox, fieldpat
 				}
 
 				key := strings.TrimPrefix(path, "extensions.")
-				updated.Extensions[key] = sandbox.Extensions[key]
+				if ext := sandbox.Extensions[key]; hasValue(ext) {
+					updated.Extensions[key] = ext
+				} else {
+					delete(updated.Extensions, key)
+				}
 				continue
 			}
 
@@ -158,8 +159,16 @@ func (s *sandboxStore) Update(ctx context.Context, sandbox api.Sandbox, fieldpat
 			case "labels":
 				updated.Labels = sandbox.Labels
 			case "extensions":
-				updated.Extensions = sandbox.Extensions
+				// An extension without a value can't be stored. Leave it out
+				// of a copy, so that the caller's map stays as it is.
+				updated.Extensions = maps.Clone(sandbox.Extensions)
+				maps.DeleteFunc(updated.Extensions, func(_ string, ext typeurl.Any) bool {
+					return !hasValue(ext)
+				})
 			case "runtime":
+				if updated.Runtime.Name != sandbox.Runtime.Name {
+					return fmt.Errorf("sandbox.Runtime.Name field is immutable: %w", errdefs.ErrInvalidArgument)
+				}
 				updated.Runtime = sandbox.Runtime
 			case "spec":
 				updated.Spec = sandbox.Spec
@@ -334,11 +343,19 @@ func (s *sandboxStore) write(parent *bbolt.Bucket, instance *api.Sandbox, overwr
 		return err
 	}
 
+	// WriteExtensions adds to the stored extensions. Remove them first, so
+	// that an update can also remove an extension.
+	if bucket.Bucket(bucketKeyExtensions) != nil {
+		if err := bucket.DeleteBucket(bucketKeyExtensions); err != nil {
+			return err
+		}
+	}
+
 	if err := boltutil.WriteExtensions(bucket, instance.Extensions); err != nil {
 		return err
 	}
 
-	if err := boltutil.WriteAny(bucket, bucketKeySpec, instance.Spec); err != nil {
+	if err := replaceAny(bucket, bucketKeySpec, instance.Spec); err != nil {
 		return err
 	}
 
@@ -363,11 +380,26 @@ func (s *sandboxStore) write(parent *bbolt.Bucket, instance *api.Sandbox, overwr
 		return err
 	}
 
-	if err := boltutil.WriteAny(runtimeBucket, bucketKeyOptions, instance.Runtime.Options); err != nil {
+	if err := replaceAny(runtimeBucket, bucketKeyOptions, instance.Runtime.Options); err != nil {
 		return err
 	}
 
 	return nil
+}
+
+// replaceAny stores a value under name. Without a value, it removes what is
+// stored there, which boltutil.WriteAny leaves in place.
+func replaceAny(bucket *bbolt.Bucket, name []byte, value typeurl.Any) error {
+	if !hasValue(value) {
+		return bucket.Delete(name)
+	}
+	return boltutil.WriteAny(bucket, name, value)
+}
+
+// hasValue reports whether value is set. A nil pointer in the interface, as a
+// request over gRPC has for an unset field, is not a value.
+func hasValue(value typeurl.Any) bool {
+	return typeurl.MarshalProto(value) != nil
 }
 
 func (s *sandboxStore) read(parent *bbolt.Bucket, id []byte) (api.Sandbox, error) {
