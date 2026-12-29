@@ -215,23 +215,32 @@ func WithCapabilities(sc *runtime.LinuxContainerSecurityContext, allCaps []strin
 
 	var caps []string
 	for _, c := range capabilities.GetAddCapabilities() {
-		if strings.ToUpper(c) == "ALL" {
+		name := normalizeCapability(c)
+		if name == "ALL" {
 			continue
 		}
-		// Capabilities in CRI doesn't have `CAP_` prefix, so add it.
-		caps = append(caps, "CAP_"+strings.ToUpper(c))
+		// Capabilities in CRI normally doesn't have `CAP_` prefix, so add it.
+		caps = append(caps, "CAP_"+name)
 	}
 	opts = append(opts, oci.WithAddedCapabilities(caps))
 
 	caps = []string{}
 	for _, c := range capabilities.GetDropCapabilities() {
-		if strings.ToUpper(c) == "ALL" {
+		name := normalizeCapability(c)
+		if name == "ALL" {
 			continue
 		}
-		caps = append(caps, "CAP_"+strings.ToUpper(c))
+		caps = append(caps, "CAP_"+name)
 	}
 	opts = append(opts, oci.WithDroppedCapabilities(caps))
 	return oci.Compose(opts...)
+}
+
+// normalizeCapability returns the capability name in upper case without a
+// `CAP_` prefix. CRI callers normally omit the prefix, but tolerate it when
+// present so that e.g. `CAP_NET_RAW` and `NET_RAW` are treated identically.
+func normalizeCapability(c string) string {
+	return strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(c)), "CAP_")
 }
 
 func nullOpt(_ context.Context, _ oci.Client, _ *containers.Container, _ *runtimespec.Spec) error {

@@ -17,9 +17,11 @@
 package opts
 
 import (
+	"context"
 	"sort"
 	"testing"
 
+	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
@@ -43,4 +45,53 @@ func TestOrderedMounts(t *testing.T) {
 	}
 	sort.Stable(orderedMounts(mounts))
 	assert.Equal(t, expected, mounts)
+}
+
+func TestWithCapabilitiesCapPrefix(t *testing.T) {
+	testSpec := func() *runtimespec.Spec {
+		return &runtimespec.Spec{
+			Process: &runtimespec.Process{
+				Capabilities: &runtimespec.LinuxCapabilities{
+					Bounding: []string{"CAP_NET_RAW", "CAP_CHOWN"},
+				},
+			},
+		}
+	}
+
+	t.Run("drop capability with CAP_ prefix", func(t *testing.T) {
+		sc := &runtime.LinuxContainerSecurityContext{
+			Capabilities: &runtime.Capability{
+				DropCapabilities: []string{"CAP_NET_RAW"},
+			},
+		}
+		spec := testSpec()
+		assert.NoError(t, WithCapabilities(sc, nil)(context.Background(), nil, nil, spec))
+		assert.NotContains(t, spec.Process.Capabilities.Bounding, "CAP_NET_RAW")
+		assert.Contains(t, spec.Process.Capabilities.Bounding, "CAP_CHOWN")
+	})
+
+	t.Run("drop capability without CAP_ prefix", func(t *testing.T) {
+		sc := &runtime.LinuxContainerSecurityContext{
+			Capabilities: &runtime.Capability{
+				DropCapabilities: []string{"NET_RAW"},
+			},
+		}
+		spec := testSpec()
+		assert.NoError(t, WithCapabilities(sc, nil)(context.Background(), nil, nil, spec))
+		assert.NotContains(t, spec.Process.Capabilities.Bounding, "CAP_NET_RAW")
+		assert.Contains(t, spec.Process.Capabilities.Bounding, "CAP_CHOWN")
+	})
+
+	t.Run("add capability with CAP_ prefix", func(t *testing.T) {
+		sc := &runtime.LinuxContainerSecurityContext{
+			Capabilities: &runtime.Capability{
+				AddCapabilities: []string{"CAP_SYS_ADMIN"},
+			},
+		}
+		spec := testSpec()
+		assert.NoError(t, WithCapabilities(sc, nil)(context.Background(), nil, nil, spec))
+		assert.Contains(t, spec.Process.Capabilities.Bounding, "CAP_SYS_ADMIN")
+		assert.NotContains(t, spec.Process.Capabilities.Bounding, "CAP_CAP_SYS_ADMIN")
+		assert.NotContains(t, spec.Process.Capabilities.Ambient, "CAP_CAP_SYS_ADMIN")
+	})
 }
