@@ -17,6 +17,8 @@
 package metadata
 
 import (
+	"maps"
+	"slices"
 	"testing"
 
 	apitypes "github.com/containerd/containerd/api/types"
@@ -25,6 +27,7 @@ import (
 	"github.com/containerd/errdefs"
 	"github.com/containerd/typeurl/v2"
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
@@ -420,4 +423,160 @@ func TestSandboxAttachments(t *testing.T) {
 	out, err = store.Get(ctx, "1")
 	require.NoError(t, err)
 	assert.Nil(t, out.Attachments)
+}
+
+// TestSandboxUpdateStored checks that a later Get returns what Update stored,
+// also when the update removes something.
+func TestSandboxUpdateStored(t *testing.T) {
+	var (
+		spec = &types.Any{TypeUrl: "spec", Value: []byte{1}}
+		ext1 = &types.Any{TypeUrl: "url1", Value: []byte{1}}
+		ext2 = &types.Any{TypeUrl: "url2", Value: []byte{2}}
+		opts = &types.Any{TypeUrl: "opts", Value: []byte{3}}
+	)
+
+	for _, tc := range []struct {
+		name       string
+		update     api.Sandbox
+		fieldpaths []string
+		check      func(t *testing.T, stored api.Sandbox)
+	}{
+		{
+			name:       "replace extensions",
+			update:     api.Sandbox{Extensions: map[string]typeurl.Any{"ext1": ext1}},
+			fieldpaths: []string{"extensions"},
+			check: func(t *testing.T, stored api.Sandbox) {
+				assert.Equal(t, []string{"ext1"}, slices.Collect(maps.Keys(stored.Extensions)))
+			},
+		},
+		{
+			name:       "clear extensions",
+			fieldpaths: []string{"extensions"},
+			check: func(t *testing.T, stored api.Sandbox) {
+				assert.Empty(t, stored.Extensions)
+			},
+		},
+		{
+			name:       "remove one extension",
+			fieldpaths: []string{"extensions.ext2"},
+			check: func(t *testing.T, stored api.Sandbox) {
+				assert.Equal(t, []string{"ext1"}, slices.Collect(maps.Keys(stored.Extensions)))
+			},
+		},
+		{
+			name: "replace extensions, some without a value",
+			update: api.Sandbox{Extensions: map[string]typeurl.Any{
+				"ext1": ext1,
+				"ext2": nil,
+				"ext3": (*types.Any)(nil),
+			}},
+			fieldpaths: []string{"extensions"},
+			check: func(t *testing.T, stored api.Sandbox) {
+				assert.Equal(t, []string{"ext1"}, slices.Collect(maps.Keys(stored.Extensions)))
+			},
+		},
+		{
+			name:       "remove one extension with a nil pointer",
+			update:     api.Sandbox{Extensions: map[string]typeurl.Any{"ext2": (*types.Any)(nil)}},
+			fieldpaths: []string{"extensions.ext2"},
+			check: func(t *testing.T, stored api.Sandbox) {
+				assert.Equal(t, []string{"ext1"}, slices.Collect(maps.Keys(stored.Extensions)))
+			},
+		},
+		{
+			name:       "clear spec",
+			fieldpaths: []string{"spec"},
+			check: func(t *testing.T, stored api.Sandbox) {
+				assert.Nil(t, stored.Spec)
+			},
+		},
+		{
+			// A nil pointer is what a request over gRPC has for an unset
+			// spec or for unset runtime options.
+			name:       "clear spec with a nil pointer",
+			update:     api.Sandbox{Spec: (*types.Any)(nil)},
+			fieldpaths: []string{"spec"},
+			check: func(t *testing.T, stored api.Sandbox) {
+				// assert.Nil also accepts a nil pointer in the interface.
+				assert.True(t, stored.Spec == nil, "got %T(%v)", stored.Spec, stored.Spec)
+			},
+		},
+		{
+			name:       "clear runtime options with a nil pointer",
+			update:     api.Sandbox{Runtime: api.RuntimeOpts{Name: "test", Options: (*types.Any)(nil)}},
+			fieldpaths: []string{"runtime"},
+			check: func(t *testing.T, stored api.Sandbox) {
+				assert.True(t, stored.Runtime.Options == nil, "got %T(%v)", stored.Runtime.Options, stored.Runtime.Options)
+			},
+		},
+		{
+			name:       "clear runtime options",
+			update:     api.Sandbox{Runtime: api.RuntimeOpts{Name: "test"}},
+			fieldpaths: []string{"runtime"},
+			check: func(t *testing.T, stored api.Sandbox) {
+				assert.Equal(t, "test", stored.Runtime.Name)
+				assert.Nil(t, stored.Runtime.Options)
+			},
+		},
+		{
+			name:   "all fields",
+			update: api.Sandbox{Runtime: api.RuntimeOpts{Name: "test"}},
+			check: func(t *testing.T, stored api.Sandbox) {
+				assert.Empty(t, stored.Labels)
+				assert.Empty(t, stored.Extensions)
+				assert.Nil(t, stored.Spec)
+				assert.Nil(t, stored.Runtime.Options)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, db := testDB(t)
+			store := NewSandboxStore(db)
+
+			_, err := store.Create(ctx, api.Sandbox{
+				ID:         "1",
+				Labels:     map[string]string{"lbl1": "existing"},
+				Spec:       spec,
+				Extensions: map[string]typeurl.Any{"ext1": ext1, "ext2": ext2},
+				Runtime:    api.RuntimeOpts{Name: "test", Options: opts},
+			})
+			require.NoError(t, err)
+
+			tc.update.ID = "1"
+			extensions := len(tc.update.Extensions)
+			updated, err := store.Update(ctx, tc.update, tc.fieldpaths...)
+			require.NoError(t, err)
+			assert.Len(t, tc.update.Extensions, extensions, "Update changed the extensions of its argument")
+
+			stored, err := store.Get(ctx, "1")
+			require.NoError(t, err)
+
+			tc.check(t, stored)
+			// Update returns a nil map where Get returns an empty one.
+			diff := cmp.Diff(updated, stored, compareNil, compareAny, ignoreTime, cmpopts.EquateEmpty())
+			assert.Empty(t, diff, "Update returned a different sandbox than Get")
+		})
+	}
+}
+
+func TestSandboxUpdateRuntimeName(t *testing.T) {
+	for name, fieldpaths := range map[string][]string{
+		"all fields": nil,
+		"runtime":    {"runtime"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, db := testDB(t)
+			store := NewSandboxStore(db)
+
+			_, err := store.Create(ctx, api.Sandbox{ID: "1", Runtime: api.RuntimeOpts{Name: "test"}})
+			require.NoError(t, err)
+
+			_, err = store.Update(ctx, api.Sandbox{ID: "1", Runtime: api.RuntimeOpts{Name: "other"}}, fieldpaths...)
+			require.ErrorIs(t, err, errdefs.ErrInvalidArgument)
+
+			stored, err := store.Get(ctx, "1")
+			require.NoError(t, err)
+			assert.Equal(t, "test", stored.Runtime.Name)
+		})
+	}
 }
