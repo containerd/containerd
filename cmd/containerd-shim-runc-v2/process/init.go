@@ -21,6 +21,7 @@ package process
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -465,11 +466,10 @@ func (p *Init) exec(ctx context.Context, path string, r *ExecConfig) (Process, e
 
 func parseCheckpointNumberAlt(imagePath string) int {
 	target := "checkpoint" + string(filepath.Separator)
-	idx := strings.LastIndex(imagePath, target)
-	if idx == -1 {
+	_, numStr, ok := strings.CutLast(imagePath, target)
+	if !ok {
 		return -1
 	}
-	numStr := imagePath[idx+len(target):]
 	numStr = strings.TrimSuffix(numStr, string(filepath.Separator))
 
 	num, err := strconv.Atoi(numStr)
@@ -490,6 +490,7 @@ func (p *Init) Checkpoint(ctx context.Context, r *CheckpointConfig) error {
 
 func (p *Init) checkpoint(ctx context.Context, r *CheckpointConfig) error {
 	var actions []runc.CheckpointAction
+	actions = append(actions, func(args []string) []string { return append(args, "--track-mem") })
 	log.G(ctx).Infof("Init checkpoint, r.Exit:%v", r.Exit)
 	if !r.Exit {
 		actions = append(actions, runc.LeaveRunning)
@@ -543,7 +544,7 @@ var checkpointPipes = []string{"okpipe", "inc-rst-okpipe"}
 // 创建检查点管道
 func initCheckpointPipes(imagePath string) error {
 	if imagePath == "" {
-		return fmt.Errorf("invalid image path")
+		return errors.New("invalid image path")
 	}
 
 	var imageFileMode os.FileMode = 0755

@@ -56,7 +56,6 @@ import (
 	"github.com/opencontainers/go-digest"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 	spec "github.com/opencontainers/runtime-spec/specs-go"
-	"golang.org/x/sys/unix"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	"github.com/containerd/containerd/api/types/runc/options"
@@ -69,66 +68,6 @@ const containerLogFilePerm os.FileMode = 0o600
 // checkpointDirPerm is the directory permission for checkpoint working
 // directories created during checkpointing and restoring.
 const checkpointDirPerm os.FileMode = 0o700
-
-// checkpointStatusFilePerm is the file permission used when saving the CRI
-// container status file into a checkpoint archive.
-const checkpointStatusFilePerm os.FileMode = 0o600
-
-// checkpointArchivePerm is the file permission used when creating the
-// checkpoint archive file.
-const checkpointArchivePerm os.FileMode = 0o600
-
-// copyNoFollow copies the regular file at src to dst without following a symlink
-// at the final path component of src.
-//
-// The checkpoint code reads files (container.log, status, stats-dump, dump.log)
-// out of the container state directory, which can contain entries unpacked from a
-// checkpoint archive or OCI image. Those entries are externally provided, so they
-// are read defensively.
-//
-// src is first lstat'd (which does not follow a final-component symlink) and must
-// be a regular file; non-regular entries are rejected before src is ever opened.
-// src is then opened with O_NOFOLLOW as a belt-and-suspenders guard in case the
-// entry changes type between the lstat and the open.
-func copyNoFollow(src, dst string, perm os.FileMode) error {
-	fi, err := os.Lstat(src)
-	if err != nil {
-		return err
-	}
-	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("refusing to copy %s: not a regular file", src)
-	}
-
-	in, err := os.OpenFile(src, os.O_RDONLY|unix.O_NOFOLLOW, 0)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
-	_, err = io.Copy(out, in)
-	return err
-}
-
-// checkpointArchiveEntryAllowed reports whether a tar entry from a checkpoint
-// archive may be unpacked. Legitimate checkpoint archives contain only regular
-// files and directories; other entry types (symlinks, hardlinks, device and fifo
-// nodes) are not produced by the checkpoint code and are rejected as a hardening
-// measure.
-func checkpointArchiveEntryAllowed(hdr *tar.Header) bool {
-	switch hdr.Typeflag {
-	//nolint:staticcheck // TypeRegA is deprecated but we may still receive an external tar with TypeRegA
-	case tar.TypeReg, tar.TypeRegA, tar.TypeDir, tar.TypeXGlobalHeader:
-		return true
-	default:
-		return false
-	}
-}
 
 // assertCheckpointDirSafe verifies that the populated restore directory contains
 // only regular files and directories.
@@ -314,7 +253,7 @@ func (c *criService) checkpointImportPath(ctx context.Context, input string, ski
 		}
 	}
 	if checkpoint == nil {
-		return checkpointImportData{}, fmt.Errorf("checkpoint image has no live checkpoint payload")
+		return checkpointImportData{}, errors.New("checkpoint image has no live checkpoint payload")
 	}
 
 	path, err := c.newCheckpointImportDir()
@@ -745,19 +684,19 @@ func ParseLocation(location string) (string, int, string, string, error) {
 	targetParams := strings.Split(location, ";")
 	targetPath := targetParams[0]
 	if strings.TrimSpace(targetPath) == "" {
-		return "", 0, "", "", fmt.Errorf("checkpoint location must not be empty")
+		return "", 0, "", "", errors.New("checkpoint location must not be empty")
 	}
 	if len(targetParams) == 1 {
 		return targetPath, 1, "", "", nil
 	}
 	const extendedLocationFields = 3
 	if len(targetParams) != extendedLocationFields {
-		return "", 0, "", "", fmt.Errorf("invalid target path format")
+		return "", 0, "", "", errors.New("invalid target path format")
 	}
 
 	index, ok := strings.CutPrefix(targetParams[1], "index=")
 	if !ok {
-		return targetPath, 0, "", "", fmt.Errorf("missing checkpoint index")
+		return targetPath, 0, "", "", errors.New("missing checkpoint index")
 	}
 	round, err := strconv.Atoi(index)
 	if err != nil || round <= 0 {
@@ -766,7 +705,7 @@ func ParseLocation(location string) (string, int, string, string, error) {
 
 	pageServer, ok := strings.CutPrefix(targetParams[2], "pageServer=")
 	if !ok {
-		return targetPath, round, "", "", fmt.Errorf("invalid page server parameter")
+		return targetPath, round, "", "", errors.New("invalid page server parameter")
 	}
 
 	checkpointImagePath := filepath.Join(targetPath, "checkpoint", strconv.Itoa(round))
@@ -794,17 +733,19 @@ func GetSpecCriuState(ctx context.Context, annotations map[string]string, checkp
 
 	log.G(ctx).Infof("GetCriuState value: %s, checkpointIndex:%d criuStatePos: %d", value, checkpointIndex, criuStatePos)
 
-	if checkpointIndex == 1 {
+	switch {
+	case checkpointIndex == 1:
 		return criuStateFirstCheck, 0
-	} else if criuStatePos == -1 && checkpointIndex != 1 {
+	case criuStatePos == -1:
 		log.G(ctx).Infof("GetCriuState Invalid criu index:%d in checkpoint operation", checkpointIndex)
 		return "", -1
-	} else {
-		if value == criuStateIncremental || value == criuStateFirstCheck {
+	default:
+		switch value {
+		case criuStateIncremental, criuStateFirstCheck:
 			return criuStateIncremental, 0
-		} else if value == criuStateLastCheck {
+		case criuStateLastCheck:
 			return criuStateLastCheck, 0
-		} else {
+		default:
 			log.G(ctx).Errorf(" GetCriuState Invalid criu state:%s in checkpoint operation", value)
 			return "", -1
 		}
@@ -1097,7 +1038,7 @@ func writeCriuCheckpointData(ctx context.Context, store content.Store, desc v1.D
 			return err
 		}
 		if strings.Contains(header.Name, "..") {
-			return fmt.Errorf("found illegal string '..' in checkpoint archive")
+			return errors.New("found illegal string '..' in checkpoint archive")
 		}
 		destFile, err := os.Create(filepath.Join(checkpointDirectory, header.Name))
 		if err != nil {

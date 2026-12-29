@@ -837,10 +837,7 @@ func copyBufferedSparse(ctx context.Context, dst *os.File, src io.Reader, logica
 		}
 	}
 	// Pin the file to its logical length so a trailing hole is preserved.
-	end := logicalSize
-	if int64(offset) > end {
-		end = int64(offset)
-	}
+	end := max(logicalSize, offset)
 	if err := dst.Truncate(end); err != nil {
 		return written, err
 	}

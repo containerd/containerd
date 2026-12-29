@@ -54,7 +54,7 @@ import (
 
 // NewShimManager returns an implementation of the shim manager
 // using runc
-func NewShimManager(name string) shim.Manager {
+func NewShimManager(name string) shim.Manager { //nolint:staticcheck // legacy shim manager API used by shimless runtime
 	return &manager{
 		name: name,
 	}
@@ -183,8 +183,8 @@ func newShimSocket(ctx context.Context, path, id string, debug bool) (*shimSocke
 	return s, nil
 }
 
-func (manager) Start(ctx context.Context, id string, opts shim.StartOpts) (_ shim.BootstrapParams, retErr error) {
-	var params shim.BootstrapParams
+func (manager) Start(ctx context.Context, id string, opts shim.StartOpts) (_ shim.BootstrapParams, retErr error) { //nolint:staticcheck // legacy shim manager API used by shimless runtime
+	var params shim.BootstrapParams //nolint:staticcheck // legacy shim manager API used by shimless runtime
 	params.Version = 3
 	params.Protocol = "ttrpc"
 

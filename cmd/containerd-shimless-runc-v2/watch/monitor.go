@@ -1,3 +1,21 @@
+//go:build linux
+
+/*
+   Copyright The containerd Authors.
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+*/
+
 // Package watch provides process monitoring capabilities using eBPF
 package watch
 
@@ -9,8 +27,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -28,7 +44,7 @@ var (
 type Monitor struct {
 	sync.Mutex
 	ctx           context.Context
-	nextTraceId   uint64
+	nextTraceID   uint64
 	poller        *PidFdPoller
 	ebpfStore     *Store
 	exits         chan runc.Exit
@@ -79,8 +95,8 @@ func (m *Monitor) FinishInit() {
 	m.Lock()
 	defer m.Unlock()
 	for _, v := range m.tmpExistTasks {
-		if v > m.nextTraceId {
-			m.nextTraceId = v
+		if v > m.nextTraceID {
+			m.nextTraceID = v
 		}
 	}
 	m.ebpfStore.WalkExitedEvents(func(k uint64, status ExitStatus) bool {
@@ -108,16 +124,16 @@ type Tracer interface {
 func (m *Monitor) NextTraceEventID() uint64 {
 	m.Lock()
 	defer m.Unlock()
-	m.nextTraceId++
-	return m.nextTraceId
+	m.nextTraceID++
+	return m.nextTraceID
 }
 
 // ReTrace checks process is alive and starts to trace exit event after containerd restart.
 func (m *Monitor) ReTrace(tracer Tracer) (retErr error) {
 	m.Lock()
 	defer m.Unlock()
-	if m.inited == true {
-		return fmt.Errorf("can't reload again after finish reload")
+	if m.inited {
+		return errors.New("can't reload again after finish reload")
 	}
 	pid := tracer.Pid()
 	eventID := tracer.TraceEventID()
@@ -145,7 +161,7 @@ func (m *Monitor) TraceProcess(tracer Tracer) (retErr error) {
 	m.Lock()
 	defer m.Unlock()
 	if !m.inited {
-		return fmt.Errorf("can't trace process before finish reload")
+		return errors.New("can't trace process before finish reload")
 	}
 	return m.traceProcess(tracer)
 }
@@ -212,7 +228,7 @@ func (m *Monitor) flushExitedEvent(traceEventID uint64, pid int) {
 	event, err := m.ebpfStore.GetExitedEvent(traceEventID)
 	if err != nil {
 		log.G(m.ctx).WithError(err).Warnf("faliure get exit event for process %d", pid)
-		m.sendExitEvent(int(pid), unexpectedExitCode, time.Now())
+		m.sendExitEvent(pid, unexpectedExitCode, time.Now())
 	}
 	m.sendExitEvent(pid, event.Status(), time.UnixMilli(int64(event.ExitedTime)))
 	m.ebpfStore.DeleteExitedEvent(traceEventID)
@@ -227,44 +243,6 @@ func (m *Monitor) Close() error {
 	m.ebpfStore.Close()
 	m.inited = false
 	return nil
-}
-
-const stderrFileNo = 2
-
-func checkRuncInitAlive(init Tracer) error {
-	var (
-		id  = init.ID()
-		pid = init.Pid()
-
-		execFIFO  = fmt.Sprintf("/%s/exec.fifo", id)
-		procFDDir = filepath.Join("/proc", strconv.Itoa(pid), "fd")
-	)
-
-	fdInfos, err := os.ReadDir(procFDDir)
-	if err != nil {
-		return fmt.Errorf("failed to read %v: %w", procFDDir, err)
-	}
-
-	for _, fdInfo := range fdInfos {
-		fd, err := strconv.Atoi(fdInfo.Name())
-		if err != nil {
-			return err
-		}
-
-		if fd <= stderrFileNo {
-			continue
-		}
-
-		realPath, err := os.Readlink(filepath.Join(procFDDir, fdInfo.Name()))
-		if err != nil {
-			return fmt.Errorf("failed to readlink: %w", err)
-		}
-
-		if strings.HasSuffix(realPath, execFIFO) {
-			return nil
-		}
-	}
-	return fmt.Errorf("process %v maybe not valid runc-init", pid)
 }
 
 const traceEventIDFile = ".trace_id.binary"

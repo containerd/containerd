@@ -811,19 +811,3 @@ func writeContent(ctx context.Context, store content.Ingester, mediaType, ref st
 		Size:      size,
 	}, nil
 }
-
-// isCheckpointPathExist only suitable for runc runtime now
-func isCheckpointPathExist(runtime string, v any) bool {
-	if v == nil {
-		return false
-	}
-
-	switch runtime {
-	case plugins.RuntimeRuncV2:
-		if opts, ok := v.(*options.CheckpointOptions); ok && opts.ImagePath != "" {
-			return true
-		}
-	}
-
-	return false
-}

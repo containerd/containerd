@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build linux
 
 /*
    Copyright The containerd Authors.
@@ -134,7 +134,7 @@ func newPidFile(bundle string) *pidFile {
 
 func newExecPidFile(bundle, id string) *pidFile {
 	return &pidFile{
-		path: filepath.Join(bundle, fmt.Sprintf("%s.pid", id)),
+		path: filepath.Join(bundle, id+".pid"),
 	}
 }
 
@@ -168,7 +168,7 @@ func waitTimeout(ctx context.Context, wg *sync.WaitGroup, timeout time.Duration)
 	}
 }
 
-func stateName(v interface{}) string {
+func stateName(v any) string {
 	switch v.(type) {
 	case *runningState, *execRunningState:
 		return "running"

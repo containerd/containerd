@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build linux
 
 /*
    Copyright The containerd Authors.
@@ -127,7 +127,7 @@ func (e *execProcess) delete(ctx context.Context) error {
 			log.G(ctx).WithError(err).Warn("failed to close exec io")
 		}
 	}
-	pidfile := filepath.Join(e.path, fmt.Sprintf("%s.pid", e.id))
+	pidfile := filepath.Join(e.path, e.id+".pid")
 	if err := os.Remove(pidfile); err != nil && !os.IsNotExist(err) {
 		log.G(ctx).WithError(err).Warn("failed to remove pid file")
 	}

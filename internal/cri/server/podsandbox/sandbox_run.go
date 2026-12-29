@@ -82,8 +82,8 @@ func (c *Controller) Start(ctx context.Context, id string) (cin sandbox.Controll
 	var restorePath string
 	if digest, requested := annotations[restoreintent.ManifestAnnotation]; requested {
 		var err error
-		restorePath, err = restoreintent.Resolve(c.config.RootDir, digest)
-		if err != nil {
+		restorePath, err = restoreintent.Resolve(c.config.RootDir, digest) //nolint:staticcheck // non-Linux resolver stub always reports unavailable
+		if err != nil {                                                    //nolint:staticcheck // non-Linux resolver stub always reports unavailable
 			return cin, err
 		}
 	}

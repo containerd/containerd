@@ -33,8 +33,8 @@ import (
 	"github.com/containerd/containerd/v2/internal/cri/annotations"
 	"github.com/containerd/containerd/v2/internal/cri/bandwidth"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
-	customopts "github.com/containerd/containerd/v2/internal/cri/opts"
 	"github.com/containerd/containerd/v2/internal/cri/constants"
+	customopts "github.com/containerd/containerd/v2/internal/cri/opts"
 	"github.com/containerd/containerd/v2/internal/cri/restoreintent"
 	"github.com/containerd/containerd/v2/internal/cri/server/podsandbox"
 	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
@@ -69,7 +69,7 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 		if c.restoreSessions == nil {
 			return nil, fmt.Errorf("VM restore session service unavailable: %w", errdefs.ErrFailedPrecondition)
 		}
-		if _, err := restoreintent.Resolve(c.restoreSessions.Root, restoreDigest); err != nil {
+		if _, err := restoreintent.Resolve(c.restoreSessions.Root, restoreDigest); err != nil { //nolint:staticcheck // non-Linux resolver stub always reports unavailable
 			return nil, err
 		}
 	}

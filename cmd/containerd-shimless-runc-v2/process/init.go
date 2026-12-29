@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build linux
 
 /*
    Copyright The containerd Authors.
@@ -15,6 +15,7 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 */
+
 // Package process implements container process management using runc runtime
 package process
 
@@ -472,6 +473,7 @@ func (p *Init) Checkpoint(ctx context.Context, r *CheckpointConfig) error {
 
 func (p *Init) checkpoint(ctx context.Context, r *CheckpointConfig) error {
 	var actions []runc.CheckpointAction
+	actions = append(actions, func(args []string) []string { return append(args, "--track-mem") })
 	if !r.Exit {
 		actions = append(actions, runc.LeaveRunning)
 	}

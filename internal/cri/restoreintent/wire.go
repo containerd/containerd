@@ -1,9 +1,27 @@
+//go:build linux
+
+/*
+   Copyright The containerd Authors.
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+*/
+
 package restoreintent
 
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"io"
 	"strings"
 )
@@ -12,7 +30,7 @@ import (
 // spelling, presence and primitive types ONLY. Kata remains responsible for deep
 // declaration validation (BOM, roles, aliases, two disks); neither proves devices.
 // No target session fields are added to the immutable source wire.
-var manifestV1 = map[string]interface{}{
+var manifestV1 = map[string]any{
 	"schema_version":   "number",
 	"logical_template": "string",
 	"profile_id":       "string",
@@ -20,12 +38,12 @@ var manifestV1 = map[string]interface{}{
 	"cpu_template":     "string",
 	"status":           "string",
 	"evidence":         "string",
-	"bom":              map[string]interface{}{"firecracker": "string", "jailer": "string", "kernel": "string", "rootfs": "string", "shim": "string", "agent": "string"},
-	"resources":        map[string]interface{}{"vcpus": "number", "memory_mib": "number"},
-	"memory":           map[string]interface{}{"name": "string", "digest": "string", "size": "number"},
-	"state":            map[string]interface{}{"name": "string", "digest": "string", "size": "number"},
-	"source":           map[string]interface{}{"sandbox_id": "string", "infra": map[string]interface{}{"guest_id": "string", "init_exec_token": "string"}, "workload": map[string]interface{}{"guest_id": "string", "init_exec_token": "string"}},
-	"disks":            []interface{}{map[string]interface{}{"role": "string", "slot": "string", "snapshot_key": "string", "lease_id": "string", "owner_id": "string", "device": map[string]interface{}{"major": "number", "minor": "number", "dm_uuid": "string"}}},
+	"bom":              map[string]any{"firecracker": "string", "jailer": "string", "kernel": "string", "rootfs": "string", "shim": "string", "agent": "string"},
+	"resources":        map[string]any{"vcpus": "number", "memory_mib": "number"},
+	"memory":           map[string]any{"name": "string", "digest": "string", "size": "number"},
+	"state":            map[string]any{"name": "string", "digest": "string", "size": "number"},
+	"source":           map[string]any{"sandbox_id": "string", "infra": map[string]any{"guest_id": "string", "init_exec_token": "string"}, "workload": map[string]any{"guest_id": "string", "init_exec_token": "string"}},
+	"disks":            []any{map[string]any{"role": "string", "slot": "string", "snapshot_key": "string", "lease_id": "string", "owner_id": "string", "device": map[string]any{"major": "number", "minor": "number", "dm_uuid": "string"}}},
 }
 
 func validateWire(raw []byte) error {
@@ -35,21 +53,21 @@ func validateWire(raw []byte) error {
 		return err
 	}
 	if _, err := d.Token(); err != io.EOF {
-		return fmt.Errorf("trailing manifest data")
+		return errors.New("trailing manifest data")
 	}
 	var version struct {
 		Version int `json:"schema_version"`
 	}
 	if json.Unmarshal(raw, &version) != nil || version.Version != 1 {
-		return fmt.Errorf("unsupported manifest version")
+		return errors.New("unsupported manifest version")
 	}
 	return nil
 }
 
-func readShape(d *json.Decoder, shape interface{}) error {
+func readShape(d *json.Decoder, shape any) error {
 	token, err := d.Token()
 	if err != nil {
-		return fmt.Errorf("invalid manifest JSON")
+		return errors.New("invalid manifest JSON")
 	}
 	switch s := shape.(type) {
 	case string:
@@ -67,7 +85,7 @@ func readShape(d *json.Decoder, shape interface{}) error {
 			// validation. Presence stays optional (opt: prefix).
 			return skipValue(d, token)
 		}
-	case map[string]interface{}:
+	case map[string]any:
 		if token != json.Delim('{') {
 			break
 		}
@@ -75,12 +93,12 @@ func readShape(d *json.Decoder, shape interface{}) error {
 		for d.More() {
 			k, err := d.Token()
 			if err != nil {
-				return fmt.Errorf("invalid manifest key")
+				return errors.New("invalid manifest key")
 			}
 			key, ok := k.(string)
 			child, exists := s[key]
 			if !ok || !exists || seen[key] {
-				return fmt.Errorf("ambiguous manifest key")
+				return errors.New("ambiguous manifest key")
 			}
 			seen[key] = true
 			if err := readShape(d, child); err != nil {
@@ -94,13 +112,13 @@ func readShape(d *json.Decoder, shape interface{}) error {
 			if opt, ok := child.(string); ok && strings.HasPrefix(opt, "opt:") {
 				continue
 			}
-			return fmt.Errorf("missing manifest field")
+			return errors.New("missing manifest field")
 		}
 		end, err := d.Token()
 		if err == nil && end == json.Delim('}') {
 			return nil
 		}
-	case []interface{}:
+	case []any:
 		if token != json.Delim('[') {
 			break
 		}
@@ -114,9 +132,9 @@ func readShape(d *json.Decoder, shape interface{}) error {
 			return nil
 		}
 	default:
-		return fmt.Errorf("invalid manifest field type")
+		return errors.New("invalid manifest field type")
 	}
-	return fmt.Errorf("invalid manifest field type")
+	return errors.New("invalid manifest field type")
 }
 
 // skipValue advances the decoder past one already-consumed token's remainder
@@ -131,7 +149,7 @@ func skipValue(d *json.Decoder, token json.Token) error {
 	for depth > 0 {
 		t, err := d.Token()
 		if err != nil {
-			return fmt.Errorf("invalid manifest JSON")
+			return errors.New("invalid manifest JSON")
 		}
 		switch t {
 		case json.Delim('{'), json.Delim('['):

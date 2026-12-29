@@ -79,10 +79,10 @@ jobs:
           go-licenses-ignore: |
             github.com/cyphar/filepath-securejoin
 
-      - name: verify go modules
+      - name: verify go modules and vendor directory
         run: |
           sudo apt-get install -y jq
-          make verify-modules
+          make verify-vendor
         working-directory: src/github.com/containerd/containerd
 
   #
@@ -587,7 +587,7 @@ jobs:
         env:
           CGO_ENABLED: 1
         run: |
-          make binaries GO_BUILD_FLAGS="-mod=mod"
+          make binaries GO_BUILD_FLAGS="-mod=vendor"
           sudo -E PATH=$PATH make install
 
       - run: script/setup/install-gotestsum

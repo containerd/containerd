@@ -1,3 +1,21 @@
+//go:build linux
+
+/*
+   Copyright The containerd Authors.
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+*/
+
 // Package manager implements container runtime management for shimless runc
 package manager
 
@@ -11,11 +29,11 @@ import (
 )
 
 type shimlessManager struct {
-	inner shim.Manager
+	inner shim.Manager //nolint:staticcheck // legacy shim manager API used by shimless runtime
 }
 
 // NewShimlessManager create a new shimless manager
-func NewShimlessManager(name string) shim.Manager {
+func NewShimlessManager(name string) shim.Manager { //nolint:staticcheck // legacy shim manager API used by shimless runtime
 	return &shimlessManager{
 		inner: NewShimManager(name),
 	}
@@ -25,8 +43,8 @@ func (m shimlessManager) Name() string {
 	return m.inner.Name()
 }
 
-func (m shimlessManager) Start(ctx context.Context, id string, opts shim.StartOpts) (shim.BootstrapParams, error) {
-	var params shim.BootstrapParams
+func (m shimlessManager) Start(ctx context.Context, id string, opts shim.StartOpts) (shim.BootstrapParams, error) { //nolint:staticcheck // legacy shim manager API used by shimless runtime
+	var params shim.BootstrapParams //nolint:staticcheck // legacy shim manager API used by shimless runtime
 	params.Version = 3
 	params.Protocol = "shimless"
 	params.Address = config.ShimAddress

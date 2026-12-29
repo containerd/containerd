@@ -1,20 +1,21 @@
 //go:build linux
 
 /*
-Copyright The containerd Authors.
+   Copyright The containerd Authors.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
 
-	http://www.apache.org/licenses/LICENSE-2.0
+       http://www.apache.org/licenses/LICENSE-2.0
 
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
 */
+
 package task
 
 import (
@@ -86,7 +87,7 @@ func NewTaskService(ctx context.Context, publisher shim.Publisher,
 		context:              ctx,
 		stateDir:             config.StateDir,
 		monitor:              monitor,
-		events:               make(chan interface{}, 128),
+		events:               make(chan any, 128),
 		ec:                   monitor.Subscribe(),
 		ep:                   ep,
 		shutdown:             sd,
@@ -117,7 +118,7 @@ type service struct {
 	mu sync.Mutex
 
 	context  context.Context
-	events   chan interface{}
+	events   chan any
 	platform stdio.Platform
 	ec       chan runcC.Exit
 	ep       oom.Watcher
@@ -637,7 +638,7 @@ func (s *service) Stats(ctx context.Context, r *taskAPI.StatsRequest) (*taskAPI.
 	if cgx == nil {
 		return nil, errgrpc.ToGRPCf(errdefs.ErrNotFound, "cgroup does not exist")
 	}
-	var statsx interface{}
+	var statsx any
 	switch cg := cgx.(type) {
 	case cgroup1.Cgroup:
 		stats, err := cg.Stat(cgroup1.IgnoreNotExist)
@@ -701,7 +702,7 @@ func (s *service) processExits() {
 	}
 }
 
-func (s *service) send(evt interface{}) {
+func (s *service) send(evt any) {
 	s.events <- evt
 }
 
@@ -795,7 +796,7 @@ func (s *service) getContainerPids(ctx context.Context, container *runc.Containe
 
 func (s *service) forward(ctx context.Context, publisher shim.Publisher) {
 	ns, _ := namespaces.Namespace(ctx)
-	ctx = namespaces.WithNamespace(context.Background(), ns)
+	ctx = namespaces.WithNamespace(context.WithoutCancel(ctx), ns)
 	for e := range s.events {
 		err := publisher.Publish(ctx, runtime.GetTopic(e), e)
 		if err != nil {

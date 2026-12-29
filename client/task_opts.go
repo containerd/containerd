@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"syscall"
 
 	"github.com/containerd/containerd/api/types"
@@ -157,7 +158,7 @@ func WithTrustedVMRestore(path string, phase RestorePhase, deferStart bool) NewT
 		ti.Checkpoint = &types.Descriptor{Annotations: map[string]string{
 			"RestoreFromPath":           path,
 			RestorePhaseAnnotation:      string(phase),
-			RestoreDeferStartAnnotation: fmt.Sprintf("%t", deferStart),
+			RestoreDeferStartAnnotation: strconv.FormatBool(deferStart),
 		}}
 		return nil
 	}

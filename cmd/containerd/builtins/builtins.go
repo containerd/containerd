@@ -18,11 +18,8 @@ package builtins
 
 // register containerd builtins here
 import (
-	// Per the import stability rule the codecheck classifier treats the
-	// cmd/* plugin paths as third-party tier, so they are grouped first,
-	// before the containerd project packages below.
-	_ "github.com/containerd/containerd/v2/cmd/containerd-shim-runc-v2/task/plugin"
-	_ "github.com/containerd/containerd/v2/cmd/containerd-shimless-runc-v2/task/plugin"
+	_ "github.com/containerd/containerd/v2/plugins/mount/fsview/erofs"
+
 	_ "github.com/containerd/containerd/v2/core/runtime/v2"
 	_ "github.com/containerd/containerd/v2/plugins/content/local/plugin"
 	_ "github.com/containerd/containerd/v2/plugins/events"
@@ -31,7 +28,6 @@ import (
 	_ "github.com/containerd/containerd/v2/plugins/leases"
 	_ "github.com/containerd/containerd/v2/plugins/metadata"
 	_ "github.com/containerd/containerd/v2/plugins/mount"
-	_ "github.com/containerd/containerd/v2/plugins/mount/fsview/erofs"
 	_ "github.com/containerd/containerd/v2/plugins/nri"
 	_ "github.com/containerd/containerd/v2/plugins/restart"
 	_ "github.com/containerd/containerd/v2/plugins/sandbox"

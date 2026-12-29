@@ -894,7 +894,7 @@ func setContainerExitValue(ctx context.Context, criuState string, option *ptypes
 	}
 	opts, ok := v.(*options.CheckpointOptions)
 	if !ok {
-		return fmt.Errorf("invalid task checkpoint option")
+		return errors.New("invalid task checkpoint option")
 	}
 	opts.Exit = false
 	if criuState == "LAST_CKPT" {

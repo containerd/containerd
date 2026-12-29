@@ -335,8 +335,6 @@ bin/containerd-sandbox-init: cmd/containerd-sandbox-init FORCE # PID 1 of a shar
 	CGO_ENABLED=${SHIM_CGO_ENABLED} $(GO) build ${GO_BUILD_FLAGS} -o $@ ${SHIM_GO_LDFLAGS} ${SHIM_GO_TAGS} ./cmd/containerd-sandbox-init
 bin/containerd-shim-shimless-v2: cmd/containerd-shimless-runc-v2 FORCE
 	@echo "$(WHALE) $@"
-	$(CLANG) -g -O2 -target bpf -D__TARGET_ARCH_$(ARCH) "-Icmd/containerd-shimless-runc-v2/bpf/vmlinux" -c "cmd/containerd-shimless-runc-v2/bpf/exitsnoop.bpf.c" -o "bin/exitsnoop.bpf.o"
-	$(LLVM_STRIP) -g "bin/exitsnoop.bpf.o"
 	CGO_ENABLED=${SHIM_CGO_ENABLED} $(GO) build ${GO_BUILD_FLAGS} -o $@ ${SHIM_GO_LDFLAGS} ${SHIM_GO_TAGS} ./cmd/containerd-shimless-runc-v2
 
 binaries: $(BINARIES) ## build binaries

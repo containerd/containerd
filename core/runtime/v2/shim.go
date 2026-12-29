@@ -66,11 +66,6 @@ const (
 	loadTimeout     = "io.containerd.timeout.shim.load"
 	cleanupTimeout  = "io.containerd.timeout.shim.cleanup"
 	shutdownTimeout = "io.containerd.timeout.shim.shutdown"
-
-	// rootFsDiffTar is the name of the rootfs diff archive written next to a
-	// checkpoint. It is part of the checkpoint layout produced by CRIU tooling,
-	// so it must stay in sync with github.com/checkpoint-restore/checkpointctl/lib.RootFsDiffTar.
-	rootFsDiffTar = "rootfs-diff.tar"
 )
 
 func init() {

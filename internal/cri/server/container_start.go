@@ -141,8 +141,8 @@ func (c *criService) StartContainer(ctx context.Context, r *runtime.StartContain
 			if _, err := c.restoreSessions.RequireBound(ctrdutil.NamespacedContext(), policy, id); err != nil {
 				return nil, err
 			}
-			restorePath, err = restoreintent.Resolve(c.restoreSessions.Root, digest)
-			if err != nil {
+			restorePath, err = restoreintent.Resolve(c.restoreSessions.Root, digest) //nolint:staticcheck // non-Linux resolver stub always reports unavailable
+			if err != nil {                                                          //nolint:staticcheck // non-Linux resolver stub always reports unavailable
 				return nil, fmt.Errorf("resolve trusted VM restore artifact: %w", err)
 			}
 			restoreOpts = append(restoreOpts, containerd.WithTrustedVMRestore(restorePath, containerd.RestorePhaseWorkload, true))

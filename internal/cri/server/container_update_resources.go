@@ -21,6 +21,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -59,7 +60,7 @@ const (
 
 func parseCriuState(annotationValue string) (string, int, error) {
 	if annotationValue == "" {
-		return "", 0, fmt.Errorf("criu-state annotation is empty")
+		return "", 0, errors.New("criu-state annotation is empty")
 	}
 
 	if annotationValue == criuStateLastCheck {
@@ -114,8 +115,8 @@ func (c *criService) UpdateContainerResources(ctx context.Context, r *runtime.Up
 			log.G(ctx).Errorf("UpdateContainerResources parseCriuState failed err: %v", err)
 		} else if criuType == "finally-checkpoint" {
 			specFile := filepath.Join(c.getContainerRootDir(r.GetContainerId()), "config.json")
-			err = SetCriuState(ctx, specFile, criuState)
-			if err != nil {
+			err = SetCriuState(ctx, specFile, criuState) //nolint:staticcheck // non-Linux stub always reports unsupported
+			if err != nil {                              //nolint:staticcheck // non-Linux stub always reports unsupported
 				log.G(ctx).Errorf("UpdateContainerResources SetCriuState err: %v", err)
 				return nil, err
 			}

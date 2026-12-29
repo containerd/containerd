@@ -1,6 +1,7 @@
+//go:build linux
+
 /*
    Copyright The containerd Authors.
-   Copyright (c) 2025 Huawei Technologies Co., Ltd
 
    Licensed under the Apache License, Version 2.0 (the "License");
    you may not use this file except in compliance with the License.
@@ -84,7 +85,7 @@ func (s *service) loadContainers(ctx context.Context) error {
 		if len(id) > 0 && id[0] == '.' {
 			continue
 		}
-		bundle, err := v2.LoadBundle(ctx, s.stateDir, id)
+		bundle, err := v2.LoadBundle(ctx, s.stateDir, id) //nolint:staticcheck // legacy shim reload path
 		if err != nil {
 			// it is a programmer error if the context does not have a namespace
 			return err
@@ -207,7 +208,7 @@ func clearInit(ctx context.Context, s *service, p *process.Init) {
 		log.G(ctx).WithError(err).Errorf("delete process %s err", p.ID())
 	}
 	if err := s.monitor.DeleteExitedEvent(p.TraceEventID()); err != nil {
-		log.G(ctx).WithError(err).Errorf("delete proccess %s exit event %d err", p.ID(), p.TraceEventID())
+		log.G(ctx).WithError(err).Errorf("delete process %s exit event %d err", p.ID(), p.TraceEventID())
 	}
 	s.send(&eventstypes.TaskExit{
 		ContainerID: p.ID(),
