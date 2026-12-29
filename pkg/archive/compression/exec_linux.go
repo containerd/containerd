@@ -17,15 +17,12 @@
 package compression
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"syscall"
 
 	"github.com/containerd/log"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -56,63 +53,20 @@ func unprivilegedID() uint32 {
 	return uint32(id)
 }
 
-// unprivilegedStart returns a function that starts cmd as an unprivileged user,
-// and in new IPC, network, and PID namespaces. The program can't get privileges
-// with a set-user-ID executable or with file capabilities.
-//
-// It returns nil if the current process is not root, or if this is turned off.
-func unprivilegedStart(cmd *exec.Cmd) func() error {
+// dropPrivileges makes cmd run as an unprivileged user, and in new IPC, network,
+// and PID namespaces. It returns false and does not change the command if the
+// current process is not root, or if this is turned off.
+func dropPrivileges(cmd *exec.Cmd) bool {
 	if os.Geteuid() != 0 {
-		return nil
+		return false
 	}
 	id := unprivilegedID()
 	if id == 0 {
-		return nil
+		return false
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Credential: &syscall.Credential{Uid: id, Gid: id},
 		Cloneflags: syscall.CLONE_NEWIPC | syscall.CLONE_NEWNET | syscall.CLONE_NEWPID,
 	}
-	return func() error {
-		errCh := make(chan error, 1)
-		go startRestricted(cmd, errCh)
-		return <-errCh
-	}
-}
-
-// startRestricted starts cmd from a thread without the ability to get
-// privileges, and sends the result to errCh. It must run in its own goroutine.
-func startRestricted(cmd *exec.Cmd, errCh chan<- error) {
-	// The attributes of the thread can't be restored. The goroutine does not
-	// unlock the thread, so the Go runtime terminates it.
-	runtime.LockOSThread()
-
-	if unix.Gettid() == unix.Getpid() {
-		// The runtime can't terminate the main thread, and /proc/<pid> shows
-		// its attributes for the whole process. While this goroutine holds it,
-		// a new goroutine runs on another thread.
-		defer runtime.UnlockOSThread()
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			startRestricted(cmd, errCh)
-		}()
-		<-done
-		return
-	}
-
-	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-		errCh <- fmt.Errorf("failed to set no_new_privs: %w", err)
-		return
-	}
-	// The program has no capabilities, and can't get any with no_new_privs. The
-	// bounding set is a second barrier, so an error is not a reason to run the
-	// program as root.
-	for c := uintptr(0); ; c++ {
-		// This also fails for the first capability that the kernel does not know.
-		if err := unix.Prctl(unix.PR_CAPBSET_DROP, c, 0, 0, 0); err != nil {
-			break
-		}
-	}
-	errCh <- cmd.Start()
+	return true
 }

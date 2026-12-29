@@ -20,7 +20,7 @@ package compression
 
 import "os/exec"
 
-// unprivilegedStart is not implemented on this platform.
-func unprivilegedStart(*exec.Cmd) func() error {
-	return nil
+// dropPrivileges is not implemented on this platform.
+func dropPrivileges(*exec.Cmd) bool {
+	return false
 }
