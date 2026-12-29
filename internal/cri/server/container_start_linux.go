@@ -23,26 +23,28 @@ import (
 
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/internal/userns"
+	"github.com/containerd/containerd/v2/plugins"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
 // updateContainerIOOwner updates I/O files' owner to align with initial processe's UID/GID.
-func updateContainerIOOwner(ctx context.Context, cntr containerd.Container, config *runtime.ContainerConfig) ([]containerd.NewTaskOpts, error) {
+func updateContainerIOOwner(ctx context.Context, cntr containerd.Container, runtimeName string, config *runtime.ContainerConfig) ([]containerd.NewTaskOpts, error) {
 	if config.GetLinux() == nil {
+		return nil, nil
+	}
+
+	// The owner is passed in runc options, which other runtimes don't accept.
+	//
+	// REF: https://github.com/containerd/containerd/issues/11091
+	if runtimeName != plugins.RuntimeRuncV2 {
 		return nil, nil
 	}
 
 	// FIXME(fuweid):
 	//
-	// For builtin runc runtime, the pipe owner should be aligned with process
-	// owner. No matter what user namespace container uses, it should work
-	// well.
-	//
-	// However, gVisor runtime doesn't support runc.Options and no idea why
-	// adding options could breaks the sig-node conformance case [when querying /stats/summary should report resource usage through the stats api].
-	// In order to keep compatible, the change should apply to user namespace only.
-	//
-	// REF: https://github.com/containerd/containerd/issues/11091
+	// The pipe owner should be aligned with process owner. No matter what user
+	// namespace container uses, it should work well. In order to keep
+	// compatible, the change should apply to user namespace only.
 	usernsOpts := config.GetLinux().GetSecurityContext().GetNamespaceOptions().GetUsernsOptions()
 	if usernsOpts == nil || usernsOpts.Mode == runtime.NamespaceMode_NODE {
 		return nil, nil

@@ -137,7 +137,7 @@ func (c *criService) StartContainer(ctx context.Context, r *runtime.StartContain
 			containerd.WithTaskAPIEndpoint(endpoint.Address, endpoint.Version))
 	}
 
-	ioOwnerTaskOpts, err := updateContainerIOOwner(ctx, container, config)
+	ioOwnerTaskOpts, err := updateContainerIOOwner(ctx, container, info.Runtime.Name, config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update container IO owner: %w", err)
 	}
