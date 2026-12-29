@@ -336,7 +336,7 @@ We evaluate security threats using a qualitative risk assessment framework based
 *   **Risk Assessment:**
     *   **Severity:** High - The realistic impact of this class is resource-exhaustion DoS of the privileged daemon (decompression bombs, pathological parsers). Worst-case memory-safety or extraction flaws could in principle reach arbitrary file write or code execution, but no such containerd defect has been demonstrated; the arbitrary-write cases observed in practice are the unpacking path-traversal bugs tracked under STORE-001.
     *   **Likelihood:** Medium-High - The attacker only needs containerd to pull and unpack their image (see the malicious-image note in Section 4.0; High in multi-tenant clusters).
-*   **Mitigation:** Keep containerd fully updated. Verify signatures and scan SBOMs. See [OPERATOR_GUIDELINES.md (image integrity)](./OPERATOR_GUIDELINES.md#tier-2--recommended--advanced-hardening).
+*   **Mitigation:** Keep containerd fully updated. Verify signatures and scan SBOMs. On Linux, containerd runs external gzip programs (`igzip`, `unpigz`) as an unprivileged user without network access if possible. See [OPERATOR_GUIDELINES.md (image integrity)](./OPERATOR_GUIDELINES.md#tier-2--recommended--advanced-hardening).
 *   **Real-world Examples:**
     *   **[GHSA-5j5w-g665-5m35](https://github.com/containerd/containerd/security/advisories/GHSA-5j5w-g665-5m35):** Ambiguous OCI manifest/index parsing (the same digest could be deserialized differently depending on the `Content-Type` header) allowed inconsistent image interpretation. This is a **Low**-severity integrity/confusion issue, fixed by rejecting ambiguous documents; it did **not** enable arbitrary file write or code execution.
 

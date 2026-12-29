@@ -282,7 +282,30 @@ func gzipDecompress(ctx context.Context, buf io.Reader) (io.ReadCloser, error) {
 	if gzipPath == "" {
 		return kgzip.NewReader(buf)
 	}
-	return cmdStream(exec.CommandContext(ctx, gzipPath, "-d", "-c"), buf)
+	return runDecompressor(ctx, buf, gzipPath, "-d", "-c")
+}
+
+// runDecompressor runs an external program that decompresses in, and returns
+// its stdout as a stream.
+//
+// The program parses untrusted data, and only needs its standard streams. If
+// the current process is root, the program runs without privileges. This is not
+// always possible, for example if the user ID is not mapped in the current user
+// namespace, or if only root can access the executable. The program then runs
+// with the privileges of the current process.
+func runDecompressor(ctx context.Context, in io.Reader, name string, args ...string) (io.ReadCloser, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	if dropPrivileges(cmd) {
+		// An error means that the program did not start, so nothing was read
+		// from in.
+		out, err := cmdStream(cmd, in)
+		if err == nil {
+			return out, nil
+		}
+		log.G(ctx).WithError(err).Debugf("failed to run %s without privileges", name)
+		cmd = exec.CommandContext(ctx, name, args...)
+	}
+	return cmdStream(cmd, in)
 }
 
 func cmdStream(cmd *exec.Cmd, in io.Reader) (io.ReadCloser, error) {
