@@ -295,10 +295,10 @@ func gzipDecompress(ctx context.Context, buf io.Reader) (io.ReadCloser, error) {
 // with the privileges of the current process.
 func runDecompressor(ctx context.Context, in io.Reader, name string, args ...string) (io.ReadCloser, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	if dropPrivileges(cmd) {
+	if start := unprivilegedStart(cmd); start != nil {
 		// An error means that the program did not start, so nothing was read
 		// from in.
-		out, err := cmdStream(cmd, in)
+		out, err := startStream(cmd, in, start)
 		if err == nil {
 			return out, nil
 		}
@@ -309,6 +309,11 @@ func runDecompressor(ctx context.Context, in io.Reader, name string, args ...str
 }
 
 func cmdStream(cmd *exec.Cmd, in io.Reader) (io.ReadCloser, error) {
+	return startStream(cmd, in, cmd.Start)
+}
+
+// startStream is like cmdStream, but it uses start to start cmd.
+func startStream(cmd *exec.Cmd, in io.Reader, start func() error) (io.ReadCloser, error) {
 	reader, writer := io.Pipe()
 
 	cmd.Stdin = in
@@ -317,7 +322,7 @@ func cmdStream(cmd *exec.Cmd, in io.Reader) (io.ReadCloser, error) {
 	var errBuf bytes.Buffer
 	cmd.Stderr = &errBuf
 
-	if err := cmd.Start(); err != nil {
+	if err := start(); err != nil {
 		return nil, err
 	}
 

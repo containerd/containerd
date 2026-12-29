@@ -22,7 +22,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/moby/sys/userns"
 	"github.com/stretchr/testify/assert"
@@ -52,22 +54,70 @@ func TestRunDecompressorUnprivileged(t *testing.T) {
 id -u
 id -G
 grep CapEff /proc/self/status
+grep CapBnd /proc/self/status
+grep NoNewPrivs /proc/self/status
 readlink /proc/self/ns/ipc
 readlink /proc/self/ns/net
 readlink /proc/self/ns/pid
 cat
 `)
-	require.Len(t, out, 7)
-	assert.Equal(t, strconv.Itoa(unprivilegedID), out[0])
-	assert.Equal(t, strconv.Itoa(unprivilegedID), out[1])
+	require.Len(t, out, 9)
+	assert.Equal(t, strconv.Itoa(defaultUnprivilegedID), out[0])
+	assert.Equal(t, strconv.Itoa(defaultUnprivilegedID), out[1])
 	assert.Equal(t, "CapEff:\t0000000000000000", out[2])
+	assert.Equal(t, "CapBnd:\t0000000000000000", out[3])
+	assert.Equal(t, "NoNewPrivs:\t1", out[4])
 	for i, ns := range []string{"ipc", "net", "pid"} {
 		current, err := os.Readlink("/proc/self/ns/" + ns)
 		require.NoError(t, err)
-		assert.True(t, strings.HasPrefix(out[3+i], ns+":"), out[3+i])
-		assert.NotEqual(t, current, out[3+i])
+		assert.True(t, strings.HasPrefix(out[5+i], ns+":"), out[5+i])
+		assert.NotEqual(t, current, out[5+i])
 	}
-	assert.Equal(t, "input", out[6])
+	assert.Equal(t, "input", out[8])
+}
+
+func TestRunDecompressorThreads(t *testing.T) {
+	testutil.RequiresRoot(t)
+
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Go(func() {
+			assert.Equal(t, []string{"input"}, runLines(t, "cat"))
+		})
+	}
+	wg.Wait()
+
+	// The restricted threads end, and the other threads keep their attributes.
+	assert.Eventually(t, func() bool {
+		files, err := filepath.Glob("/proc/self/task/*/status")
+		if err != nil || len(files) == 0 {
+			return false
+		}
+		for _, f := range files {
+			status, err := os.ReadFile(f)
+			if err == nil && !strings.Contains(string(status), "NoNewPrivs:\t0") {
+				return false
+			}
+		}
+		return true
+	}, 10*time.Second, 10*time.Millisecond)
+}
+
+func TestRunDecompressorID(t *testing.T) {
+	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("the user ID may not be mapped")
+	}
+
+	for value, expected := range map[string]string{
+		"":     strconv.Itoa(defaultUnprivilegedID),
+		"1234": "1234",
+		"0":    "0",
+		"abc":  strconv.Itoa(defaultUnprivilegedID),
+	} {
+		t.Setenv(unprivilegedIDEnv, value)
+		assert.Equal(t, []string{expected}, runLines(t, "id", "-u"), value)
+	}
 }
 
 func TestRunDecompressorFallback(t *testing.T) {
