@@ -51,7 +51,24 @@ type SandboxClient interface {
 	// `codes.Unimplemented`), which callers are expected to tolerate.
 	UpdateSandbox(ctx context.Context, in *UpdateSandboxRequest, opts ...grpc.CallOption) (*UpdateSandboxResponse, error)
 	// CheckpointSandbox saves the state of a started sandbox and the selected
-	// containers to a directory.
+	// containers to a directory. The sandbox and its containers keep running
+	// after the checkpoint, unless the request sets `stop`.
+	//
+	// Success means that the checkpoint is complete and, with `stop`, that the
+	// sandbox is stopped. After any error, including a timeout or a lost
+	// connection, the directory does not hold a usable checkpoint. The client
+	// then calls SandboxStatus. If the sandbox is ready, the client can retry the
+	// whole checkpoint with a new directory. If it is not ready or not found, the
+	// client calls ShutdownSandbox.
+	//
+	// If a failed checkpoint ended the sandbox or any of its containers, the
+	// shim stops the sandbox and returns `codes.Internal`. SandboxStatus then
+	// reports the sandbox as not ready, even if the stop did not complete.
+	//
+	// A shim runs one checkpoint of a sandbox at a time. While one is in
+	// progress, for example after its client timed out, the shim returns
+	// `codes.FailedPrecondition` for another.
+	//
 	// Implementing this RPC is optional. A shim that does not support
 	// checkpoints returns `codes.Unimplemented`.
 	CheckpointSandbox(ctx context.Context, in *CheckpointSandboxRequest, opts ...grpc.CallOption) (*CheckpointSandboxResponse, error)
@@ -209,7 +226,24 @@ type SandboxServer interface {
 	// `codes.Unimplemented`), which callers are expected to tolerate.
 	UpdateSandbox(context.Context, *UpdateSandboxRequest) (*UpdateSandboxResponse, error)
 	// CheckpointSandbox saves the state of a started sandbox and the selected
-	// containers to a directory.
+	// containers to a directory. The sandbox and its containers keep running
+	// after the checkpoint, unless the request sets `stop`.
+	//
+	// Success means that the checkpoint is complete and, with `stop`, that the
+	// sandbox is stopped. After any error, including a timeout or a lost
+	// connection, the directory does not hold a usable checkpoint. The client
+	// then calls SandboxStatus. If the sandbox is ready, the client can retry the
+	// whole checkpoint with a new directory. If it is not ready or not found, the
+	// client calls ShutdownSandbox.
+	//
+	// If a failed checkpoint ended the sandbox or any of its containers, the
+	// shim stops the sandbox and returns `codes.Internal`. SandboxStatus then
+	// reports the sandbox as not ready, even if the stop did not complete.
+	//
+	// A shim runs one checkpoint of a sandbox at a time. While one is in
+	// progress, for example after its client timed out, the shim returns
+	// `codes.FailedPrecondition` for another.
+	//
 	// Implementing this RPC is optional. A shim that does not support
 	// checkpoints returns `codes.Unimplemented`.
 	CheckpointSandbox(context.Context, *CheckpointSandboxRequest) (*CheckpointSandboxResponse, error)

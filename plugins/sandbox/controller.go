@@ -391,13 +391,7 @@ func (c *controllerLocal) Checkpoint(ctx context.Context, sandboxID string, opts
 		return sandbox.CheckpointResult{}, err
 	}
 
-	resp, err := svc.CheckpointSandbox(ctx, &runtimeAPI.CheckpointSandboxRequest{
-		SandboxID:   sandboxID,
-		Path:        opts.Path,
-		Containers:  sandbox.CheckpointContainersToProto(opts.Containers),
-		Annotations: opts.Annotations,
-		Extensions:  sandbox.ExtensionsToProto(opts.Extensions),
-	})
+	resp, err := svc.CheckpointSandbox(ctx, checkpointRequest(sandboxID, opts))
 	if err != nil {
 		return sandbox.CheckpointResult{}, fmt.Errorf("failed to checkpoint sandbox %s: %w", sandboxID, errgrpc.ToNative(err))
 	}
@@ -405,6 +399,18 @@ func (c *controllerLocal) Checkpoint(ctx context.Context, sandboxID string, opts
 	return sandbox.CheckpointResult{
 		Annotations: resp.GetAnnotations(),
 	}, nil
+}
+
+// checkpointRequest maps the checkpoint options to the request for the shim.
+func checkpointRequest(sandboxID string, opts sandbox.CheckpointOptions) *runtimeAPI.CheckpointSandboxRequest {
+	return &runtimeAPI.CheckpointSandboxRequest{
+		SandboxID:   sandboxID,
+		Path:        opts.Path,
+		Containers:  sandbox.CheckpointContainersToProto(opts.Containers),
+		Annotations: opts.Annotations,
+		Extensions:  sandbox.ExtensionsToProto(opts.Extensions),
+		Stop:        opts.Stop,
+	}
 }
 
 func (c *controllerLocal) Restore(ctx context.Context, sandboxID string, opts sandbox.RestoreOptions) (sandbox.ControllerInstance, error) {

@@ -264,7 +264,24 @@ type ControllerClient interface {
 	Metrics(ctx context.Context, in *ControllerMetricsRequest, opts ...grpc.CallOption) (*ControllerMetricsResponse, error)
 	Update(ctx context.Context, in *ControllerUpdateRequest, opts ...grpc.CallOption) (*ControllerUpdateResponse, error)
 	// Checkpoint saves the state of a started sandbox and the selected
-	// containers to a directory.
+	// containers to a directory. The sandbox and its containers keep running
+	// after the checkpoint, unless the request sets `stop`.
+	//
+	// Success means that the checkpoint is complete and, with `stop`, that the
+	// sandbox is stopped. After any error, including a timeout or a lost
+	// connection, the directory does not hold a usable checkpoint. The client
+	// then calls Status. If the sandbox is ready, the client can retry the whole
+	// checkpoint with a new directory. If it is not ready or not found, the client
+	// calls Shutdown.
+	//
+	// If a failed checkpoint ended the sandbox or any of its containers, the
+	// controller stops the sandbox and returns `codes.Internal`. Status then
+	// reports the sandbox as not ready, even if the stop did not complete.
+	//
+	// A controller runs one checkpoint of a sandbox at a time. While one is in
+	// progress, for example after its client timed out, the controller returns
+	// `codes.FailedPrecondition` for another.
+	//
 	// A controller that does not support checkpoints returns
 	// `codes.Unimplemented`.
 	Checkpoint(ctx context.Context, in *ControllerCheckpointRequest, opts ...grpc.CallOption) (*ControllerCheckpointResponse, error)
@@ -396,7 +413,24 @@ type ControllerServer interface {
 	Metrics(context.Context, *ControllerMetricsRequest) (*ControllerMetricsResponse, error)
 	Update(context.Context, *ControllerUpdateRequest) (*ControllerUpdateResponse, error)
 	// Checkpoint saves the state of a started sandbox and the selected
-	// containers to a directory.
+	// containers to a directory. The sandbox and its containers keep running
+	// after the checkpoint, unless the request sets `stop`.
+	//
+	// Success means that the checkpoint is complete and, with `stop`, that the
+	// sandbox is stopped. After any error, including a timeout or a lost
+	// connection, the directory does not hold a usable checkpoint. The client
+	// then calls Status. If the sandbox is ready, the client can retry the whole
+	// checkpoint with a new directory. If it is not ready or not found, the client
+	// calls Shutdown.
+	//
+	// If a failed checkpoint ended the sandbox or any of its containers, the
+	// controller stops the sandbox and returns `codes.Internal`. Status then
+	// reports the sandbox as not ready, even if the stop did not complete.
+	//
+	// A controller runs one checkpoint of a sandbox at a time. While one is in
+	// progress, for example after its client timed out, the controller returns
+	// `codes.FailedPrecondition` for another.
+	//
 	// A controller that does not support checkpoints returns
 	// `codes.Unimplemented`.
 	Checkpoint(context.Context, *ControllerCheckpointRequest) (*ControllerCheckpointResponse, error)

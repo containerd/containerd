@@ -245,6 +245,7 @@ func (s *remoteSandboxController) Checkpoint(ctx context.Context, sandboxID stri
 		Containers:  sandbox.CheckpointContainersToProto(opts.Containers),
 		Annotations: opts.Annotations,
 		Extensions:  sandbox.ExtensionsToProto(opts.Extensions),
+		Stop:        opts.Stop,
 		Sandboxer:   s.sandboxerName,
 	})
 	if err != nil {

@@ -130,6 +130,17 @@ type CheckpointOptions struct {
 	Annotations map[string]string
 	// Extensions are optional features, keyed by a unique name.
 	Extensions map[string]typeurl.Any
+	// Stop ends the sandbox with the checkpoint. The containers do not run
+	// again after their state is saved: the controller terminates them
+	// without a grace period and reports their exits as usual. The sandbox
+	// is then in the state it has after Controller.Stop, and the caller
+	// still calls Controller.Shutdown. When false, the sandbox and its
+	// containers keep running after the checkpoint.
+	//
+	// If the state cannot be saved, the controller keeps the sandbox running
+	// when it can. If the state is saved but the sandbox cannot be stopped,
+	// the controller returns an error.
+	Stop bool
 }
 
 // CheckpointResult is the result of Controller.Checkpoint.
@@ -191,8 +202,24 @@ type Controller interface {
 	// Sandbox object, controllers may have to update the running sandbox according to the changes.
 	Update(ctx context.Context, sandboxID string, sandbox Sandbox, fields ...string) error
 	// Checkpoint saves the state of a started sandbox and the selected
-	// containers to a directory. Controllers that do not support checkpoints
-	// return errdefs.ErrNotImplemented.
+	// containers to a directory. The sandbox keeps running after the
+	// checkpoint, unless CheckpointOptions.Stop is set. Controllers that do
+	// not support checkpoints return errdefs.ErrNotImplemented.
+	//
+	// Success means that the checkpoint is complete and, with
+	// CheckpointOptions.Stop, that the sandbox is stopped. After any error,
+	// including a timeout or a lost connection, the directory does not hold a
+	// usable checkpoint. The caller then calls Status. If the sandbox is ready,
+	// the caller can retry the whole checkpoint with a new directory. If it
+	// is not ready or not found, the caller calls Shutdown.
+	//
+	// If a failed checkpoint ended the sandbox or any of its containers, the
+	// controller stops the sandbox and returns errdefs.ErrInternal. Status then
+	// reports the sandbox as not ready, even if the stop did not complete.
+	//
+	// A controller runs one checkpoint of a sandbox at a time. While one is in
+	// progress, for example after its caller timed out, the controller returns
+	// errdefs.ErrFailedPrecondition for another.
 	Checkpoint(ctx context.Context, sandboxID string, opts CheckpointOptions) (CheckpointResult, error)
 	// Restore starts a created sandbox from a checkpoint. It is called in place
 	// of Start. The checkpoint can come from a different sandbox. Controllers

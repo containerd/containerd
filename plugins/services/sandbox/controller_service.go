@@ -319,6 +319,7 @@ func (s *controllerService) Checkpoint(ctx context.Context, req *api.ControllerC
 		Containers:  sandbox.CheckpointContainersFromProto(req.GetContainers()),
 		Annotations: req.GetAnnotations(),
 		Extensions:  sandbox.ExtensionsFromProto(req.GetExtensions()),
+		Stop:        req.GetStop(),
 	})
 	if err != nil {
 		return &api.ControllerCheckpointResponse{}, errgrpc.ToGRPC(err)

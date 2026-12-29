@@ -169,6 +169,7 @@ func TestCheckpoint(t *testing.T) {
 		Containers:  []sandbox.CheckpointContainer{{ID: "c1", Name: "app"}},
 		Annotations: map[string]string{"key": "value"},
 		Extensions:  map[string]typeurl.Any{"io.example.feature": &anypb.Any{TypeUrl: "feature"}},
+		Stop:        true,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "sb", client.checkpoint.GetSandboxID())
@@ -179,11 +180,13 @@ func TestCheckpoint(t *testing.T) {
 	assert.Equal(t, "app", client.checkpoint.GetContainers()[0].GetName())
 	assert.Equal(t, map[string]string{"key": "value"}, client.checkpoint.GetAnnotations())
 	assert.Equal(t, "feature", client.checkpoint.GetExtensions()["io.example.feature"].GetTypeUrl())
+	assert.True(t, client.checkpoint.GetStop())
 	assert.Equal(t, map[string]string{"runtime": "test"}, res.Annotations)
 
 	client.err = status.Error(codes.Unimplemented, "not implemented")
 	_, err = c.Checkpoint(context.Background(), "sb", sandbox.CheckpointOptions{})
 	require.ErrorIs(t, err, errdefs.ErrNotImplemented)
+	assert.False(t, client.checkpoint.GetStop())
 }
 
 func TestRestore(t *testing.T) {
