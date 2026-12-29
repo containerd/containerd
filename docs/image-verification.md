@@ -15,7 +15,7 @@ To enable image verification, add a stanza like the following to the containerd 
 
 All files in `bin_dir`, if it exists, must be verifier executables which conform to the following API.
 
-`profile_policy_revision` is optional and only affects OCI security profiles,
+`profile_policy_revision` is optional and only affects [OCI security profiles](cri/security-profiles.md),
 not ordinary image pulls. When empty (the default), containerd runs the verifier
 on every profile pull. A nonempty value allows reuse of successful approvals for
 the same reference across daemon restarts. Use a unique, non-secret revision
