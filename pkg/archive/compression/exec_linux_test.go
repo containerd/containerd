@@ -27,6 +27,8 @@ import (
 	"github.com/moby/sys/userns"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/containerd/containerd/v2/pkg/testutil"
 )
 
 // runLines runs a program with runDecompressor, and returns the lines that it
@@ -41,9 +43,7 @@ func runLines(t *testing.T, name string, args ...string) []string {
 }
 
 func TestRunDecompressorUnprivileged(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("skipping test that requires root")
-	}
+	testutil.RequiresRoot(t)
 	if userns.RunningInUserNS() {
 		t.Skip("the user ID may not be mapped")
 	}
@@ -71,9 +71,7 @@ cat
 }
 
 func TestRunDecompressorFallback(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("skipping test that requires root")
-	}
+	testutil.RequiresRoot(t)
 
 	// Only root can access the program.
 	dir := t.TempDir()
