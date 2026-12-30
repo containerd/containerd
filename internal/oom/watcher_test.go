@@ -44,6 +44,9 @@ func TestWatcher(t *testing.T) {
 	group := fmt.Sprintf("/%s", t.Name())
 	mgr, err := cgroupsv2.NewManager(defaultCgroup2Path, group, &cgroupsv2.Resources{})
 	require.NoError(t, err)
+	defer func() {
+		assert.NoError(t, mgr.Delete())
+	}()
 
 	ddCmd := exec.Command("dd", "if=/dev/zero", "of=/dev/null bs=20M")
 	err = ddCmd.Start()
@@ -108,6 +111,9 @@ func TestWatcherStopRemovesFromMap(t *testing.T) {
 	group := fmt.Sprintf("/%s", t.Name())
 	mgr, err := cgroupsv2.NewManager(defaultCgroup2Path, group, &cgroupsv2.Resources{})
 	require.NoError(t, err)
+	defer func() {
+		assert.NoError(t, mgr.Delete())
+	}()
 
 	// A dummy process to get a valid pid and cgroup
 	cmd := exec.Command("sleep", "10000")
