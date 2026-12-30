@@ -80,6 +80,15 @@ func (c *criService) CreateContainer(ctx context.Context, r *runtime.CreateConta
 		sandboxPid = cstatus.Pid
 	)
 	if sandbox.Status.Get().State != sandboxstore.StateReady {
+		sandboxStatus := sandbox.Status.Get()
+		log.G(ctx).WithFields(log.Fields{
+			"container":    config.GetMetadata().GetName(),
+			"sandboxID":    sandboxID,
+			"sandboxState": sandboxStatus.State.String(),
+			"exitStatus":   sandboxStatus.ExitStatus,
+			"exitedAt":     sandboxStatus.ExitedAt,
+		}).Error("cannot create container, the sandbox is not running")
+
 		return nil, fmt.Errorf("sandbox container %q is not running", sandboxID)
 	}
 	span.SetAttributes(

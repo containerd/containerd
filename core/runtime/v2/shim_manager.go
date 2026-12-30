@@ -218,6 +218,9 @@ func (m *ShimManager) Start(ctx context.Context, id, state string, opts runtime.
 	}
 	if err := os.Mkdir(path, 0700); err != nil {
 		if errors.Is(err, os.ErrExist) {
+			log.G(ctx).WithField("id", id).
+				Warnf("shim working directory %s already exists, a shim for the same id may still be shutting down", path)
+
 			return nil, fmt.Errorf("working directory for %s: %w", id, errdefs.ErrAlreadyExists)
 		}
 		return nil, err
@@ -275,6 +278,11 @@ func (m *ShimManager) start(ctx context.Context, id, path string, opts runtime.C
 			} else {
 				process, err := m.Get(ctx, opts.SandboxID)
 				if err != nil {
+					log.G(ctx).WithError(err).WithFields(log.Fields{
+						"id":        id,
+						"sandboxID": opts.SandboxID,
+					}).Error("failed to find the shim of the sandbox for a container joining it")
+
 					return nil, fmt.Errorf("can't find shim for sandbox %s: %w", opts.SandboxID, err)
 				}
 
@@ -334,6 +342,11 @@ func (m *ShimManager) start(ctx context.Context, id, path string, opts runtime.C
 			m.shims.Delete(ctx, id)
 		})
 		if err != nil {
+			log.G(ctx).WithError(err).WithFields(log.Fields{
+				"id":        id,
+				"sandboxID": opts.SandboxID,
+			}).Error("failed to load the shim of the sandbox")
+
 			return nil, fmt.Errorf("failed to load sandbox task %q: %w", opts.SandboxID, err)
 		}
 
@@ -346,6 +359,11 @@ func (m *ShimManager) start(ctx context.Context, id, path string, opts runtime.C
 
 	shim, err := m.startShim(ctx, path, id, opts)
 	if err != nil {
+		log.G(ctx).WithError(err).WithFields(log.Fields{
+			"id":        id,
+			"sandboxID": opts.SandboxID,
+		}).Error("failed to start a shim for a container joining a sandbox")
+
 		return nil, err
 	}
 	defer func() {

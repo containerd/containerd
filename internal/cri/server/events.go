@@ -60,7 +60,12 @@ func (c *criService) startSandboxExitMonitor(ctx context.Context, id string, exi
 		case exitRes := <-exitCh:
 			exitStatus, exitedAt, err := exitRes.Result()
 			if err != nil {
-				log.L.WithError(err).Errorf("failed to get sandbox status for %q", id)
+				// The wait failed rather than reporting an exit, for example
+				// because the shim went away. The sandbox is still stopped
+				// below, with an unknown exit code, so log what stopped it.
+				log.L.WithError(err).WithField("sandboxID", id).
+					Errorf("failed to get sandbox status for %q, treating it as an exit with an unknown code", id)
+
 				exitStatus = unknownExitCode
 				exitedAt = time.Now()
 			}
@@ -102,6 +107,8 @@ func (c *criService) startSandboxExitMonitor(ctx context.Context, id string, exi
 
 // handleSandboxExit handles sandbox exit event.
 func (c *criService) handleSandboxExit(ctx context.Context, sb sandboxstore.Sandbox, exitStatus uint32, exitTime time.Time) error {
+	previous := sb.Status.Get()
+
 	if err := sb.Status.Update(func(status sandboxstore.Status) (sandboxstore.Status, error) {
 		status.State = sandboxstore.StateNotReady
 		status.Pid = 0
@@ -111,6 +118,15 @@ func (c *criService) handleSandboxExit(ctx context.Context, sb sandboxstore.Sand
 	}); err != nil {
 		return fmt.Errorf("failed to update sandbox state: %w", err)
 	}
+
+	// A sandbox that is no longer ready is what makes the containers of the pod
+	// fail to start, so record the transition with what caused it.
+	log.L.WithFields(log.Fields{
+		"sandboxID":     sb.ID,
+		"previousState": previous.State.String(),
+		"exitStatus":    exitStatus,
+		"exitedAt":      exitTime,
+	}).Info("sandbox is not ready after its exit")
 
 	// Using channel to propagate the information of sandbox stop
 	sb.Stop()

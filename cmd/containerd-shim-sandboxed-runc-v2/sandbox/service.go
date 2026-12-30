@@ -285,6 +285,12 @@ func (s *Service) stop(ctx context.Context, inst *instance) error {
 		}
 		inst.stopped, inst.exitedAt = true, exitedAt
 		close(inst.done)
+
+		log.G(ctx).WithFields(log.Fields{
+			"id":         inst.cfg.ID,
+			"exitStatus": inst.exitStatus,
+			"exitedAt":   exitedAt,
+		}).Info("sandbox stopped")
 	}
 	if inst.released {
 		return nil
@@ -308,11 +314,17 @@ func (s *Service) WaitSandbox(ctx context.Context, r *api.WaitSandboxRequest) (*
 	inst, err := s.findSandbox(r.GetSandboxID())
 	s.mu.Unlock()
 	if err != nil {
+		// The CRI server stops the sandbox when the wait fails, so log the
+		// sandbox this shim could not wait on.
+		log.G(ctx).WithError(err).WithField("id", r.GetSandboxID()).Warn("failed to wait sandbox")
+
 		return nil, errgrpc.ToGRPC(err)
 	}
 	select {
 	case <-inst.done:
 	case <-ctx.Done():
+		log.G(ctx).WithError(ctx.Err()).WithField("id", r.GetSandboxID()).Warn("stopped waiting for sandbox")
+
 		return nil, errgrpc.ToGRPC(ctx.Err())
 	}
 	return &api.WaitSandboxResponse{

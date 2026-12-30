@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/containerd/log"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"github.com/containerd/containerd/v2/client"
@@ -76,6 +77,15 @@ func (c *criSandboxService) WaitSandbox(ctx context.Context, sandboxer string, s
 
 		exitStatus, err := ctrl.Wait(ctx, sandboxID)
 		if err != nil {
+			// A failed wait is not an exit: the shim may be gone, or the wait
+			// RPC may have failed. The exit monitor cannot tell the two apart
+			// from the unknown exit status below and stops the sandbox, so log
+			// the cause with the sandbox it applies to.
+			log.G(ctx).WithError(err).WithFields(log.Fields{
+				"sandboxID": sandboxID,
+				"sandboxer": sandboxer,
+			}).Error("failed to wait for sandbox, reporting an unknown exit status")
+
 			ch <- *client.NewExitStatus(client.UnknownExitStatus, time.Time{}, err)
 			return
 		}
