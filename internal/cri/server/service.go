@@ -305,6 +305,7 @@ func NewCRIService(options *CRIServiceOptions) (CRIService, runtime.RuntimeServi
 		UserNamespacesHostNetwork: goruntime.GOOS == "linux",
 		CgroupMountMode:           cgroupMountMode,
 		PodNetworkIsolated:        goruntime.GOOS == "linux",
+		ContainerUlimits:          goruntime.GOOS == "linux",
 	}
 
 	return c, c, nil

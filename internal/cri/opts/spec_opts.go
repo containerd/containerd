@@ -24,8 +24,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/containerd/errdefs"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
 	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
@@ -192,6 +194,40 @@ func WithoutDefaultSecuritySettings(_ context.Context, _ oci.Client, c *containe
 	// Remove default rlimits (See https://github.com/containerd/cri/issues/515)
 	s.Process.Rlimits = nil
 	return nil
+}
+
+// WithUlimits sets the process rlimits from the CRI ulimits. -1 means unlimited,
+// which for nofile is capped to fs.nr_open.
+func WithUlimits(ulimits []*runtime.Ulimit) oci.SpecOpts {
+	return func(ctx context.Context, client oci.Client, c *containers.Container, s *runtimespec.Spec) error {
+		for _, u := range ulimits {
+			soft, hard := uint64(u.GetSoft().GetValue()), uint64(u.GetHard().GetValue())
+			if u.GetName() == "nofile" {
+				b, err := os.ReadFile("/proc/sys/fs/nr_open")
+				if err != nil {
+					return err
+				}
+				nrOpen, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+				if err != nil {
+					return err
+				}
+				if u.GetHard().GetValue() == -1 {
+					hard = nrOpen
+				}
+				if u.GetSoft().GetValue() == -1 {
+					soft = nrOpen
+				}
+				if hard > nrOpen {
+					return fmt.Errorf("nofile hard limit %d exceeds fs.nr_open %d: %w", hard, nrOpen, errdefs.ErrInvalidArgument)
+				}
+			}
+			rlimit := runtimespec.POSIXRlimit{Type: "RLIMIT_" + strings.ToUpper(u.GetName()), Soft: soft, Hard: hard}
+			if err := oci.WithRlimit(&rlimit)(ctx, client, c, s); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 }
 
 // WithCapabilities sets the provided capabilities from the security context
