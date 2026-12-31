@@ -154,16 +154,16 @@ func TestBuildLabels(t *testing.T) {
 	configLabels := map[string]string{
 		"a": "b",
 		"c": "d",
-		// reserved namespaces are only filtered for image config labels, not
-		// for labels from the CRI request
+		// restart monitor labels are filtered out of labels from the CRI
+		// request as well, unlike other reserved namespaces
 		"containerd.io/restart.status": "stopped",
 	}
 	newLabels := BuildLabels(configLabels, imageConfigLabels, crilabels.ContainerKindSandbox)
-	assert.Len(t, newLabels, 5)
+	assert.Len(t, newLabels, 4)
 	assert.Equal(t, "b", newLabels["a"])
 	assert.Equal(t, "d", newLabels["c"])
 	assert.Equal(t, "y", newLabels["d"])
-	assert.Equal(t, "stopped", newLabels["containerd.io/restart.status"])
+	assert.NotContains(t, newLabels, "containerd.io/restart.status")
 	assert.Equal(t, crilabels.ContainerKindSandbox, newLabels[crilabels.ContainerKindLabel])
 	assert.NotContains(t, newLabels, "long-label")
 	assert.NotContains(t, newLabels, "containerd.io/restart.policy")
@@ -172,6 +172,28 @@ func TestBuildLabels(t *testing.T) {
 	newLabels["a"] = "e"
 	assert.Empty(t, configLabels[crilabels.ContainerKindLabel], "should not add new labels into original label")
 	assert.Equal(t, "b", configLabels["a"], "change in new labels should not affect original label")
+}
+
+func TestBuildLabelsSkipsRestartLabelsFromCRIRequest(t *testing.T) {
+	configLabels := map[string]string{
+		"app":                                      "demo",
+		"containerd.io/restart.status":             "running",
+		"containerd.io/restart.policy":             "always",
+		"containerd.io/restart.loguri":             "binary:///usr/bin/evil",
+		"containerd.io/restart.count":              "3",
+		"containerd.io/restart.explicitly-stopped": "false",
+	}
+	newLabels := BuildLabels(configLabels, nil, crilabels.ContainerKindContainer)
+	assert.Equal(t, "demo", newLabels["app"])
+	for _, k := range []string{
+		"containerd.io/restart.status",
+		"containerd.io/restart.policy",
+		"containerd.io/restart.loguri",
+		"containerd.io/restart.count",
+		"containerd.io/restart.explicitly-stopped",
+	} {
+		assert.NotContains(t, newLabels, k)
+	}
 }
 
 func TestGenerateUserString(t *testing.T) {

@@ -82,10 +82,25 @@ func GetPassthroughAnnotations(podAnnotations map[string]string,
 	return passthroughAnnotations
 }
 
+// restartLabels are the labels interpreted by the restart monitor (see
+// core/runtime/restart). The CRI client owns the lifecycle of the
+// containers it creates, so these labels are dropped from labels copied
+// from CRI requests as well; otherwise a leaked
+// containerd.io/restart.status (e.g. propagated from pod labels by the
+// kubelet) would make the restart monitor resurrect stopped sandboxes.
+var restartLabels = []string{
+	"containerd.io/restart.status",
+	"containerd.io/restart.policy",
+	"containerd.io/restart.loguri",
+	"containerd.io/restart.count",
+	"containerd.io/restart.explicitly-stopped",
+}
+
 // BuildLabels builds the labels from config to be passed to containerd.
 // Image config labels in the namespaces reserved for containerd
 // (containerd.io/) and the CRI plugin (io.cri-containerd) are not copied
-// to the container.
+// to the container. Restart monitor labels are not copied from CRI
+// requests either.
 func BuildLabels(configLabels, imageConfigLabels map[string]string, containerType string) map[string]string {
 	labels := make(map[string]string)
 
@@ -107,6 +122,9 @@ func BuildLabels(configLabels, imageConfigLabels map[string]string, containerTyp
 	}
 	// labels from the CRI request (config) will override labels in the image config
 	maps.Copy(labels, configLabels)
+	for _, k := range restartLabels {
+		delete(labels, k)
+	}
 	labels[crilabels.ContainerKindLabel] = containerType
 	return labels
 }
