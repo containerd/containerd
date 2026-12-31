@@ -18,6 +18,8 @@
 package config
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -29,6 +31,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,6 +61,7 @@ type hostConfig struct {
 	skipVerify  *bool
 
 	dialTimeout *time.Duration
+	dialAddr    string
 
 	header http.Header
 
@@ -90,15 +94,25 @@ type HostOptions struct {
 	DefaultTLS    *tls.Config
 	DefaultScheme string
 	// UpdateClient will be called after creating http.Client object, so clients can provide extra configuration
+	//
+	// For a host with a hosts.toml dial_addr, UpdateClient is called twice:
+	// for the client used for requests to other hosts, such as token realms
+	// and redirects, and for a client used for requests to the host itself.
+	// The second client's transport is not an *http.Transport and goes to the
+	// Unix socket. UpdateClient may wrap it but must keep it reachable through
+	// Unwrap() http.RoundTripper, as pkg/httpdbg does, or the lookup fails.
 	UpdateClient UpdateClientFunc
 	// UpdateHostClient is called for each configured registry host with its
 	// HostClientInfo and per-host HTTP client, before UpdateClient and any
-	// HTTPS-to-HTTP fallback wrapper are applied. The function returned by
+	// HTTPS-to-HTTP fallback wrapper are applied. For a host with a
+	// hosts.toml dial_addr, the client it receives is used only for requests
+	// to other hosts, such as token realms and redirects. Requests to the
+	// host itself go to the Unix socket. The function returned by
 	// ConfigureHosts calls it once per host each time the function is called.
 	// A resolver returned by docker.NewResolver calls that function once in
 	// each of Resolve, Fetcher, and Pusher. When UpdateHostClient is set,
 	// every host gets its own transport, client, and authorizer, UpdateClient
-	// is called once for each host, and returning an error fails the lookup.
+	// is called for each host, and returning an error fails the lookup.
 	//
 	// Callers using UpdateHostClient to screen registry hosts with
 	// github.com/containerd/callscreen must create one callscreen.Policy per
@@ -328,7 +342,9 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 					dialer.Timeout = *host.dialTimeout
 				}
 			}
-			if options.UpdateHostClient != nil || explicitTLSFromHost || host.dialTimeout != nil {
+			// A dial_addr host gets its own transport, so that UpdateClient
+			// does not wrap the shared transport a second time.
+			if options.UpdateHostClient != nil || explicitTLSFromHost || host.dialTimeout != nil || host.dialAddr != "" {
 				tr := defaultTransport.Clone()
 				if explicitTLSFromHost {
 					if err := updateTLSConfigFromHost(tr.TLSClientConfig, host); err != nil {
@@ -364,7 +380,7 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 			// Allow setting for each host as well
 			explicitTLSFromHost := host.caCerts != nil || host.clientPairs != nil || host.skipVerify != nil
 			explicitTLS := tlsConfigured || explicitTLSFromHost
-			hasHostOverride := explicitTLSFromHost || host.dialTimeout != nil || len(host.header) != 0
+			hasHostOverride := explicitTLSFromHost || host.dialTimeout != nil || host.dialAddr != "" || len(host.header) != 0
 
 			if useSharedClient && !hasHostOverride {
 				rhost.Client = sharedClient
@@ -376,6 +392,11 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 				}
 				if skip {
 					continue
+				}
+				if host.dialAddr != "" {
+					if err := routeHostToSocket(c, &host, explicitTLSFromHost, options); err != nil {
+						return nil, err
+					}
 				}
 				rhost.Client = c
 				rhost.Authorizer = buildHostAuthorizer(c, host.header, hasHostOverride)
@@ -405,6 +426,155 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 		}
 
 		return rhosts, nil
+	}
+}
+
+// routeHostToSocket makes c, the client of a dial_addr host, send requests for
+// the host itself to its Unix socket. Requests for other hosts, such as token
+// realms and redirects, keep the transport c has: the one a host without
+// dial_addr gets, screened by the destination policy or the hooks.
+func routeHostToSocket(c *http.Client, host *hostConfig, explicitTLSFromHost bool, options HostOptions) error {
+	socket, err := newSocketTransport(host, explicitTLSFromHost, options.DefaultTLS)
+	if err != nil {
+		return err
+	}
+	sc := &http.Client{Transport: socket}
+	if options.UpdateClient != nil {
+		if err := options.UpdateClient(sc); err != nil {
+			return err
+		}
+	}
+	if !netpolicy.Wraps(sc.Transport, socket) {
+		return fmt.Errorf("dial_addr for host %q: UpdateClient replaced the Unix socket transport (%T) without wrapping it", host.host, sc.Transport)
+	}
+	c.Transport = newSocketRouter(host.host, sc.Transport, c.Transport)
+	return nil
+}
+
+// newSocketTransport returns the transport that sends requests for a dial_addr
+// host to its Unix socket. It ignores the proxy environment variables.
+func newSocketTransport(host *hostConfig, explicitTLSFromHost bool, defaultTLS *tls.Config) (*socketTransport, error) {
+	tlsConfig := &tls.Config{}
+	if defaultTLS != nil {
+		tlsConfig = defaultTLS.Clone()
+	}
+	if explicitTLSFromHost {
+		if err := updateTLSConfigFromHost(tlsConfig, host); err != nil {
+			return nil, err
+		}
+	}
+	dialer := &net.Dialer{Timeout: 30 * time.Second}
+	if host.dialTimeout != nil {
+		dialer.Timeout = *host.dialTimeout
+	}
+	addr := host.dialAddr
+	tr := docker.DefaultHTTPTransport(tlsConfig)
+	tr.Proxy = nil
+	tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return dialer.DialContext(ctx, "unix", addr)
+	}
+	return &socketTransport{tr: tr}, nil
+}
+
+// socketTransport hides the *http.Transport of a dial_addr host, so that
+// UpdateClient can wrap it but cannot change where it dials.
+type socketTransport struct {
+	tr *http.Transport
+}
+
+func (s *socketTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return s.tr.RoundTrip(req)
+}
+
+// CloseIdleConnections lets http.Client.CloseIdleConnections reach the
+// transport.
+func (s *socketTransport) CloseIdleConnections() {
+	s.tr.CloseIdleConnections()
+}
+
+// socketRouter is the transport of a dial_addr host. Requests for the host
+// itself go to socket, which wraps its socketTransport, and are not screened
+// by the destination policy. Requests for any other host, such as a token
+// realm or a redirect target, go to other, the transport a host without
+// dial_addr would use.
+type socketRouter struct {
+	hostname string // host name of the host entry, without port or IPv6 brackets
+	port     string // port of the host entry, or empty if it has none
+	socket   http.RoundTripper
+	other    http.RoundTripper
+}
+
+func newSocketRouter(host string, socket, other http.RoundTripper) *socketRouter {
+	u := url.URL{Host: host}
+	return &socketRouter{hostname: u.Hostname(), port: u.Port(), socket: socket, other: other}
+}
+
+func (r *socketRouter) RoundTrip(req *http.Request) (*http.Response, error) {
+	if r.isHost(req.URL) {
+		return r.socket.RoundTrip(req)
+	}
+	return r.other.RoundTrip(req)
+}
+
+// isHost reports whether u is on the dial_addr host: it has the same host
+// name, ignoring the case of ASCII letters as DNS does, and the same port. A
+// port missing on either side is the default port of u's scheme. The host
+// "example.com" therefore matches "https://example.com:443" and, for the
+// HTTPS-to-HTTP fallback, both "https://example.com" and "http://example.com".
+func (r *socketRouter) isHost(u *url.URL) bool {
+	defaultPort := "80"
+	if u.Scheme == "https" {
+		defaultPort = "443"
+	}
+	return equalASCIIFold(u.Hostname(), r.hostname) &&
+		cmp.Or(u.Port(), defaultPort) == cmp.Or(r.port, defaultPort)
+}
+
+// equalASCIIFold reports whether a and b are equal, ignoring the case of
+// ASCII letters. strings.EqualFold also matches some non-ASCII letters with
+// ASCII ones, such as U+212A (Kelvin sign) with "k".
+func equalASCIIFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		ca, cb := a[i], b[i]
+		if 'A' <= ca && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if 'A' <= cb && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
+}
+
+// CloseIdleConnections lets http.Client.CloseIdleConnections reach both
+// transports, including through wrappers that UpdateClient added.
+func (r *socketRouter) CloseIdleConnections() {
+	for _, rt := range []http.RoundTripper{r.socket, r.other} {
+		closeIdleConnections(rt)
+	}
+}
+
+// closeIdleConnections calls CloseIdleConnections on rt or, if rt does not
+// have that method, on the closest transport that rt wraps through a chain of
+// Unwrap() http.RoundTripper methods and that has it.
+func closeIdleConnections(rt http.RoundTripper) {
+	const maxUnwrapDepth = 16
+	for range maxUnwrapDepth + 1 {
+		switch t := rt.(type) {
+		case interface{ CloseIdleConnections() }:
+			t.CloseIdleConnections()
+			return
+		case interface{ Unwrap() http.RoundTripper }:
+			rt = t.Unwrap()
+		default:
+			return
+		}
 	}
 }
 
@@ -511,12 +681,41 @@ func loadHostDir(ctx context.Context, hostsDir string) ([]hostConfig, error) {
 
 	hosts, err := parseHostsFile(hostsDir, b)
 	if err != nil {
+		// A file that sets dial_addr must not fall back to the default host,
+		// which would reach the registry over TCP instead of the socket.
+		if setsDialAddr(b) {
+			return nil, fmt.Errorf("failed to decode %s: %w", filepath.Join(hostsDir, "hosts.toml"), err)
+		}
 		log.G(ctx).WithError(err).Errorf("failed to decode %s", filepath.Join(hostsDir, "hosts.toml"))
 		// Fallback to checking certificate files
 		return loadCertFiles(ctx, hostsDir)
 	}
 
 	return hosts, nil
+}
+
+// setsDialAddr reports whether the hosts.toml content b sets dial_addr at the
+// top level or in a host table. If b is not valid TOML, it reports whether b
+// contains the text "dial_addr".
+func setsDialAddr(b []byte) bool {
+	var c struct {
+		DialAddr any            `toml:"dial_addr"`
+		Hosts    map[string]any `toml:"host"`
+	}
+	if err := toml.Unmarshal(b, &c); err != nil {
+		return bytes.Contains(b, []byte("dial_addr"))
+	}
+	if c.DialAddr != nil {
+		return true
+	}
+	for _, h := range c.Hosts {
+		if t, ok := h.(map[string]any); ok {
+			if _, ok := t["dial_addr"]; ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type hostFileConfig struct {
@@ -557,6 +756,11 @@ type hostFileConfig struct {
 	// DialTimeout is the maximum amount of time a dial will wait for
 	// a connect to complete.
 	DialTimeout string `toml:"dial_timeout"`
+
+	// DialAddr makes connections to this host go to a Unix domain socket
+	// instead of TCP, e.g. "unix:///run/registry.sock". Not supported on Windows.
+	// It is a pointer so that an empty value is rejected rather than ignored.
+	DialAddr *string `toml:"dial_addr"`
 
 	// TODO: Credentials: helper? name? username? alternate domain? token?
 }
@@ -728,7 +932,32 @@ func parseHostConfig(server string, baseDir string, config hostFileConfig) (host
 		result.dialTimeout = &dialTimeout
 	}
 
+	if config.DialAddr != nil {
+		addr, err := parseDialAddr(*config.DialAddr)
+		if err != nil {
+			return hostConfig{}, err
+		}
+		result.dialAddr = addr
+	}
+
 	return result, nil
+}
+
+// parseDialAddr returns the socket path from a "unix:///absolute/path" dial_addr.
+// Only pathname sockets are accepted: abstract sockets ("unix://@name") have no
+// filesystem permissions and are reachable from anywhere in the network
+// namespace (see CVE-2020-15257).
+func parseDialAddr(raw string) (string, error) {
+	// Windows is out of scope until there is a use case and design for it, see
+	// https://github.com/containerd/containerd/issues/14224.
+	if runtime.GOOS == "windows" {
+		return "", fmt.Errorf("dial_addr is not supported on Windows: %q", raw)
+	}
+	addr, ok := strings.CutPrefix(raw, "unix://")
+	if !ok || !filepath.IsAbs(addr) || addr != filepath.Clean(addr) || addr == "/" || strings.ContainsAny(addr, "?#") {
+		return "", fmt.Errorf("dial_addr %q must be \"unix://\" followed by a clean absolute socket path, e.g. \"unix:///run/registry.sock\" (abstract sockets are not supported)", raw)
+	}
+	return addr, nil
 }
 
 // getSortedHosts returns the list of hosts in the order are they defined in the file.

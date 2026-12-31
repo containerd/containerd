@@ -382,6 +382,64 @@ A shorter timeout helps reduce delays when falling back to the original registry
 dial_timeout = "1s"
 ```
 
+## dial_addr field
+
+`dial_addr` makes containerd connect to this host over a local Unix domain
+socket instead of TCP, for example to reach a co-located registry proxy or
+pull-through cache without a loopback TCP listener. Only the connection is
+redirected: the request URL and `Host:` header are unchanged, so an `https://`
+host still performs TLS over the socket against the configured host name, and
+an `http://` host does not. `dial_timeout` applies to the socket dial, and the
+`HTTP_PROXY`/`HTTPS_PROXY` environment variables are ignored for this host.
+
+The value must be `unix://` followed by a clean absolute path (note the three
+slashes), with no trailing slash, `.` or `..` segments, `?` or `#`. An empty
+value is an error. The path is used as written and is not percent-decoded. Abstract sockets
+(`unix://@name`) are not supported: they have no filesystem permissions and
+are reachable from the whole network namespace (see
+[CVE-2020-15257](https://github.com/containerd/containerd/security/advisories/GHSA-36xw-fx78-c5r4)).
+`dial_addr` is not supported on Windows.
+
+```toml
+server = "https://registry-1.docker.io"
+
+[host."http://registry-cache.internal"]
+  capabilities = ["pull", "resolve"]
+  dial_addr = "unix:///run/registry-cache.sock"
+  dial_timeout = "5s"
+```
+
+In this example `registry-cache.internal` is never resolved or dialed. It is
+only the name sent to the process serving the socket.
+
+The socket is trusted as much as the `hosts.toml` file itself, so protect both.
+The parent directory's permissions control who may create the socket, and the
+socket file's own permissions control who may connect to it.
+
+Only requests for this host go to the socket: requests whose URL has this
+host's name and port, where a missing port is the scheme's default port.
+Requests for any other host, such as a bearer token realm (for example
+`auth.docker.io`) or a redirect to a blob storage host, use TCP as they would
+without `dial_addr`, including the proxy environment variables and the
+[destination policy](./destination-policy.md). If the node cannot reach those
+hosts over TCP, the process serving the socket must rewrite the token realm
+and redirects to this host's name and port. The host's `ca`, `client` and
+`skip_verify` settings apply to those TCP requests too, as they do without
+`dial_addr`.
+
+`dial_addr` does not keep a registry off TCP by itself:
+
+- As with any host, when a request over the socket fails, containerd tries the
+  next host and then `server`. In the example above that is
+  `registry-1.docker.io` over TCP. Set `dial_addr` at the top level of the file
+  to apply it to `server`.
+- If a `hosts.toml` file that sets `dial_addr` cannot be parsed, for example
+  because the value is invalid, pulls for that registry fail. containerd does
+  not ignore the file and use the registry's default host over TCP, as it does
+  for a `hosts.toml` file without `dial_addr`. A file that is not valid TOML
+  is treated as setting `dial_addr` if it contains the text `dial_addr`
+  anywhere, even in a comment.
+
 ## host field(s) (in the toml table format)
 
 `[host]."https://namespace"` and `[host]."http://namespace"` entries in the

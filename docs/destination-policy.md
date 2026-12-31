@@ -28,6 +28,7 @@ Requests must use `https` unless the registry endpoint uses `http` or the image 
 
 - **Per-operation scope:** Destination policy state is created per CRI pull and per Transfer RPC. A registry hostname's recorded IP address class applies only to that operation.
 - **Proxies:** Requests routed through a configured HTTP, HTTPS, or SOCKS5 (`socks5://` and `socks5h://`) proxy receive scheme checks only because the proxy opens the destination connection. Proxied requests leave the registry hostname's IP address class unrecorded.
+- **Unix socket hosts:** Requests for a host with a `hosts.toml` [`dial_addr`](./hosts.md#dial_addr-field) go to its Unix socket and are not screened, because there is no IP address to classify. Requests from that host's client for other hosts, such as token realms and redirects, are screened. Requests over the socket leave the host's IP address class unrecorded, as proxied requests do, so the other hosts must resolve to public IP addresses. The exception is a host named by an IP address literal, whose class is known without a connection.
 - **Error mapping:** Requests denied directly by the destination policy fail with gRPC `FailedPrecondition` on Transfer and CRI endpoints. Fallback paths (such as digest pulls falling back from `/manifests/` to `/blobs/`, image-supplied layer URL fallback, or multi-host mirror fallback) may return gRPC `NotFound` or another fallback error.
 
 ### Image-Supplied Layer URLs
@@ -263,6 +264,8 @@ hostOpts := config.HostOptions{
 ```
 
 The policy in this sample uses the `Timeout` of the `net.Dialer` passed to `callscreen.WithDialer` for every connection and does not apply a `dial_timeout` set for a host in `hosts.toml`. To apply a host's `dial_timeout`, use the `UpdateHostClient` sample above. For an example, see `cmd/ctr/commands/resolver.go`. `cmd/containerd-stress/resolver.go` is an example of `UpdateHostClient` in a program that does not read `hosts.toml`.
+
+For a host with a `hosts.toml` [`dial_addr`](./hosts.md#dial_addr-field), the client passed to `UpdateHostClient` carries only requests for other hosts, such as token realms and redirects, so both samples screen those. `UpdateClient` is also called for a second client, which carries requests for the host itself to its Unix socket. Its transport is not an `*http.Transport`, so the type assertion in the sample above leaves it unwrapped. The function returned by `ConfigureHosts` returns an error if `UpdateClient` replaces that transport instead of wrapping it and keeping it reachable through `Unwrap() http.RoundTripper`.
 
 Keep these `callscreen` transport requirements in mind when calling `Policy.Wrap`:
 
