@@ -448,6 +448,14 @@ func writeContainer(bkt *bolt.Bucket, container *containers.Container) error {
 		return err
 	}
 
+	// WriteExtensions adds to the stored extensions. Remove them first, so
+	// that an update can also remove an extension.
+	if bkt.Bucket(bucketKeyExtensions) != nil {
+		if err := bkt.DeleteBucket(bucketKeyExtensions); err != nil {
+			return err
+		}
+	}
+
 	if err := boltutil.WriteExtensions(bkt, container.Extensions); err != nil {
 		return err
 	}

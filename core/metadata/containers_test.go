@@ -618,6 +618,70 @@ func TestContainersCreateUpdateDelete(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "UpdateExtensionsRemoveOld",
+			original: containers.Container{
+				Spec: encoded,
+				Runtime: containers.RuntimeInfo{
+					Name: "testruntime",
+				},
+				Extensions: map[string]typeurl.Any{
+					"hello": &types.Any{
+						TypeUrl: "test.update.extensions",
+						Value:   []byte("hello"),
+					},
+				},
+			},
+			input: containers.Container{
+				Extensions: map[string]typeurl.Any{
+					"bar": &types.Any{
+						TypeUrl: "test.update.extensions",
+						Value:   []byte("foo"),
+					},
+				},
+			},
+			fieldpaths: []string{"extensions"},
+			expected: containers.Container{
+				Spec: encoded,
+				Runtime: containers.RuntimeInfo{
+					Name: "testruntime",
+				},
+				Extensions: map[string]typeurl.Any{
+					"bar": &types.Any{
+						TypeUrl: "test.update.extensions",
+						Value:   []byte("foo"),
+					},
+				},
+			},
+		},
+		{
+			name: "UpdateExtensionsClear",
+			original: containers.Container{
+				Spec: encoded,
+				Runtime: containers.RuntimeInfo{
+					Name: "testruntime",
+				},
+				Extensions: map[string]typeurl.Any{
+					"hello": &types.Any{
+						TypeUrl: "test.update.extensions",
+						Value:   []byte("hello"),
+					},
+				},
+			},
+			input: containers.Container{
+				Spec: encoded,
+				Runtime: containers.RuntimeInfo{
+					Name: "testruntime",
+				},
+			},
+			fieldpaths: []string{"extensions"},
+			expected: containers.Container{
+				Spec: encoded,
+				Runtime: containers.RuntimeInfo{
+					Name: "testruntime",
+				},
+			},
+		},
 	} {
 		t.Run(testcase.name, func(t *testing.T) {
 			testcase.original.ID = testcase.name
