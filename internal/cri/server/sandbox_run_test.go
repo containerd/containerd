@@ -18,6 +18,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"net"
 	goruntime "runtime"
@@ -33,8 +34,10 @@ import (
 
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/leases"
+	"github.com/containerd/containerd/v2/core/sandbox"
 	"github.com/containerd/containerd/v2/internal/cri/annotations"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
+	imagestore "github.com/containerd/containerd/v2/internal/cri/store/image"
 )
 
 func TestToCNIPortMappings(t *testing.T) {
@@ -414,13 +417,13 @@ func TestSandboxAnnotations(t *testing.T) {
 		},
 	} {
 		t.Run(test.desc, func(t *testing.T) {
-			// Stop at CreateSandbox, before pulling the pause image or starting the sandbox.
+			// Stop at CreateSandbox, before starting the sandbox.
 			service := &recordSandboxService{returnErr: errdefs.ErrNotImplemented}
 			c := newTestCRIService()
 			c.client = client
 			c.sandboxService = service
 			c.config.Runtimes = map[string]criconfig.Runtime{
-				"test": {Type: "runc", Sandboxer: "shim", PodAnnotations: test.podAnnotations},
+				"test": {Type: "runc", Sandboxer: "shim", PodAnnotations: test.podAnnotations, DisablePauseImagePull: true},
 			}
 			_, err := c.RunPodSandbox(t.Context(), &runtime.RunPodSandboxRequest{Config: config, RuntimeHandler: "test"})
 			require.ErrorIs(t, err, errdefs.ErrNotImplemented)
@@ -443,4 +446,86 @@ func TestSandboxAnnotations(t *testing.T) {
 			}
 		})
 	}
+}
+
+type fakeSandboxRecordStore struct {
+	sandbox.Store
+	records map[string]sandbox.Sandbox
+}
+
+func (f *fakeSandboxRecordStore) Create(_ context.Context, sb sandbox.Sandbox) (sandbox.Sandbox, error) {
+	f.records[sb.ID] = sb
+	return sb, nil
+}
+
+func (f *fakeSandboxRecordStore) Delete(_ context.Context, id string) error {
+	delete(f.records, id)
+	return nil
+}
+
+// liveSandboxService tracks the sandboxes that were created and not shut down.
+type liveSandboxService struct {
+	fakeSandboxService
+	live map[string]struct{}
+}
+
+func (f *liveSandboxService) CreateSandbox(_ context.Context, info sandbox.Sandbox, _ ...sandbox.CreateOpt) error {
+	f.live[info.ID] = struct{}{}
+	return nil
+}
+
+func (f *liveSandboxService) ShutdownSandbox(_ context.Context, _ string, id string) error {
+	delete(f.live, id)
+	return nil
+}
+
+type failingPullImageService struct {
+	fakeImageService
+	err error
+}
+
+func (f *failingPullImageService) LocalResolve(string) (imagestore.Image, error) {
+	return imagestore.Image{}, errdefs.ErrNotFound
+}
+
+func (f *failingPullImageService) PullImage(context.Context, string, func(string) (string, string, error), *runtime.PodSandboxConfig, string) (string, error) {
+	return "", f.err
+}
+
+// TestRunPodSandboxPauseImagePullFailure checks that a failed pause image pull
+// does not leave a sandbox behind in the controller. CRI keeps no record of the
+// failed pod, so nothing would shut that sandbox down later.
+func TestRunPodSandboxPauseImagePullFailure(t *testing.T) {
+	store := &fakeSandboxRecordStore{records: map[string]sandbox.Sandbox{}}
+	client, err := containerd.New("", containerd.WithServices(
+		containerd.WithLeasesService(&fakeLeasesManager{}),
+		containerd.WithSandboxStore(store),
+	))
+	require.NoError(t, err)
+	defer client.Close()
+
+	pullErr := errors.New("registry unavailable")
+	sandboxes := &liveSandboxService{live: map[string]struct{}{}}
+	c := newTestCRIService()
+	c.client = client
+	c.sandboxService = sandboxes
+	c.ImageService = &failingPullImageService{err: pullErr}
+
+	_, err = c.RunPodSandbox(t.Context(), &runtime.RunPodSandboxRequest{
+		Config: &runtime.PodSandboxConfig{
+			Metadata: &runtime.PodSandboxMetadata{Name: "name", Uid: "uid", Namespace: "ns"},
+			Linux: &runtime.LinuxPodSandboxConfig{
+				SecurityContext: &runtime.LinuxSandboxSecurityContext{
+					NamespaceOptions: &runtime.NamespaceOption{Network: runtime.NamespaceMode_NODE},
+				},
+			},
+			Windows: &runtime.WindowsPodSandboxConfig{
+				SecurityContext: &runtime.WindowsSandboxSecurityContext{HostProcess: true},
+			},
+		},
+	})
+	require.ErrorIs(t, err, pullErr)
+	assert.Empty(t, sandboxes.live, "sandbox left running in the controller")
+	assert.Empty(t, store.records, "sandbox record left in the store")
+	assert.Empty(t, c.sandboxStore.List(), "failed sandbox added to the CRI store")
 }
