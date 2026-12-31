@@ -294,6 +294,9 @@ func (c *controllerLocal) Shutdown(ctx context.Context, sandboxID string) error 
 func (c *controllerLocal) Wait(ctx context.Context, sandboxID string) (sandbox.ExitStatus, error) {
 	svc, err := c.getSandbox(ctx, sandboxID)
 	if err != nil {
+		log.G(ctx).WithError(err).WithField("sandboxID", sandboxID).
+			Error("failed to get the shim of the sandbox to wait on")
+
 		return sandbox.ExitStatus{}, err
 	}
 
@@ -302,6 +305,11 @@ func (c *controllerLocal) Wait(ctx context.Context, sandboxID string) (sandbox.E
 	})
 
 	if err != nil {
+		// The CRI server stops the sandbox on a wait error, so record which
+		// sandbox could not be waited on and why.
+		log.G(ctx).WithError(err).WithField("sandboxID", sandboxID).
+			Error("failed to wait for sandbox")
+
 		return sandbox.ExitStatus{}, fmt.Errorf("failed to wait sandbox %s: %w", sandboxID, errgrpc.ToNative(err))
 	}
 

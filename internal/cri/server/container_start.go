@@ -66,6 +66,14 @@ func (c *criService) StartContainer(ctx context.Context, r *runtime.StartContain
 	var taskCleanupFailed bool
 	defer func() {
 		if retErr != nil {
+			// The error is returned to the client and kept in the container
+			// status, but not logged: a failing start leaves the sandbox it
+			// belongs to as the only clue, so log both.
+			log.G(ctx).WithError(retErr).WithFields(log.Fields{
+				"containerID": id,
+				"sandboxID":   meta.SandboxID,
+			}).Error("failed to start container")
+
 			if err := cntr.Status.UpdateSync(func(status containerstore.Status) (containerstore.Status, error) {
 				// Set container to exited if fail to start.
 				status.Pid = 0
@@ -95,6 +103,15 @@ func (c *criService) StartContainer(ctx context.Context, r *runtime.StartContain
 	}
 	sandboxID := meta.SandboxID
 	if sandbox.Status.Get().State != sandboxstore.StateReady {
+		sandboxStatus := sandbox.Status.Get()
+		log.G(ctx).WithFields(log.Fields{
+			"containerID":  id,
+			"sandboxID":    sandboxID,
+			"sandboxState": sandboxStatus.State.String(),
+			"exitStatus":   sandboxStatus.ExitStatus,
+			"exitedAt":     sandboxStatus.ExitedAt,
+		}).Error("cannot start container, the sandbox is not running")
+
 		return nil, fmt.Errorf("sandbox container %q is not running", sandboxID)
 	}
 	span.SetAttributes(tracing.Attribute("sandbox.id", sandboxID))
