@@ -55,7 +55,7 @@ func WithCheckpointImage(ctx context.Context, client *Client, c *containers.Cont
 func WithCheckpointTask(ctx context.Context, client *Client, c *containers.Container, index *imagespec.Index, copts *options.CheckpointOptions) error {
 	opt, err := typeurl.MarshalAnyToProto(copts)
 	if err != nil {
-		return nil
+		return err
 	}
 	task, err := client.TaskService().Checkpoint(ctx, &tasks.CheckpointTaskRequest{
 		ContainerID: c.ID,
