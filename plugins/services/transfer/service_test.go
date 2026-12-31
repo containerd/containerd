@@ -17,7 +17,9 @@
 package transfer
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -41,11 +43,13 @@ import (
 
 	"github.com/containerd/containerd/v2/core/metadata"
 	"github.com/containerd/containerd/v2/core/streaming"
+	"github.com/containerd/containerd/v2/core/transfer"
 	transferimage "github.com/containerd/containerd/v2/core/transfer/image"
 	"github.com/containerd/containerd/v2/core/transfer/proxy"
 	transferregistry "github.com/containerd/containerd/v2/core/transfer/registry"
 	"github.com/containerd/containerd/v2/internal/netpolicy"
 	"github.com/containerd/containerd/v2/internal/netpolicy/netpolicytest"
+	"github.com/containerd/containerd/v2/internal/unpackerr"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/plugins"
 	contentlocal "github.com/containerd/containerd/v2/plugins/content/local"
@@ -242,4 +246,19 @@ func TestTransferServiceGRPCDescriptorURLDestinationPolicy(t *testing.T) {
 
 type stubStreamManager struct {
 	streaming.StreamManager
+}
+
+type failingTransferrer struct{}
+
+func (failingTransferrer) Transfer(context.Context, any, any, ...transfer.Opt) error {
+	return errors.Join(unpackerr.New(errors.New("open /srv/a")), unpackerr.New(errors.New("stat /srv/b")))
+}
+
+func TestTransferUnpackFailure(t *testing.T) {
+	svc := &service{transferrers: []transfer.Transferrer{failingTransferrer{}}}
+	tr := proxy.NewTransferrer(svc, nil)
+	src, err := transferregistry.NewOCIRegistry(t.Context(), "example.org/repo:latest")
+	require.NoError(t, err)
+	err = tr.Transfer(t.Context(), src, transferimage.NewStore("example.org/repo:latest"))
+	require.EqualError(t, err, "unpack failed\nunpack failed")
 }

@@ -37,6 +37,7 @@ import (
 	"github.com/containerd/containerd/v2/core/transfer"
 	tplugins "github.com/containerd/containerd/v2/core/transfer/plugins"
 	"github.com/containerd/containerd/v2/internal/netpolicy"
+	"github.com/containerd/containerd/v2/internal/unpackerr"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	ptypes "github.com/containerd/containerd/v2/pkg/protobuf/types"
 	"github.com/containerd/containerd/v2/plugins"
@@ -152,7 +153,7 @@ func (s *service) Transfer(ctx context.Context, req *transferapi.TransferRequest
 		if err := t.Transfer(ctx, src, dst, transferOpts...); err == nil {
 			return empty, nil
 		} else if !errdefs.IsNotImplemented(err) {
-			return nil, errgrpc.ToGRPC(err)
+			return nil, unpackerr.ToGRPC(err)
 		}
 		log.G(ctx).WithError(err).Debugf("transfer not implemented for %T to %T", src, dst)
 	}
