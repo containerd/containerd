@@ -23,6 +23,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/containerd/cgroups/v3"
 	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -83,6 +84,54 @@ func TestPodSandboxWithoutNetwork(t *testing.T) {
 	assert.NotZero(t, loopback.Attrs().Flags&net.FlagUp, "loopback must be brought up")
 	_, err = h.LinkByName("eth0")
 	assert.Error(t, err, "network-isolated sandbox must not have a CNI-provided eth0")
+}
+
+func TestPodSandboxWithoutNetworkStats(t *testing.T) {
+	sbConfig := PodSandboxConfig(t.Name(), "network-isolated")
+	if cgroups.Mode() != cgroups.Unified && sbConfig.Linux.CgroupParent == defaultCgroupSystemdParent {
+		t.Skip("cgroup with systemd use not existing default CgroupParent")
+	}
+	sbConfig.PodNetwork = runtime.PodNetwork_POD_NETWORK_ISOLATED
+	if sbConfig.Linux.CgroupParent == "" {
+		sbConfig.Linux.CgroupParent = "/" + Randomize("network-isolated-stats")
+	}
+
+	sb, err := runtimeService.RunPodSandbox(sbConfig, *runtimeHandler)
+	require.NoError(t, err)
+	defer func() {
+		assert.NoError(t, runtimeService.StopPodSandbox(sb))
+		assert.NoError(t, runtimeService.RemovePodSandbox(sb))
+	}()
+
+	client, conn, err := RawRuntimeClient()
+	require.NoError(t, err)
+	defer conn.Close()
+
+	assertNetwork := func(t *testing.T, stats *runtime.PodSandboxStats) {
+		t.Helper()
+		require.NotNil(t, stats)
+		network := stats.GetLinux().GetNetwork()
+		if network == nil {
+			return
+		}
+		assert.NotNil(t, network.GetDefaultInterface(),
+			"Linux.Network is set without a DefaultInterface (interfaces: %v)", network.GetInterfaces())
+	}
+
+	t.Run("PodSandboxStats", func(t *testing.T) {
+		resp, err := client.PodSandboxStats(context.Background(), &runtime.PodSandboxStatsRequest{PodSandboxId: sb})
+		require.NoError(t, err)
+		assertNetwork(t, resp.GetStats())
+	})
+
+	t.Run("ListPodSandboxStats", func(t *testing.T) {
+		resp, err := client.ListPodSandboxStats(context.Background(), &runtime.ListPodSandboxStatsRequest{
+			Filter: &runtime.PodSandboxStatsFilter{Id: sb},
+		})
+		require.NoError(t, err)
+		require.Len(t, resp.GetStats(), 1)
+		assertNetwork(t, resp.GetStats()[0])
+	})
 }
 
 func TestPodSandboxWithoutNetworkSkipsCNI(t *testing.T) {
