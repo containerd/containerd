@@ -625,7 +625,10 @@ func (s *service) Stats(ctx context.Context, r *taskAPI.StatsRequest) (*taskAPI.
 	if err != nil {
 		return nil, err
 	}
-	cgx := container.Cgroup()
+	cgx := container.StatsCgroup()
+	if cgx == nil {
+		cgx = container.Cgroup()
+	}
 	if cgx == nil {
 		return nil, errgrpc.ToGRPCf(errdefs.ErrNotFound, "cgroup does not exist")
 	}

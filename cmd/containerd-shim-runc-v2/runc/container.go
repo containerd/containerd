@@ -149,6 +149,9 @@ func NewContainer(ctx context.Context, platform stdio.Platform, r *task.CreateTa
 		if cg, err := loadProcessCgroup(ctx, pid); err == nil {
 			container.cgroup = cg
 		}
+		if cg, err := loadStatsCgroup(ctx, r.Bundle, pid); err == nil {
+			container.statsCgroup = cg
+		}
 	}
 	return container, nil
 }
@@ -235,7 +238,11 @@ type Container struct {
 	Bundle string
 
 	// cgroup is either cgroups.Cgroup or *cgroupsv2.Manager
-	cgroup          any
+	cgroup any
+	// statsCgroup is the container's cgroup root when it can be resolved from
+	// the bundle's config.json. It is kept separate from cgroup because cgroup
+	// is also used for OOM monitoring and controller toggling.
+	statsCgroup     any
 	process         process.Process
 	processes       map[string]process.Process
 	reservedProcess map[string]struct{}
@@ -284,6 +291,15 @@ func (c *Container) CgroupSet(cg any) {
 	c.mu.Lock()
 	c.cgroup = cg
 	c.mu.Unlock()
+}
+
+// StatsCgroup returns the cgroup used for Stats. It returns nil when the
+// container's cgroup root could not be resolved; callers should fall back to
+// Cgroup in that case.
+func (c *Container) StatsCgroup() any {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.statsCgroup
 }
 
 // Process returns the process by id
