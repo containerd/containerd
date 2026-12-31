@@ -186,11 +186,17 @@ func (c *criService) execInternal(ctx context.Context, container containerd.Cont
 	if err != nil {
 		return nil, fmt.Errorf("failed to create exec %q: %w", execID, err)
 	}
-	defer func() {
+	deleteProcess := func() {
 		deferCtx, deferCancel := util.DeferContext()
 		defer deferCancel()
 		if _, err := process.Delete(deferCtx, containerd.WithProcessKill); err != nil && !errdefs.IsNotFound(err) {
 			log.G(ctx).WithError(err).Errorf("Failed to delete exec process %q for container %q", execID, id)
+		}
+	}
+	cleanupInBackground := false
+	defer func() {
+		if !cleanupInBackground {
+			deleteProcess()
 		}
 	}()
 
@@ -237,9 +243,27 @@ func (c *criService) execInternal(ctx context.Context, container containerd.Cont
 		log.G(ctx).Debugf("Timeout received while waiting for exec process kill %q code %d and error %v",
 			execID, exitRes.ExitCode(), exitRes.Error())
 
-		if err := drainExecSyncIO(ctx, process, drainExecSyncIOTimeout, attachDone); err != nil {
-			log.G(ctx).WithError(err).Warnf("failed to drain exec process %q io", execID)
-		}
+		// The output is discarded on this path, so don't hold the caller while
+		// the IO drains. A child that inherited the IO and cannot be killed,
+		// such as sync blocked in D state on a hung disk, would otherwise keep
+		// the call open for drain_exec_sync_io_timeout (no limit by default)
+		// and then for the shim's own IO wait on delete. An exec liveness
+		// probe on that disk then reports one timeout per hang, however long.
+		cleanupInBackground = true
+		go func() {
+			drainCtx, drainCancel := util.DeferContext()
+			defer drainCancel()
+			if err := drainExecSyncIO(drainCtx, process, drainExecSyncIOTimeout, attachDone); err != nil {
+				log.G(ctx).WithError(err).Warnf("failed to drain exec process %q io", execID)
+			}
+			deleteProcess()
+			// Delete may return before cleaning up local IO if the task is gone.
+			execIO.Cancel()
+			if err := execIO.Close(); err != nil {
+				log.G(ctx).WithError(err).Warnf("failed to close exec process %q io", execID)
+			}
+			execIO.Wait()
+		}()
 
 		return nil, fmt.Errorf("timeout %v exceeded: %w", opts.timeout, execCtx.Err())
 	case exitRes := <-exitCh:
