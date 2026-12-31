@@ -108,6 +108,10 @@ func (c *criService) stopContainerRetryOnConnectionClosed(ctx context.Context, c
 	return err
 }
 
+// stopSignalWaitWindow bounds how long the stop signal is held back waiting
+// for the init process to install a disposition for it.
+const stopSignalWaitWindow = 5 * time.Second
+
 // stopContainer stops a container based on the container metadata.
 func (c *criService) stopContainer(ctx context.Context, container containerstore.Container, timeout time.Duration) error {
 	span := tracing.SpanFromContext(ctx)
@@ -202,6 +206,22 @@ func (c *criService) stopContainer(ctx context.Context, container containerstore
 			sig = sig2
 		}
 
+		sigTermCtx, sigTermCtxCancel := context.WithTimeout(ctx, timeout)
+		defer sigTermCtxCancel()
+
+		// The kernel discards a signal with default action that is sent to the
+		// init process of a PID namespace before it has a disposition for it.
+		// Hold the signal back until init has one, within the stop timeout.
+		// This happens before the signal is accounted for as sent, so a request
+		// that gives up while waiting leaves the signal to a later request.
+		if container.IsStopSignaledWithTimeout == nil || atomic.LoadUint32(container.IsStopSignaledWithTimeout) == 0 {
+			deadline, _ := sigTermCtx.Deadline()
+			wait := min(stopSignalWaitWindow, max(time.Until(deadline), 0))
+			if err = waitForStopSignalDisposition(ctx, task.Pid(), sig, wait); err != nil {
+				return fmt.Errorf("failed to stop container %q: %w", id, err)
+			}
+		}
+
 		var sswt bool
 		if container.IsStopSignaledWithTimeout == nil {
 			log.G(ctx).Infof("unable to ensure stop signal %v was not sent twice to container %v", sig, id)
@@ -213,14 +233,16 @@ func (c *criService) stopContainer(ctx context.Context, container containerstore
 		if sswt {
 			log.G(ctx).Infof("Stop container %q with signal %v", id, sig)
 			if err = task.Kill(ctx, sig); err != nil && !errdefs.IsNotFound(err) {
+				if container.IsStopSignaledWithTimeout != nil {
+					// The signal was not sent, let a later request send it.
+					atomic.StoreUint32(container.IsStopSignaledWithTimeout, 0)
+				}
 				return fmt.Errorf("failed to stop container %q: %w", id, err)
 			}
 		} else {
 			log.G(ctx).Infof("Skipping the sending of signal %v to container %q because a prior stop with timeout>0 request already sent the signal", sig, id)
 		}
 
-		sigTermCtx, sigTermCtxCancel := context.WithTimeout(ctx, timeout)
-		defer sigTermCtxCancel()
 		err = c.waitContainerStop(sigTermCtx, container)
 		if err == nil {
 			// Container stopped on first signal no need for SIGKILL
