@@ -18,6 +18,7 @@ package podsandbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -33,6 +34,7 @@ import (
 	"github.com/containerd/containerd/v2/internal/cri/constants"
 	"github.com/containerd/containerd/v2/internal/cri/server/events"
 	"github.com/containerd/containerd/v2/internal/cri/server/podsandbox/types"
+	"github.com/containerd/containerd/v2/internal/cri/sputil"
 	ctrdutil "github.com/containerd/containerd/v2/internal/cri/util"
 	osinterface "github.com/containerd/containerd/v2/pkg/os"
 	"github.com/containerd/containerd/v2/pkg/protobuf"
@@ -83,10 +85,18 @@ func init() {
 				return nil, fmt.Errorf("unable to load CRI warning service plugin dependency: %w", err)
 			}
 
+			images, ok := criImagePlugin.(interface {
+				sputil.ProfileLoader
+				Config() criconfig.ImageConfig
+			})
+			if !ok {
+				return nil, errors.New("CRI image plugin does not provide security profiles and image configuration")
+			}
 			c := Controller{
+				profileLoader:  images,
 				client:         client,
 				config:         criRuntimePlugin.(interface{ Config() criconfig.Config }).Config(),
-				imageConfig:    criImagePlugin.(interface{ Config() criconfig.ImageConfig }).Config(),
+				imageConfig:    images.Config(),
 				os:             osinterface.RealOS{},
 				warningService: warningPlugin.(warning.Service),
 				store:          NewStore(),
@@ -115,6 +125,7 @@ func init() {
 }
 
 type Controller struct {
+	profileLoader sputil.ProfileLoader
 	// config contains all configurations.
 	config criconfig.Config
 	// imageConfig contains CRI image configuration.

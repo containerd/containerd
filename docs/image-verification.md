@@ -10,9 +10,19 @@ To enable image verification, add a stanza like the following to the containerd 
     bin_dir = "/opt/containerd/image-verifier/bin"
     max_verifiers = 10
     per_verifier_timeout = "10s"
+    profile_policy_revision = ""
 ```
 
 All files in `bin_dir`, if it exists, must be verifier executables which conform to the following API.
+
+`profile_policy_revision` is optional and only affects [OCI security profiles](cri/security-profiles.md),
+not ordinary image pulls. When empty (the default), containerd runs the verifier
+on every profile pull. A nonempty value allows reuse of successful approvals for
+the same reference across daemon restarts. Use a unique, non-secret revision
+and change it whenever the effective policy changes, including executable,
+configuration, trust root, or remote policy changes. Restart containerd to load
+the new revision. Leave it empty if policy changes cannot be coordinated with
+the revision or if verification depends on time or per-request state.
 
 ## Image Verifier Binary API
 

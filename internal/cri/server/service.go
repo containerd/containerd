@@ -46,6 +46,7 @@ import (
 	"github.com/containerd/containerd/v2/internal/cri/nri"
 	"github.com/containerd/containerd/v2/internal/cri/server/events"
 	"github.com/containerd/containerd/v2/internal/cri/server/images"
+	"github.com/containerd/containerd/v2/internal/cri/sputil"
 	containerstore "github.com/containerd/containerd/v2/internal/cri/store/container"
 	imagestore "github.com/containerd/containerd/v2/internal/cri/store/image"
 	"github.com/containerd/containerd/v2/internal/cri/store/label"
@@ -57,6 +58,7 @@ import (
 	"github.com/containerd/containerd/v2/internal/registrar"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	osinterface "github.com/containerd/containerd/v2/pkg/os"
+	"github.com/containerd/containerd/v2/pkg/seccomp"
 	"github.com/containerd/containerd/v2/plugins"
 	"github.com/containerd/containerd/v2/plugins/services/warning"
 )
@@ -99,6 +101,7 @@ type RuntimeService interface {
 
 // ImageService specifies dependencies to image service.
 type ImageService interface {
+	sputil.ProfileLoader
 	RuntimeSnapshotter(ctx context.Context, ociRuntime criconfig.Runtime) string
 
 	PullImage(ctx context.Context, name string, credentials func(string) (string, string, error), sandboxConfig *runtime.PodSandboxConfig, runtimeHandler string) (string, error)
@@ -302,6 +305,7 @@ func NewCRIService(options *CRIServiceOptions) (CRIService, runtime.RuntimeServi
 
 	c.runtimeFeatures = &runtime.RuntimeFeatures{
 		SupplementalGroupsPolicy:  true,
+		SeccompProfileOci:         seccomp.IsEnabled(),
 		UserNamespacesHostNetwork: goruntime.GOOS == "linux",
 		CgroupMountMode:           cgroupMountMode,
 		PodNetworkIsolated:        goruntime.GOOS == "linux",
