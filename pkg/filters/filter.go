@@ -67,11 +67,7 @@
 // ```
 package filters
 
-import (
-	"regexp"
-
-	"github.com/containerd/log"
-)
+import "regexp"
 
 // Filter matches specific resources based the provided filter
 type Filter interface {
@@ -161,14 +157,11 @@ func (m selector) Match(adaptor Adaptor) bool {
 	case operatorNotEqual:
 		return value != m.value
 	case operatorMatches:
+		// The expression is compiled when the filter is parsed, so an
+		// invalid expression is reported by Parse instead of silently
+		// matching nothing here.
 		if m.re == nil {
-			r, err := regexp.Compile(m.value)
-			if err != nil {
-				log.L.Errorf("error compiling regexp %q", m.value)
-				return false
-			}
-
-			m.re = r
+			return false
 		}
 
 		return m.re.MatchString(value)

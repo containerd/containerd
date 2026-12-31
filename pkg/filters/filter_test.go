@@ -282,6 +282,11 @@ func TestFilters(t *testing.T) {
 			input:     "labels.key==/value",
 			errString: `filters: parse error: [labels.key== >|/|< value]: quoted literal not terminated`,
 		},
+		{
+			name:      "InvalidRegexp",
+			input:     "name~=[",
+			errString: "filters: parse error: [name~= >|[|< ]: invalid regular expression: error parsing regexp: missing closing ]: `[`",
+		},
 	} {
 		t.Run(testcase.name, func(t *testing.T) {
 			filter, err := Parse(testcase.input)
