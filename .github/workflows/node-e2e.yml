@@ -3,7 +3,7 @@ on:
   workflow_call:
     inputs:
       k8s_version:
-        description: 'Kubernetes branch or tag to test against'
+        description: 'Kubernetes version to test against: master, release-X.Y or vX.Y.Z'
         required: false
         default: 'master'
         type: string
@@ -21,25 +21,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - name: Clean up disk space
-        run: |
-          df -h
-          sudo rm -rf /usr/share/dotnet \
-            /usr/local/graalvm \
-            /usr/local/.ghcup \
-            /usr/local/share/powershell \
-            /usr/local/share/chromium \
-            /usr/local/share/firefox \
-            /usr/local/lib/android \
-            /usr/local/lib/node_modules \
-            /usr/local/share/podman \
-            /usr/local/aws-cli/ \
-            /usr/local/lib/heroku \
-            /usr/local/rustup \
-            /usr/local/cargo \
-            /usr/local/google-cloud-sdk
-          df -h
-
       - name: Checkout containerd
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,14 +28,36 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Checkout Kubernetes
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: kubernetes/kubernetes
-          path: src/k8s.io/kubernetes
-          ref: ${{ inputs.k8s_version }}
-          fetch-depth: 0
-          persist-credentials: false
+      # Use the binaries Kubernetes CI already publishes instead of checking out
+      # and building kubelet, e2e_node.test and ginkgo here.
+      - name: Download Kubernetes test binaries
+        env:
+          K8S_VERSION: ${{ inputs.k8s_version }}
+        run: |
+          set -e -x
+          case "${K8S_VERSION}" in
+            master)    base="https://dl.k8s.io/ci"; version=$(curl -fsSL "${base}/latest.txt") ;;
+            release-*) base="https://dl.k8s.io/ci"; version=$(curl -fsSL "${base}/latest-${K8S_VERSION#release-}.txt") ;;
+            v*)        base="https://dl.k8s.io/release"; version="${K8S_VERSION}" ;;
+            *) echo "unsupported k8s_version: ${K8S_VERSION}" >&2; exit 1 ;;
+          esac
+          # CI builds are versioned like v1.39.0-alpha.0.291+241d4f5fce8a34.
+          ref="${version}"
+          case "${version}" in *+*) ref="${version##*+}" ;; esac
+          echo "Kubernetes ${version} (${ref})"
+
+          K8S_BIN_DIR="${RUNNER_TEMP}/kubernetes/bin"
+          mkdir -p "${K8S_BIN_DIR}"
+          curl -fsSL "${base}/${version}/kubernetes-test-linux-amd64.tar.gz" \
+            | tar -xz -C "${K8S_BIN_DIR}" --strip-components=3 kubernetes/test/bin/e2e_node.test kubernetes/test/bin/ginkgo
+          # e2e_node.test looks for kubelet next to itself.
+          curl -fsSL "${base}/${version}/kubernetes-node-linux-amd64.tar.gz" \
+            | tar -xz -C "${K8S_BIN_DIR}" --strip-components=3 kubernetes/node/bin/kubelet
+          curl -fsSL -o "${RUNNER_TEMP}/kubernetes/default-kubelet-config.yaml" \
+            "https://raw.githubusercontent.com/kubernetes/kubernetes/${ref}/test/e2e_node/jenkins/default-kubelet-config.yaml"
+          echo "K8S_BIN_DIR=${K8S_BIN_DIR}" >> "$GITHUB_ENV"
+          echo "K8S_KUBELET_CONFIG=${RUNNER_TEMP}/kubernetes/default-kubelet-config.yaml" >> "$GITHUB_ENV"
+          "${K8S_BIN_DIR}/kubelet" --version
 
       - name: Install Go
         uses: ./src/github.com/containerd/containerd/.github/actions/install-go
@@ -133,13 +136,25 @@ jobs:
           sleep 5
           sudo ctr version
 
+      # Same invocation as `make test-e2e-node` in Kubernetes (hack/make-rules/test-e2e-node.sh
+      # and test/e2e_node/runner/local/run_local.go), minus the build.
       - name: Run Node E2E Tests
-        working-directory: ./src/k8s.io/kubernetes
         run: |
-          sudo make test-e2e-node \
-            FOCUS='\[NodeConformance\]|\[Feature:.+\]|\[Feature\]' \
-            SKIP='\[Flaky\]|\[Slow\]|\[Serial\]|\[Feature:UserNamespacesSupport\]|\[Feature:PodLifecycleSleepActionAllowZero\]|\[Feature:UserNamespacesPodSecurityStandards\]|\[Feature:KubeletCredentialProviders\]|\[Feature:LockContention\]|\[Feature:SCTPConnectivity\]|\[Alpha\]' \
-            TEST_ARGS='--feature-gates=PodAndContainerStatsFromCRI=true --kubelet-flags="--cgroup-driver=systemd --cgroups-per-qos=true --cgroup-root=/ --runtime-cgroups=/system.slice/containerd.service --feature-gates=PodAndContainerStatsFromCRI=true"'
+          set -x
+          artifacts="/tmp/_artifacts/$(date +%y%m%dT%H%M%S)"
+          sudo mkdir -p "${artifacts}"
+          sudo "${K8S_BIN_DIR}/ginkgo" -timeout=24h -nodes=8 \
+            -focus='\[NodeConformance\]|\[Feature:.+\]|\[Feature\]' \
+            -skip='\[Flaky\]|\[Slow\]|\[Serial\]|\[Feature:UserNamespacesSupport\]|\[Feature:PodLifecycleSleepActionAllowZero\]|\[Feature:UserNamespacesPodSecurityStandards\]|\[Feature:KubeletCredentialProviders\]|\[Feature:LockContention\]|\[Feature:SCTPConnectivity\]|\[Alpha\]' \
+            "${K8S_BIN_DIR}/e2e_node.test" -- \
+            --v 4 --report-dir="${artifacts}" --node-name "$(hostname)" \
+            --kubelet-flags="--cluster-domain=cluster.local" --dns-domain="cluster.local" \
+            --prepull-images=false \
+            --container-runtime-endpoint=unix:///run/containerd/containerd.sock \
+            --feature-gates=PodAndContainerStatsFromCRI=true \
+            --kubelet-flags="--cgroup-driver=systemd --cgroups-per-qos=true --cgroup-root=/ --runtime-cgroups=/system.slice/containerd.service --feature-gates=PodAndContainerStatsFromCRI=true" \
+            --runtime-config= \
+            --kubelet-config-file="${K8S_KUBELET_CONFIG}"
 
       - name: Collect Logs on Failure
         if: failure()
