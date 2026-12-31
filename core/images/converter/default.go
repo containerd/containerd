@@ -153,8 +153,9 @@ func (c *defaultConverter) convertLayer(ctx context.Context, cs content.Store, d
 // - records diff ID changes in c.diffIDMap
 func (c *defaultConverter) convertManifest(ctx context.Context, cs content.Store, desc ocispec.Descriptor) (*ocispec.Descriptor, error) {
 	var (
-		manifest ocispec.Manifest
-		modified bool
+		manifest       ocispec.Manifest
+		modified       bool
+		layersModified bool
 	)
 	labels, err := ReadJSON(ctx, cs, &manifest, desc)
 	if err != nil {
@@ -170,6 +171,12 @@ func (c *defaultConverter) convertManifest(ctx context.Context, cs content.Store
 	var mu sync.Mutex
 	eg, ctx2 := errgroup.WithContext(ctx)
 	for i, l := range manifest.Layers {
+		// An EROFS device layer is opaque data that is applied according
+		// to its descriptor, and a standalone chunk index is an opaque index
+		// of the layer before it, so both are carried over unchanged.
+		if l.Annotations[images.AnnotationErofsRole] == images.ErofsRoleDevice || l.MediaType == images.MediaTypeErofsChunkIndex {
+			continue
+		}
 		oldDiffID, err := images.GetDiffID(ctx, cs, l)
 		if err != nil {
 			return nil, err
@@ -183,10 +190,9 @@ func (c *defaultConverter) convertManifest(ctx context.Context, cs content.Store
 				mu.Lock()
 				// update GC labels
 				ClearGCLabels(labels, l.Digest)
-				labelKey := fmt.Sprintf("containerd.io/gc.ref.content.l.%d", i)
-				labels[labelKey] = newL.Digest.String()
 				manifest.Layers[i] = *newL
 				modified = true
+				layersModified = true
 				mu.Unlock()
 
 				// diffID changes if the tar entries were modified.
@@ -208,19 +214,33 @@ func (c *defaultConverter) convertManifest(ctx context.Context, cs content.Store
 	if err := eg.Wait(); err != nil {
 		return nil, err
 	}
-
 	newConfig, err := c.convert(ctx, cs, manifest.Config)
 	if err != nil {
 		return nil, err
 	}
 	if newConfig != nil {
 		ClearGCLabels(labels, manifest.Config.Digest)
-		labels["containerd.io/gc.ref.content.config"] = newConfig.Digest.String()
 		manifest.Config = *newConfig
 		modified = true
 	}
 
 	if modified {
+		// Set the references from the final descriptors. A descriptor that
+		// was not converted may share its digest with a layer or config that
+		// was, whose references were cleared.
+		labels["containerd.io/gc.ref.content.config"] = manifest.Config.Digest.String()
+		for i, l := range manifest.Layers {
+			labels[fmt.Sprintf("containerd.io/gc.ref.content.l.%d", i)] = l.Digest.String()
+		}
+		if layersModified {
+			// A snapshot reference on the manifest is for the layers it
+			// had. The new manifest gets its own when it is unpacked.
+			for k := range labels {
+				if strings.HasPrefix(k, "containerd.io/gc.ref.snapshot.") {
+					delete(labels, k)
+				}
+			}
+		}
 		newDesc, err := WriteJSON(ctx, cs, &manifest, desc, labels)
 		if err != nil {
 			return nil, err

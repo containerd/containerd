@@ -33,10 +33,10 @@ import (
 	"github.com/containerd/containerd/v2/core/transfer"
 	"github.com/containerd/containerd/v2/core/transfer/image"
 	"github.com/containerd/containerd/v2/core/transfer/registry"
+	"github.com/containerd/containerd/v2/defaults"
 	"github.com/containerd/containerd/v2/pkg/progress"
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
-	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/urfave/cli/v3"
 )
@@ -227,11 +227,15 @@ command. As part of this process, we do the following:
 				return err
 			}
 			if cmd.Bool("print-chainid") {
-				diffIDs, err := i.RootFS(ctx)
+				snapshotter := cmd.String("snapshotter")
+				if snapshotter == "" {
+					snapshotter = defaults.DefaultSnapshotter
+				}
+				m := i.Metadata()
+				chainID, err := m.RootFSSnapshot(ctx, i.ContentStore(), i.Platform(), snapshotter)
 				if err != nil {
 					return err
 				}
-				chainID := identity.ChainID(diffIDs).String()
 				fmt.Printf("image chain ID: %s\n", chainID)
 			}
 		}

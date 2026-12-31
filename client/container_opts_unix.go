@@ -31,7 +31,6 @@ import (
 
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
-	"github.com/opencontainers/image-spec/identity"
 	"github.com/opencontainers/runtime-spec/specs-go"
 )
 
@@ -63,13 +62,18 @@ func WithUserNSRemappedSnapshotView(id string, i Image, uidmaps, gidmaps []specs
 
 func withRemappedSnapshotBase(id string, i Image, uidmaps, gidmaps []specs.LinuxIDMapping, readonly bool) NewContainerOpts {
 	return func(ctx context.Context, client *Client, c *containers.Container) error {
-		diffIDs, err := i.(*image).i.RootFS(ctx, client.ContentStore(), client.platform)
+		var err error
+		c.Snapshotter, err = client.resolveSnapshotterName(ctx, c.Snapshotter)
+		if err != nil {
+			return err
+		}
+		parent, err := i.(*image).i.RootFSSnapshot(ctx, client.ContentStore(), client.platform, c.Snapshotter)
 		if err != nil {
 			return err
 		}
 
 		rsn := remappedSnapshot{
-			Parent: identity.ChainID(diffIDs).String(),
+			Parent: parent,
 			IDMap:  userns.IDMap{UidMap: uidmaps, GidMap: gidmaps},
 		}
 		usernsID, err := rsn.ID()
@@ -78,10 +82,6 @@ func withRemappedSnapshotBase(id string, i Image, uidmaps, gidmaps []specs.Linux
 		}
 		ctx = log.WithLogger(ctx, log.G(ctx).WithFields(log.Fields{"snapshot": usernsID, "parent": rsn.Parent}))
 
-		c.Snapshotter, err = client.resolveSnapshotterName(ctx, c.Snapshotter)
-		if err != nil {
-			return err
-		}
 		snapshotter, err := client.getSnapshotter(ctx, c.Snapshotter)
 		if err != nil {
 			return err

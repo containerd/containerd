@@ -51,6 +51,7 @@ import (
 	"github.com/containerd/containerd/v2/internal/cri/annotations"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	crilabels "github.com/containerd/containerd/v2/internal/cri/labels"
+	imagestore "github.com/containerd/containerd/v2/internal/cri/store/image"
 	"github.com/containerd/containerd/v2/internal/cri/util"
 	"github.com/containerd/containerd/v2/internal/netpolicy"
 	snpkg "github.com/containerd/containerd/v2/pkg/snapshotters"
@@ -222,11 +223,10 @@ func (c *CRIImageService) PullImage(ctx context.Context, name string, credential
 
 	span.AddEvent("Pull and unpack image complete")
 
-	configDesc, err := image.Config(ctx)
+	imageID, err := imagestore.ID(ctx, image.ContentStore(), image.Metadata(), image.Platform())
 	if err != nil {
-		return "", fmt.Errorf("get image config descriptor: %w", err)
+		return "", fmt.Errorf("get image id: %w", err)
 	}
-	imageID := configDesc.Digest.String()
 	span.SetAttributes(tracing.Attribute("image.id", imageID))
 
 	repoDigest, repoTag := util.GetRepoDigestAndTag(namedRef, image.Target().Digest)
@@ -556,11 +556,10 @@ func (c *CRIImageService) UpdateImage(ctx context.Context, r string) error {
 		if labels[key] != value {
 			// Make sure the image has the image id as its unique
 			// identifier that references the image in its lifetime.
-			configDesc, err := img.Config(ctx)
+			id, err := imagestore.ID(ctx, img.ContentStore(), img.Metadata(), img.Platform())
 			if err != nil {
 				return fmt.Errorf("get image id: %w", err)
 			}
-			id := configDesc.Digest.String()
 			if err := c.createOrUpdateImageReference(ctx, id, img.Target(), criLabels); err != nil {
 				return fmt.Errorf("create image id reference %q: %w", id, err)
 			}

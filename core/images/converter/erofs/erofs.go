@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 
@@ -86,6 +87,12 @@ func LayerConvertFunc(opts ...ConvertOpt) converter.ConvertFunc {
 		}
 
 		if !images.IsLayerType(desc.MediaType) || erofsutils.IsErofsMediaType(desc.MediaType) {
+			return nil, nil
+		}
+
+		// EROFS chunk-index and device layers are not filesystem images,
+		// and a later layer addresses a device's bytes by offset.
+		if desc.MediaType == images.MediaTypeErofsChunkIndex || desc.Annotations[images.AnnotationErofsRole] == images.ErofsRoleDevice {
 			return nil, nil
 		}
 
@@ -174,6 +181,13 @@ func LayerConvertFunc(opts ...ConvertOpt) converter.ConvertFunc {
 		newDesc.MediaType = mediaType
 		newDesc.Digest = w.Digest()
 		newDesc.Size = cInfo.Size
+		// An uncompressed-digest annotation describes the source layer. Left
+		// on the converted layer it would be taken as the digest of the
+		// EROFS blob, which unpacking then fails to verify.
+		if _, ok := desc.Annotations[images.AnnotationErofsUncompressedDigest]; ok {
+			newDesc.Annotations = maps.Clone(desc.Annotations)
+			delete(newDesc.Annotations, images.AnnotationErofsUncompressedDigest)
+		}
 		return &newDesc, nil
 	}
 }

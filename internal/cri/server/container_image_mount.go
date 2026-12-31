@@ -30,7 +30,6 @@ import (
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
 	"github.com/containerd/platforms"
-	"github.com/opencontainers/image-spec/identity"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 	crierrors "k8s.io/cri-api/pkg/errors"
@@ -125,11 +124,11 @@ func (c *criService) mutateImageMount(
 			return fmt.Errorf("failed to unpack image volume: %w", err)
 		}
 
-		diffIDs, err := imageForMount.RootFS(ctx)
+		m := imageForMount.Metadata()
+		chainID, err := m.RootFSSnapshot(ctx, imageForMount.ContentStore(), imageForMount.Platform(), snapshotter)
 		if err != nil {
-			return fmt.Errorf("failed to get diff IDs for image volume %q: %w", ref, err)
+			return fmt.Errorf("failed to get snapshot for image volume %q: %w", ref, err)
 		}
-		chainID := identity.ChainID(diffIDs).String()
 
 		// Get snapshot options with user namespace idmap labels if needed
 		snapshotOpts, err := c.getImageVolumeSnapshotOpts(ctx, extraMount)

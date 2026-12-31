@@ -349,6 +349,98 @@ In other words, the EROFS differ can only be used with the EROFS snapshotter;
 otherwise, it will skip to the next differ.  The EROFS snapshotter can work
 with or without the EROFS differ.
 
+## EROFS Image Layer Format Specification
+
+The EROFS differ and snapshotter support images that follow the [EROFS image
+layer format specification](https://github.com/erofs/erofs-image-spec), which
+distributes EROFS filesystem images as layers instead of tar archives. The
+`org.erofs.role` layer annotation sets how a layer is composed:
+
+- A layer with no role or the `overlay-lower` role is mounted as a regular
+  overlayfs `lowerdir`, as described above.
+- A `device` layer is a data device that the EROFS layer after it addresses
+  through EROFS multi-device addressing. It may use any media type, such as
+  `application/octet-stream`.
+- An `overlay-data` layer is an EROFS image whose files the layer after it
+  references through overlayfs metacopy redirects. It is supplied to the
+  overlay mount as a data-only lower, using the `::` lowerdir separator and
+  `metacopy=on`.
+
+Device and overlay-data layers get no snapshot of their own. They are applied
+into the snapshot of the next layer that is not a device, overlay-data, or
+chunk-index layer, before that layer, and stored next to its `layer.erofs`.
+
+A device layer is attached to the mount of the next EROFS layer that is not a
+device layer, which is either an overlay-data layer or the layer whose
+snapshot holds them. Files are numbered in manifest order:
+
+```
+  layer.erofs            the EROFS layer the others are composed into
+  device-0.blob          devices attached to layer.erofs
+  data-0.erofs           overlay-data layers
+  data-0-device-0.blob   devices attached to data-0.erofs
+  data-0-device-1.blob
+  data-1.erofs
+```
+
+Devices are numbered, and formatted for dm-verity, like the data devices of
+[tar index mode](#tar-index-mode). A layer stored with device or overlay-data
+layers is left out of a merged fsmeta.
+
+Data-only lowers need the overlayfs option `metacopy=on`. A layer stored with
+overlay-data layers therefore cannot be mounted when `ovl_mount_options` sets
+`redirect_dir` to anything other than `on`, sets `nfs_export=on` or
+`metacopy=off`, or includes `userxattr`.
+
+A standalone `application/vnd.erofs.chunk-index.v1` layer gets no snapshot,
+is never applied and takes no part in snapshot names, but its blob is still
+fetched. A layer with that media type and the `device` role is a device like
+any other.
+
+An image uses the specification if any of its layers has the
+`application/vnd.erofs` media type, with or without `+zstd`, the chunk-index
+media type, or an `org.erofs.role` annotation. Such an image is identified by
+its manifest alone, and the image configuration's `rootfs.diff_ids` are not
+read:
+
+- Each snapshot is named after the digest of lines that list the snapshot
+  below it and every layer applied into it, in manifest order:
+
+  ```
+  parent <name of the snapshot below, omitted for the first snapshot>
+  <role> <media type> <digest>      (each device and overlay-data layer)
+  layer <media type> <digest>
+  ```
+
+  A layer with an `org.erofs.uncompressed-digest` annotation is listed with
+  its media type without the `+gzip` or `+zstd` suffix and the annotation,
+  which the differ verifies when it applies the layer. Any other layer is
+  listed with its media type and blob digest, which the content store
+  verifies. So a zstd-compressed layer that declares its uncompressed digest
+  shares a snapshot with the same raw layer, and a blob used as a device
+  never shares a snapshot with the same blob used as a regular layer.
+- Since two manifests that share a configuration can have different layers,
+  each manifest is unpacked, and the manifest, not the configuration, holds
+  the `containerd.io/gc.ref.snapshot.<snapshotter>` label that keeps its
+  snapshots. `images.Image.RootFSSnapshot` finds the snapshot through that
+  label.
+- The unpacker does not label these snapshots with
+  `containerd.io/snapshot/diff-id`, so they are not served from the
+  [layer content cache](#layer-content-cache), which is keyed by DiffID.
+- The CRI image ID is the digest of the manifest selected for the platform.
+
+Any other image, such as an OCI image of tar layers or one of containerd's own
+`application/vnd.erofs.layer.v1` layers, is handled as before: its snapshots
+are named after the ChainIDs of the `rootfs.diff_ids` of its configuration,
+one for every layer, its configuration holds the snapshot label, and the CRI
+image ID is the digest of its configuration.
+
+An image is also rejected before it is unpacked if it breaks the ordering rules
+of the specification: its last layer must be an EROFS layer with no role or the
+`overlay-lower` role, a standalone chunk-index layer must not be its first
+layer, and a layer that device or overlay-data layers are composed into must be
+an EROFS layer. An unknown role is rejected as well.
+
 ## Tar Index Mode
 
 The EROFS differ also supports a "tar index" mode. Instead of building one

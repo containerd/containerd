@@ -31,7 +31,6 @@ import (
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/sys"
 	"github.com/containerd/errdefs"
-	"github.com/opencontainers/image-spec/identity"
 	"github.com/opencontainers/selinux/go-selinux"
 	"github.com/stretchr/testify/require"
 	criruntime "k8s.io/cri-api/pkg/apis/runtime/v1"
@@ -337,10 +336,10 @@ func TestImageVolumeSetupIfContainerdRestarts(t *testing.T) {
 	img, err := containerdClient.GetImage(ctx, alpineImage)
 	require.NoError(t, err)
 
-	diffIDs, err := img.RootFS(ctx)
+	m := img.Metadata()
+	alpineImageChainID, err := m.RootFSSnapshot(ctx, img.ContentStore(), img.Platform(), "overlayfs")
 	require.NoError(t, err)
 
-	alpineImageChainID := identity.ChainID(diffIDs).String()
 	alpineImageTarget := img.Target().Digest.Encoded()
 
 	snSrv := containerdClient.SnapshotService("overlayfs")

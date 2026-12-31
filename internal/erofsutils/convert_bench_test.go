@@ -428,6 +428,20 @@ func TestLayerDevices(t *testing.T) {
 	require.NoError(t, os.Mkdir(erofsutils.DevicePath(dir, 1), 0755))
 	_, err = erofsutils.LayerDevices(dir)
 	require.Error(t, err)
+
+	// Overlay-data layers are numbered separately from data devices.
+	require.NoError(t, os.WriteFile(erofsutils.DataPath(dir, 0), []byte("x"), 0644))
+	data, err := erofsutils.LayerData(dir)
+	require.NoError(t, err)
+	require.Equal(t, []string{erofsutils.DataPath(dir, 0)}, data)
+
+	require.NoError(t, os.WriteFile(erofsutils.DataDevicePath(dir, 0, 0), []byte("x"), 0644))
+	devices, err = erofsutils.DataDevices(dir, 0)
+	require.NoError(t, err)
+	require.Equal(t, []string{erofsutils.DataDevicePath(dir, 0, 0)}, devices)
+	devices, err = erofsutils.DataDevices(dir, 1)
+	require.NoError(t, err)
+	require.Empty(t, devices)
 }
 
 // checkSuperblock asserts that the file at path contains the EROFS superblock

@@ -28,7 +28,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/opencontainers/image-spec/identity"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
@@ -89,10 +88,11 @@ func TestMountAtRuntime(t *testing.T) {
 	require.NoError(t, err)
 
 	snapshotter := client.SnapshotService(defaults.DefaultSnapshotter)
-	diffIDs, err := img.RootFS(ctx)
+	meta := img.Metadata()
+	chainID, err := meta.RootFSSnapshot(ctx, img.ContentStore(), img.Platform(), defaults.DefaultSnapshotter)
 	require.NoError(t, err)
 
-	mnt, err := snapshotter.View(ctx, id1, identity.ChainID(diffIDs).String())
+	mnt, err := snapshotter.View(ctx, id1, chainID)
 	require.NoError(t, err)
 	if len(mnt) > 1 {
 		t.Skipf("Test can only be run with single mount")
