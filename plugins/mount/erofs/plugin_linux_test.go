@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/moby/sys/userns"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -38,6 +39,9 @@ import (
 // TestFsmountLoopDevice tests fsmount with loop device
 func TestFsmountLoopDevice(t *testing.T) {
 	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("loop devices are not available in a user namespace")
+	}
 
 	if !snapshotserofs.FindErofs() {
 		t.Skip("erofs kernel support not available")
@@ -106,6 +110,9 @@ func TestFsmountLoopDevice(t *testing.T) {
 // fsmount API succeeds.
 func TestMountOptionsPageSizeLimit(t *testing.T) {
 	testutil.RequiresRoot(t)
+	if userns.RunningInUserNS() {
+		t.Skip("loop devices are not available in a user namespace")
+	}
 
 	if !snapshotserofs.FindErofs() {
 		t.Skip("erofs kernel support not available")

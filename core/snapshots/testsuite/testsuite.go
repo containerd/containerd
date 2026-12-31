@@ -43,43 +43,65 @@ import (
 // SnapshotterFunc is used in SnapshotterSuite
 type SnapshotterFunc func(ctx context.Context, root string) (snapshots.Snapshotter, func() error, error)
 
+// SuiteOpt is an option for SnapshotterSuite.
+type SuiteOpt func(*suiteConfig)
+
+type suiteConfig struct {
+	mountManagerOpts []manager.Opt
+}
+
+// WithMountManagerOpts adds options to the mount manager that mounts the
+// snapshots in the tests, e.g., to register the mount handlers that mount
+// them in a running containerd.
+func WithMountManagerOpts(opts ...manager.Opt) SuiteOpt {
+	return func(c *suiteConfig) {
+		c.mountManagerOpts = append(c.mountManagerOpts, opts...)
+	}
+}
+
 // SnapshotterSuite runs a test suite on the snapshotter given a factory function.
-func SnapshotterSuite(t *testing.T, name string, snapshotterFn SnapshotterFunc) {
+func SnapshotterSuite(t *testing.T, name string, snapshotterFn SnapshotterFunc, opts ...SuiteOpt) {
 	restoreMask := clearMask()
 	defer restoreMask()
 
-	t.Run("Basic", makeTest(name, snapshotterFn, checkSnapshotterBasic))
-	t.Run("StatActive", makeTest(name, snapshotterFn, checkSnapshotterStatActive))
-	t.Run("StatComitted", makeTest(name, snapshotterFn, checkSnapshotterStatCommitted))
-	t.Run("TransitivityTest", makeTest(name, snapshotterFn, checkSnapshotterTransitivity))
-	t.Run("PreareViewFailingtest", makeTest(name, snapshotterFn, checkSnapshotterPrepareView))
-	t.Run("Update", makeTest(name, snapshotterFn, checkUpdate))
-	t.Run("Remove", makeTest(name, snapshotterFn, checkRemove))
-	t.Run("Walk", makeTest(name, snapshotterFn, checkWalk))
+	var config suiteConfig
+	for _, o := range opts {
+		o(&config)
+	}
 
-	t.Run("LayerFileupdate", makeTest(name, snapshotterFn, checkLayerFileUpdate))
-	t.Run("RemoveDirectoryInLowerLayer", makeTest(name, snapshotterFn, checkRemoveDirectoryInLowerLayer))
-	t.Run("Chown", makeTest(name, snapshotterFn, checkChown))
-	t.Run("DirectoryPermissionOnCommit", makeTest(name, snapshotterFn, checkDirectoryPermissionOnCommit))
-	t.Run("RemoveIntermediateSnapshot", makeTest(name, snapshotterFn, checkRemoveIntermediateSnapshot))
-	t.Run("DeletedFilesInChildSnapshot", makeTest(name, snapshotterFn, checkDeletedFilesInChildSnapshot))
-	t.Run("MoveFileFromLowerLayer", makeTest(name, snapshotterFn, checkFileFromLowerLayer))
+	t.Run("Basic", makeTest(name, snapshotterFn, checkSnapshotterBasic, config))
+	t.Run("StatActive", makeTest(name, snapshotterFn, checkSnapshotterStatActive, config))
+	t.Run("StatComitted", makeTest(name, snapshotterFn, checkSnapshotterStatCommitted, config))
+	t.Run("TransitivityTest", makeTest(name, snapshotterFn, checkSnapshotterTransitivity, config))
+	t.Run("PreareViewFailingtest", makeTest(name, snapshotterFn, checkSnapshotterPrepareView, config))
+	t.Run("Update", makeTest(name, snapshotterFn, checkUpdate, config))
+	t.Run("Remove", makeTest(name, snapshotterFn, checkRemove, config))
+	t.Run("Walk", makeTest(name, snapshotterFn, checkWalk, config))
 
-	t.Run("ViewReadonly", makeTest(name, snapshotterFn, checkSnapshotterViewReadonly))
+	t.Run("LayerFileupdate", makeTest(name, snapshotterFn, checkLayerFileUpdate, config))
+	t.Run("RemoveDirectoryInLowerLayer", makeTest(name, snapshotterFn, checkRemoveDirectoryInLowerLayer, config))
+	t.Run("Chown", makeTest(name, snapshotterFn, checkChown, config))
+	t.Run("DirectoryPermissionOnCommit", makeTest(name, snapshotterFn, checkDirectoryPermissionOnCommit, config))
+	t.Run("RemoveIntermediateSnapshot", makeTest(name, snapshotterFn, checkRemoveIntermediateSnapshot, config))
+	t.Run("DeletedFilesInChildSnapshot", makeTest(name, snapshotterFn, checkDeletedFilesInChildSnapshot, config))
+	t.Run("MoveFileFromLowerLayer", makeTest(name, snapshotterFn, checkFileFromLowerLayer, config))
 
-	t.Run("StatInWalk", makeTest(name, snapshotterFn, checkStatInWalk))
-	t.Run("CloseTwice", makeTest(name, snapshotterFn, closeTwice))
-	t.Run("RootPermission", makeTest(name, snapshotterFn, checkRootPermission))
+	t.Run("ViewReadonly", makeTest(name, snapshotterFn, checkSnapshotterViewReadonly, config))
+
+	t.Run("StatInWalk", makeTest(name, snapshotterFn, checkStatInWalk, config))
+	t.Run("CloseTwice", makeTest(name, snapshotterFn, closeTwice, config))
+	t.Run("RootPermission", makeTest(name, snapshotterFn, checkRootPermission, config))
 
 	// Different snapshotters behave slightly differently in the tests below.
-	t.Run("Rename", makeTest(name, snapshotterFn, checkRename(name)))
-	t.Run("128LayersMount", makeTest(name, snapshotterFn, check128LayersMount(name)))
+	t.Run("Rename", makeTest(name, snapshotterFn, checkRename(name), config))
+	t.Run("128LayersMount", makeTest(name, snapshotterFn, check128LayersMount(name), config))
 }
 
 func makeTest(
 	snapshotter string,
 	snapshotterFn func(ctx context.Context, root string) (snapshots.Snapshotter, func() error, error),
 	fn func(ctx context.Context, t *testing.T, snapshotter snapshots.Snapshotter, work string),
+	config suiteConfig,
 ) func(t *testing.T) {
 	return func(t *testing.T) {
 		t.Parallel()
@@ -98,7 +120,7 @@ func makeTest(
 		}
 		defer os.RemoveAll(tmpDir)
 
-		ctx = withMountManager(ctx, t, manager.WithAllowedRoot(tmpDir))
+		ctx = withMountManager(ctx, t, append([]manager.Opt{manager.WithAllowedRoot(tmpDir)}, config.mountManagerOpts...)...)
 
 		root := filepath.Join(tmpDir, "root")
 		if err := os.MkdirAll(root, 0777); err != nil {

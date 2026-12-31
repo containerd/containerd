@@ -136,12 +136,10 @@ USERNS_SKIP_PACKAGES := \
 	${PKG}/contrib/apparmor \
 	${PKG}/internal/dmverity \
 	${PKG}/internal/oom \
-	${PKG}/plugins/mount/erofs \
 	${PKG}/plugins/snapshots/blockfile \
 	${PKG}/plugins/snapshots/btrfs \
 	${PKG}/plugins/snapshots/devmapper \
-	${PKG}/plugins/snapshots/devmapper/dmsetup \
-	${PKG}/plugins/snapshots/erofs
+	${PKG}/plugins/snapshots/devmapper/dmsetup
 
 USERNS_TEST_REQUIRES_ROOT_PACKAGES = $(filter-out ${USERNS_SKIP_PACKAGES},${TEST_REQUIRES_ROOT_PACKAGES})
 
