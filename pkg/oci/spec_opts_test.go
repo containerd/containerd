@@ -714,6 +714,21 @@ func getShmSize(opts []string) (string, error) {
 	return parts[1], nil
 }
 
+func TestWithoutMountsEquivalentDestinations(t *testing.T) {
+	keep := specs.Mount{Destination: "/data2"}
+	for _, tc := range []struct{ mount, remove string }{
+		{"/data", "/data/"},
+		{"/data/", "/data/"},
+		{"/data/", "/data"},
+		{"/data", "/data/."},
+	} {
+		s := Spec{Mounts: []specs.Mount{{Destination: tc.mount}, keep}}
+		err := WithoutMounts(tc.remove)(t.Context(), nil, nil, &s)
+		require.NoError(t, err)
+		assert.Equal(t, []specs.Mount{keep}, s.Mounts, "mount %q, remove %q", tc.mount, tc.remove)
+	}
+}
+
 func TestWithoutMounts(t *testing.T) {
 	t.Parallel()
 	var s Spec
