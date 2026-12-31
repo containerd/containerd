@@ -26,12 +26,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/containerd/errdefs"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
 	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/internal/cri/util"
+	"github.com/containerd/containerd/v2/pkg/cap"
 	"github.com/containerd/containerd/v2/pkg/oci"
 )
 
@@ -248,6 +250,68 @@ func WithoutAmbientCaps(_ context.Context, _ oci.Client, c *containers.Container
 	}
 	s.Process.Capabilities.Ambient = nil
 	return nil
+}
+
+// WithAmbientCapabilities grants only the ambient capabilities explicitly requested
+// through CRI. It runs after ordinary and privileged capability configuration.
+// As with ordinary capabilities, drop ALL resets the defaults before additions,
+// while an individual drop takes precedence over an addition.
+func WithAmbientCapabilities(sc *runtime.LinuxContainerSecurityContext, allCaps []string) oci.SpecOpts {
+	capabilities := sc.GetCapabilities()
+	if capabilities == nil {
+		return WithoutAmbientCaps
+	}
+
+	var opts []oci.SpecOpts
+	opts = append(opts, WithoutAmbientCaps)
+	// Add/drop all capabilities if "all" is specified, so that
+	// following individual add/drop could still work. E.g.
+	// AddAmbientCapabilities: []string{"ALL"}, DropCapabilities: []string{"CHOWN"}
+	// will be all ambient capabilities without `CAP_CHOWN`.
+	if util.InStringSlice(capabilities.GetAddAmbientCapabilities(), "ALL") {
+		opts = append(opts, oci.WithAddedAmbientCapabilities(allCaps))
+	}
+	if util.InStringSlice(capabilities.GetDropCapabilities(), "ALL") {
+		opts = append(opts, WithoutAmbientCaps)
+	}
+
+	var caps []string
+	for _, c := range capabilities.GetAddAmbientCapabilities() {
+		name := strings.ToUpper(c)
+		if name == "ALL" {
+			continue
+		}
+		// Capabilities in CRI don't have the `CAP_` prefix.
+		name = "CAP_" + name
+		if !slices.Contains(cap.Known(), name) {
+			return func(_ context.Context, _ oci.Client, _ *containers.Container, _ *runtimespec.Spec) error {
+				return fmt.Errorf("invalid ambient capability %q: %w", name, errdefs.ErrInvalidArgument)
+			}
+		}
+		caps = append(caps, name)
+	}
+	opts = append(opts, oci.WithAddedAmbientCapabilities(caps))
+
+	caps = []string{}
+	for _, c := range capabilities.GetDropCapabilities() {
+		if strings.ToUpper(c) == "ALL" {
+			continue
+		}
+		caps = append(caps, "CAP_"+strings.ToUpper(c))
+	}
+	opts = append(opts, oci.WithDroppedAmbientCapabilities(caps))
+	opts = append(opts, withAmbientCapabilitySets)
+	return oci.Compose(opts...)
+}
+
+// withAmbientCapabilitySets grants the final ambient set in the prerequisite
+// sets, preserving existing ordinary and inheritable capabilities.
+func withAmbientCapabilitySets(ctx context.Context, client oci.Client, c *containers.Container, s *runtimespec.Spec) error {
+	ambient := s.Process.Capabilities.Ambient
+	return oci.Compose(
+		oci.WithAddedCapabilities(ambient),
+		oci.WithAddedInheritableCapabilities(ambient),
+	)(ctx, client, c, s)
 }
 
 // WithSelinuxLabels sets the mount and process labels
