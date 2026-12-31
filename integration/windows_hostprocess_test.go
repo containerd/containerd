@@ -46,6 +46,9 @@ var (
 
 // Tests to verify the Windows HostProcess
 func TestWindowsHostProcess(t *testing.T) {
+	if *hyperV {
+		t.Skip("HostProcess containers can't run with Hyper-V isolation")
+	}
 	pauseImage := images.Get(images.Pause)
 	EnsureImageExists(t, pauseImage)
 

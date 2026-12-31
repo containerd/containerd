@@ -74,6 +74,7 @@ var runtimeType = flag.String("runtime-type", "", "The OCI runtime type of the d
 var sandboxShim = flag.String("sandbox-shim", "", "The shim that runs the sandboxes of the tests that start their own containerd. They use the pause container if it is empty.")
 var containerdBin = flag.String("containerd-bin", "containerd", "The containerd binary name. The name is used to restart containerd during test.")
 var buildDir = flag.String("build-dir", "", "Build output directory for containerd binaries")
+var hyperV = flag.Bool("hyperv", false, "Whether containerd runs Windows containers with Hyper-V isolation.")
 
 func runtimeHandlerIsRunsc() bool {
 	if *runtimeType == "io.containerd.runsc.v1" {
