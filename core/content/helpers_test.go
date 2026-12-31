@@ -660,3 +660,63 @@ func TestReadBlob_WithDescriptorData(t *testing.T) {
 		})
 	}
 }
+
+type preconditionAbortFakeWriter struct {
+	*fakeWriter
+	abortEnabled bool
+	truncated    bool
+}
+
+func (w *preconditionAbortFakeWriter) AbortOnFailedPrecondition() {
+	w.abortEnabled = true
+}
+
+func (w *preconditionAbortFakeWriter) Truncate(size int64) error {
+	w.truncated = true
+	return w.fakeWriter.Truncate(size)
+}
+
+type staticIngester struct {
+	writer Writer
+}
+
+func (s *staticIngester) Writer(ctx context.Context, opts ...WriterOpt) (Writer, error) {
+	return s.writer, nil
+}
+
+func TestWriteBlobOptsInToAbortOnFailedPrecondition(t *testing.T) {
+	data := []byte("hello")
+	desc := ocispec.Descriptor{
+		Digest: digest.FromBytes(data),
+		Size:   int64(len(data)),
+	}
+	fw := &preconditionAbortFakeWriter{
+		fakeWriter: &fakeWriter{
+			Buffer: &bytes.Buffer{},
+		},
+	}
+
+	err := WriteBlob(context.Background(), &staticIngester{writer: fw}, "test-ref", bytes.NewReader(data), desc)
+	assert.NoError(t, err)
+	assert.True(t, fw.abortEnabled)
+	assert.False(t, fw.truncated)
+}
+
+func TestWriteBlobTruncatesOnOversizedInput(t *testing.T) {
+	data := []byte("hello world")
+	desc := ocispec.Descriptor{
+		Digest: digest.FromBytes(data[:5]),
+		Size:   5,
+	}
+	fw := &preconditionAbortFakeWriter{
+		fakeWriter: &fakeWriter{
+			Buffer: &bytes.Buffer{},
+		},
+	}
+
+	err := WriteBlob(context.Background(), &staticIngester{writer: fw}, "test-ref", bytes.NewReader(data), desc)
+	assert.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+	assert.True(t, fw.abortEnabled)
+	assert.True(t, fw.truncated)
+	assert.Equal(t, 0, fw.Buffer.Len())
+}

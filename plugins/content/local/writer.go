@@ -44,7 +44,8 @@ type writer struct {
 	startedAt time.Time
 	updatedAt time.Time
 
-	deferFinalize bool
+	deferFinalize       bool
+	abortOnPrecondition bool
 }
 
 func (w *writer) Status() (content.Status, error) {
@@ -109,6 +110,11 @@ func (w *writer) Commit(ctx context.Context, size int64, expected digest.Digest,
 	}
 
 	if size > 0 && size != fi.Size() {
+		if w.abortOnPrecondition {
+			if err := os.RemoveAll(w.path); err != nil {
+				log.G(ctx).WithField("ref", w.ref).WithField("path", w.path).Error("failed to remove ingest directory")
+			}
+		}
 		return fmt.Errorf("unexpected commit size %d, expected %d: %w", fi.Size(), size, errdefs.ErrFailedPrecondition)
 	}
 
@@ -132,6 +138,11 @@ func (w *writer) Commit(ctx context.Context, size int64, expected digest.Digest,
 		}
 	}
 	if expected != "" && expected != dgst {
+		if w.abortOnPrecondition {
+			if err := os.RemoveAll(w.path); err != nil {
+				log.G(ctx).WithField("ref", w.ref).WithField("path", w.path).Error("failed to remove ingest directory")
+			}
+		}
 		return fmt.Errorf("unexpected commit digest %s, expected %s: %w", dgst, expected, errdefs.ErrFailedPrecondition)
 	}
 
@@ -191,6 +202,12 @@ func (w *writer) Commit(ctx context.Context, size int64, expected digest.Digest,
 // FinalizeBlob call on the store.
 func (w *writer) DeferFinalize() {
 	w.deferFinalize = true
+}
+
+// AbortOnFailedPrecondition makes Commit remove the ingest directory when
+// size or digest validation fails, while still holding the ref lock.
+func (w *writer) AbortOnFailedPrecondition() {
+	w.abortOnPrecondition = true
 }
 
 // Close the writer, flushing any unwritten data and leaving the progress in

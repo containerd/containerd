@@ -35,6 +35,7 @@ import (
 
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/metadata/boltutil"
+	"github.com/containerd/containerd/v2/internal/cleanup"
 	"github.com/containerd/containerd/v2/pkg/filters"
 	"github.com/containerd/containerd/v2/pkg/labels"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
@@ -437,7 +438,14 @@ func (cs *contentStore) Writer(ctx context.Context, opts ...content.WriterOpt) (
 
 		brefb := bkt.Get(bucketKeyRef)
 		if brefb == nil {
-			sid, err := bkt.NextSequence()
+			ibkt := getIngestsBucket(tx, ns)
+			if ibkt.Sequence() == 0 {
+				// Reserve sequence 1, which legacy per-ref ingest buckets used.
+				if err := ibkt.SetSequence(1); err != nil {
+					return err
+				}
+			}
+			sid, err := ibkt.NextSequence()
 			if err != nil {
 				return err
 			}
@@ -510,9 +518,19 @@ type namespacedWriter struct {
 
 	w content.Writer
 
-	bref    string
-	started time.Time
-	desc    ocispec.Descriptor
+	bref                string
+	started             time.Time
+	desc                ocispec.Descriptor
+	abortOnPrecondition bool
+}
+
+// AbortOnFailedPrecondition makes Commit discard this ingest generation when
+// size or digest validation fails.
+func (nw *namespacedWriter) AbortOnFailedPrecondition() {
+	nw.abortOnPrecondition = true
+	if a, ok := nw.w.(interface{ AbortOnFailedPrecondition() }); ok {
+		a.AbortOnFailedPrecondition()
+	}
 }
 
 func (nw *namespacedWriter) Close() error {
@@ -575,6 +593,11 @@ func (nw *namespacedWriter) createAndCopy(ctx context.Context, desc ocispec.Desc
 			return err
 		}
 	}
+	if nw.abortOnPrecondition {
+		if a, ok := w.(interface{ AbortOnFailedPrecondition() }); ok {
+			a.AbortOnFailedPrecondition()
+		}
+	}
 	nw.w = w
 
 	return nil
@@ -618,10 +641,27 @@ func (nw *namespacedWriter) Commit(ctx context.Context, size int64, expected dig
 		return fmt.Errorf("failed to perform sync: %w", err)
 	}
 
+	var (
+		failedPrecondition bool
+		abortBackend       bool
+	)
 	if err := update(ctx, nw.db, func(tx *bolt.Tx) error {
 		dgst, size, err := nw.commit(ctx, tx, size, expected, opts...)
 		if err != nil {
 			if !errdefs.IsAlreadyExists(err) {
+				if nw.abortOnPrecondition && errdefs.IsFailedPrecondition(err) {
+					var delErr error
+					abortBackend, delErr = nw.deleteIngestIfSameRef(ctx, tx)
+					if delErr != nil {
+						return delErr
+					}
+					if callerTx && abortBackend {
+						tx.OnCommit(func() { nw.abortBackendIngest(ctx) })
+					}
+					failedPrecondition = true
+					innerErr = err
+					return nil
+				}
 				return err
 			}
 			innerErr = err
@@ -645,6 +685,12 @@ func (nw *namespacedWriter) Commit(ctx context.Context, size int64, expected dig
 		return addContentLease(ctx, tx, dgst)
 	}); err != nil {
 		return err
+	}
+	if failedPrecondition {
+		if !callerTx && abortBackend {
+			nw.abortBackendIngest(ctx)
+		}
+		return innerErr
 	}
 	if finalize && !callerTx {
 		finalizeDgst = actualDgst
@@ -670,6 +716,45 @@ func (nw *namespacedWriter) Commit(ctx context.Context, size int64, expected dig
 // published blob. Their writers' DeferFinalize moves that work out of Commit.
 type blobFinalizer interface {
 	FinalizeBlob(ctx context.Context, dgst digest.Digest)
+}
+
+func (nw *namespacedWriter) deleteIngestIfSameRef(ctx context.Context, tx *bolt.Tx) (bool, error) {
+	ibkt := getIngestsBucket(tx, nw.namespace)
+	if ibkt == nil {
+		return false, nil
+	}
+	bkt := ibkt.Bucket([]byte(nw.ref))
+	if bkt == nil {
+		return false, nil
+	}
+	// Only delete this ingest generation so a delayed cleanup cannot
+	// remove a newer ingest created under the same ref.
+	if string(bkt.Get(bucketKeyRef)) != nw.bref {
+		return false, nil
+	}
+	expected := string(bkt.Get(bucketKeyExpected))
+	if err := ibkt.DeleteBucket([]byte(nw.ref)); err != nil && err != errbolt.ErrBucketNotFound {
+		return false, err
+	}
+	if err := removeIngestLease(ctx, tx, nw.ref); err != nil {
+		return false, err
+	}
+	// Abort non-shared backend ingests and any private backend ingest a shared
+	// writer acquired through createAndCopy; nw.bref comes from the namespace
+	// ingests bucket sequence so replacement writers cannot reuse it.
+	return expected == "" || nw.w != nil, nil
+}
+
+func (nw *namespacedWriter) abortBackendIngest(ctx context.Context) {
+	im, ok := nw.provider.(content.IngestManager)
+	if !ok {
+		return
+	}
+	cleanup.Do(ctx, func(ctx context.Context) {
+		if abortErr := im.Abort(ctx, nw.bref); abortErr != nil && !errdefs.IsNotFound(abortErr) {
+			log.G(ctx).WithError(abortErr).WithField("ref", nw.ref).Warn("failed to abort ingest")
+		}
+	})
 }
 
 func (nw *namespacedWriter) Sync() error {

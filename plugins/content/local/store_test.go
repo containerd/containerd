@@ -487,3 +487,94 @@ func TestWriterDeferFinalize(t *testing.T) {
 	// Finalizing an already finalized blob is a no-op.
 	s.FinalizeBlob(ctx, dgst)
 }
+
+func TestWriterAbortOnFailedPrecondition(t *testing.T) {
+	ctx := t.Context()
+	cs, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	good := []byte("expected-payload")
+	bad := []byte("corrupted-paylod")
+	expected := digest.FromBytes(good)
+
+	t.Run("digest mismatch removes ingest under lock", func(t *testing.T) {
+		ref := "abort-digest-mismatch"
+		cw, err := cs.Writer(ctx, content.WithRef(ref), content.WithDescriptor(ocispec.Descriptor{
+			Size:   int64(len(good)),
+			Digest: expected,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cw.(*writer).AbortOnFailedPrecondition()
+
+		if _, err := cw.Write(bad); err != nil {
+			cw.Close()
+			t.Fatal(err)
+		}
+		if err := cw.Commit(ctx, int64(len(good)), expected); !errdefs.IsFailedPrecondition(err) {
+			t.Fatalf("expected ErrFailedPrecondition, got %v", err)
+		}
+
+		statuses, err := cs.ListStatuses(ctx, fmt.Sprintf("ref==%q", ref))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(statuses) != 0 {
+			t.Fatalf("expected ingest to be removed, got %+v", statuses)
+		}
+	})
+
+	t.Run("size mismatch removes ingest under lock", func(t *testing.T) {
+		ref := "abort-size-mismatch"
+		cw, err := cs.Writer(ctx, content.WithRef(ref))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cw.(*writer).AbortOnFailedPrecondition()
+
+		if _, err := cw.Write(bad); err != nil {
+			cw.Close()
+			t.Fatal(err)
+		}
+		if err := cw.Commit(ctx, int64(len(bad))+1, ""); !errdefs.IsFailedPrecondition(err) {
+			t.Fatalf("expected ErrFailedPrecondition, got %v", err)
+		}
+
+		statuses, err := cs.ListStatuses(ctx, fmt.Sprintf("ref==%q", ref))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(statuses) != 0 {
+			t.Fatalf("expected ingest to be removed, got %+v", statuses)
+		}
+	})
+
+	t.Run("default commit preserves ingest", func(t *testing.T) {
+		ref := "keep-on-mismatch"
+		cw, err := cs.Writer(ctx, content.WithRef(ref), content.WithDescriptor(ocispec.Descriptor{
+			Size:   int64(len(good)),
+			Digest: expected,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cw.Write(bad); err != nil {
+			cw.Close()
+			t.Fatal(err)
+		}
+		if err := cw.Commit(ctx, int64(len(good)), expected); !errdefs.IsFailedPrecondition(err) {
+			t.Fatalf("expected ErrFailedPrecondition, got %v", err)
+		}
+
+		statuses, err := cs.ListStatuses(ctx, fmt.Sprintf("ref==%q", ref))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(statuses) != 1 {
+			t.Fatalf("expected ingest to remain active, got %+v", statuses)
+		}
+	})
+}
