@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"sync/atomic"
 
 	transferapi "github.com/containerd/containerd/api/types/transfer"
@@ -74,6 +75,7 @@ func WriteByteStream(ctx context.Context, stream streaming.Stream) io.WriteClose
 }
 
 type writeByteStream struct {
+	writeMu   sync.Mutex // parallel Writes would spend the same credit
 	ctx       context.Context
 	stream    streaming.Stream
 	remaining atomic.Int32
@@ -81,6 +83,8 @@ type writeByteStream struct {
 }
 
 func (wbs *writeByteStream) Write(p []byte) (n int, err error) {
+	wbs.writeMu.Lock()
+	defer wbs.writeMu.Unlock()
 	for len(p) > 0 {
 		remaining := wbs.remaining.Load()
 		if remaining == 0 {
