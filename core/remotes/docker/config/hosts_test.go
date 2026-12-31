@@ -510,6 +510,37 @@ func TestHTTPFallback(t *testing.T) {
 	}
 }
 
+func TestParseHostConfigWithoutScheme(t *testing.T) {
+	tests := []struct {
+		server     string
+		wantScheme string
+		wantHost   string
+		wantPath   string
+	}{
+		{"http-mirror.registry", "https", "http-mirror.registry", "/v2"},
+		{"http-mirror.registry:5000", "https", "http-mirror.registry:5000", "/v2"},
+		{"https-mirror.registry/prefix", "https", "https-mirror.registry", "/prefix/v2"},
+		{"mirror.registry:5000", "https", "mirror.registry:5000", "/v2"},
+		{"[::1]:5000", "https", "[::1]:5000", "/v2"},
+		{"http://http-mirror.registry:5000", "http", "http-mirror.registry:5000", "/v2"},
+		{"https://https-mirror.registry", "https", "https-mirror.registry", "/v2"},
+		{"HTTP://mirror.registry:5000", "http", "mirror.registry:5000", "/v2"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.server, func(t *testing.T) {
+			got, err := parseHostConfig(tc.server, "", hostFileConfig{})
+			if err != nil {
+				t.Fatalf("parseHostConfig(%q) returned unexpected error: %v", tc.server, err)
+			}
+			if got.scheme != tc.wantScheme || got.host != tc.wantHost || got.path != tc.wantPath {
+				t.Fatalf("parseHostConfig(%q) = {scheme:%q host:%q path:%q}, want {scheme:%q host:%q path:%q}",
+					tc.server, got.scheme, got.host, got.path, tc.wantScheme, tc.wantHost, tc.wantPath)
+			}
+		})
+	}
+}
+
 func compareRegistryHost(j, k docker.RegistryHost) bool {
 	if j.Scheme != k.Scheme {
 		return false
