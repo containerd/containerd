@@ -22,6 +22,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 
 	"github.com/containerd/containerd/v2/pkg/archive/tartest"
 	"github.com/containerd/continuity/tarconv"
+	"github.com/containerd/errdefs"
 	goerofs "github.com/erofs/go-erofs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -377,6 +379,156 @@ func TestFSMountsOverlayWithEROFSDevices(t *testing.T) {
 	// Verify opaque: old.txt was in layer 1's opaquedir but hidden by opaque marker in layer 2
 	if _, err := v.Open("opaquedir/old.txt"); err == nil {
 		t.Error("opaquedir/old.txt should not exist (opaque directory)")
+	}
+}
+
+// TestFSMountsOverlayUnsupportedOptions checks which options fall back to a mount.
+func TestFSMountsOverlayUnsupportedOptions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("lowerdir ':' separator collides with Windows drive letters")
+	}
+	lower1, lower2, data := t.TempDir(), t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(lower2, "file"), []byte("content"), 0o644))
+	lowerdir := "lowerdir=" + lower1 + ":" + lower2
+
+	type testCase struct {
+		name        string
+		options     []string
+		unsupported bool
+	}
+	tests := []testCase{
+		{"plain", []string{lowerdir}, false},
+		{"uidmap ranges", []string{lowerdir, "uidmap=0:1000:1,1:2000:1"}, false},
+		{"gidmap ranges", []string{lowerdir, "gidmap=0:1000:1,1:2000:1"}, false},
+		{"features off", []string{lowerdir, "metacopy=off", "verity=off", "redirect_dir=nofollow"}, false},
+		{"data-only lower", []string{lowerdir + "::" + data}, true},
+		{"datadir", []string{lowerdir, "datadir+=" + data}, true},
+		{"appended lower", []string{"lowerdir+=" + lower1, "lowerdir+=" + lower2}, true},
+		{"metacopy", []string{lowerdir, "metacopy=on"}, true},
+		{"verity", []string{lowerdir, "verity=on"}, true},
+		{"redirect_dir on", []string{lowerdir, "redirect_dir=on"}, true},
+		{"redirect_dir off", []string{lowerdir, "redirect_dir=off"}, true},
+	}
+	if runtime.GOOS == "linux" {
+		// Commas and backslash escapes are Linux kernel mount-option syntax.
+		tests = append(tests,
+			testCase{"metacopy comma-joined", []string{lowerdir, "index=off,metacopy=on"}, true},
+			testCase{"lowerdir escaped comma", []string{lowerdir + "\\,x"}, true},
+			testCase{"lowerdir escaped colon", []string{lowerdir + "\\:x"}, true},
+		)
+	}
+	for _, tc := range tests {
+		for _, typ := range []string{"overlay", "format/overlay"} {
+			t.Run(tc.name+"/"+typ, func(t *testing.T) {
+				v, err := fsview.FSMounts([]mount.Mount{{Type: typ, Source: "overlay", Options: tc.options}})
+				if tc.unsupported {
+					assert.ErrorIs(t, err, errdefs.ErrNotImplemented)
+					assert.Nil(t, v)
+					return
+				}
+				require.NoError(t, err)
+				defer v.Close()
+				data, err := fs.ReadFile(v, "file")
+				require.NoError(t, err)
+				assert.Equal(t, "content", string(data))
+			})
+		}
+	}
+}
+
+// TestFSMountsOverlayUnconvertibleOptions checks which options fall back to a
+// mount and which return a plain error.
+// TestFSMountsOverlayUnsupportedUpper checks that an upper with overlay options
+// the view cannot handle requires a mount instead of being left out.
+func TestFSMountsOverlayUnsupportedUpper(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("lowerdir ':' separator collides with Windows drive letters")
+	}
+	upper1, upper2, lower := t.TempDir(), t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(upper1, "file"), []byte("upper"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(lower, "file"), []byte("lower"), 0o644))
+
+	v, err := fsview.FSMounts([]mount.Mount{
+		{Type: "overlay", Source: "overlay", Options: []string{"lowerdir=" + upper1 + ":" + upper2, "metacopy=on"}},
+		{Type: "format/overlay", Source: "overlay", Options: []string{"lowerdir=" + lower, "upperdir={{ mount 0 }}", "workdir=" + t.TempDir()}},
+	})
+	assert.ErrorIs(t, err, errdefs.ErrNotImplemented)
+	assert.Nil(t, v)
+}
+
+func TestFSMountsOverlayUnconvertibleOptions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("lowerdir ':' separator collides with Windows drive letters")
+	}
+	lower, upper, work := t.TempDir(), t.TempDir(), t.TempDir()
+	lowerdir, upperdir, workdir := "lowerdir="+lower, "upperdir="+upper, "workdir="+work
+
+	type testCase struct {
+		name     string
+		options  []string
+		fallback bool
+	}
+	tests := []testCase{
+		{"appended lower", []string{"lowerdir+=" + lower}, true},
+		{"appended lower, upper", []string{"lowerdir+=" + lower, upperdir, workdir}, false},
+	}
+	if runtime.GOOS == "linux" {
+		// Commas and backslash escapes are Linux kernel mount-option syntax.
+		colon := filepath.Join(t.TempDir(), "u:x")
+		require.NoError(t, os.Mkdir(colon, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(colon, "file"), []byte("content"), 0o644))
+		tests = append(tests,
+			testCase{"features joined", []string{lowerdir, upperdir, workdir, "index=off,metacopy=on"}, true},
+			testCase{"lowerdir escaped comma", []string{lowerdir + "\\,x", upperdir, workdir}, true},
+			testCase{"lowerdir escaped backslash", []string{lowerdir + "\\\\", upperdir, workdir}, true},
+			testCase{"lowerdir escaped colons", []string{lowerdir + "\\:with\\:\\:colons:" + lower + " with  spaces", upperdir, workdir}, true},
+			testCase{"appended lower with colons", []string{"lowerdir+=" + lower + ":with::colons", "datadir+=" + lower + " with  spaces", "redirect_dir=follow,metacopy=on"}, true},
+			testCase{"upperdir and workdir joined", []string{upperdir + "," + workdir, lowerdir}, false},
+			testCase{"lowerdir joined first", []string{lowerdir + ",index=off"}, false},
+			testCase{"lowerdir joined last", []string{"index=off," + lowerdir, upperdir, workdir}, false},
+			testCase{"upperdir joined", []string{lowerdir + "," + upperdir + "," + workdir}, false},
+			testCase{"workdir joined", []string{lowerdir, upperdir, workdir + ",metacopy=on"}, false},
+			testCase{"upperdir colon", []string{lowerdir, "upperdir=" + colon, workdir, "metacopy=on"}, false},
+			testCase{"upperdir backslash", []string{lowerdir, upperdir + "\\,x", workdir}, false},
+			testCase{"trailing backslash", []string{upperdir, workdir, lowerdir + "\\", "workdir=" + work, "index=off"}, false},
+			testCase{"after an unsupported option", []string{"metacopy=on", "index=off," + lowerdir, upperdir, workdir}, false},
+		)
+
+		// A mount that the upper's own mount refers to requires the fallback.
+		_, err := fsview.FSMounts([]mount.Mount{
+			{Type: "overlay", Source: "overlay", Options: []string{lowerdir, "metacopy=on"}},
+			{Type: "format/overlay", Source: "overlay", Options: []string{"lowerdir={{ mount 0 }}", "upperdir=" + colon, workdir}},
+		})
+		assert.NotErrorIs(t, err, errdefs.ErrNotImplemented)
+		assert.ErrorContains(t, err, "upperdir="+colon)
+
+		// Other mount types that end up as an overlay mount are checked too.
+		_, err = fsview.FSMounts([]mount.Mount{{Type: "mkdir/overlay", Source: "overlay", Options: []string{lowerdir, "upperdir=" + colon, workdir}}})
+		assert.NotErrorIs(t, err, errdefs.ErrNotImplemented)
+		assert.ErrorContains(t, err, "upperdir="+colon)
+
+		// A colon in upperdir is safe when no option requires a mount.
+		v, err := fsview.FSMounts([]mount.Mount{{Type: "overlay", Source: "overlay", Options: []string{lowerdir, "upperdir=" + colon, workdir}}})
+		require.NoError(t, err)
+		data, err := fs.ReadFile(v, "file")
+		require.NoError(t, err)
+		assert.Equal(t, "content", string(data))
+		require.NoError(t, v.Close())
+	}
+	for _, tc := range tests {
+		for _, typ := range []string{"overlay", "format/overlay"} {
+			t.Run(tc.name+"/"+typ, func(t *testing.T) {
+				v, err := fsview.FSMounts([]mount.Mount{{Type: typ, Source: "overlay", Options: tc.options}})
+				require.Error(t, err)
+				assert.Nil(t, v)
+				if tc.fallback {
+					assert.ErrorIs(t, err, errdefs.ErrNotImplemented)
+				} else {
+					assert.NotErrorIs(t, err, errdefs.ErrNotImplemented)
+					assert.ErrorContains(t, err, "cannot be safely converted")
+				}
+			})
+		}
 	}
 }
 
