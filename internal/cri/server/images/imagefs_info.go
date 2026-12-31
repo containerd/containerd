@@ -49,6 +49,22 @@ func (c *CRIImageService) ImageFsInfo(ctx context.Context, r *runtime.ImageFsInf
 		}
 	}
 
+	// Data a snapshotter keeps on the image filesystem outside of snapshots
+	// (lazy-pulling caches) belongs to the same filesystem, so add it to the
+	// snapshotter's entry. The syncer only records it when the snapshotter
+	// reports it and include_snapshotter_cache_usage is enabled. As with
+	// snapshots, the oldest reading sets the timestamp, so a retained cache
+	// reading is not presented as fresh.
+	for snapshotter, cu := range c.snapshotStore.ListCacheUsage() {
+		info, ok := snapshotterFSInfos[snapshotter]
+		if !ok || cu.Timestamp < info.Timestamp {
+			info.Timestamp = cu.Timestamp
+		}
+		info.Size += cu.Size
+		info.Inodes += cu.Inodes
+		snapshotterFSInfos[snapshotter] = info
+	}
+
 	var imageFilesystems []*runtime.FilesystemUsage
 
 	// Currently kubelet always consumes the first entry of the returned array,

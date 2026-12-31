@@ -17,6 +17,7 @@
 package snapshot
 
 import (
+	"maps"
 	"sync"
 
 	snapshot "github.com/containerd/containerd/v2/core/snapshots"
@@ -45,15 +46,31 @@ type Snapshot struct {
 	Timestamp int64
 }
 
+// CacheUsage is the usage a snapshotter reports for data it keeps on the
+// image filesystem outside of snapshot directories (see
+// snapshots.CacheUsager).
+type CacheUsage struct {
+	// Size is the size of the cached data in bytes.
+	Size uint64
+	// Inodes is the number of inodes used by the cached data.
+	Inodes uint64
+	// Timestamp is the latest update time (in nanoseconds) of the usage.
+	Timestamp int64
+}
+
 // Store stores all snapshots.
 type Store struct {
-	lock      sync.RWMutex
-	snapshots map[Key]Snapshot
+	lock       sync.RWMutex
+	snapshots  map[Key]Snapshot
+	cacheUsage map[string]CacheUsage
 }
 
 // NewStore creates a snapshot store.
 func NewStore() *Store {
-	return &Store{snapshots: make(map[Key]Snapshot)}
+	return &Store{
+		snapshots:  make(map[Key]Snapshot),
+		cacheUsage: make(map[string]CacheUsage),
+	}
 }
 
 // Add a snapshot into the store.
@@ -90,4 +107,26 @@ func (s *Store) Delete(key Key) {
 	s.lock.Lock()
 	defer s.lock.Unlock()
 	delete(s.snapshots, key)
+}
+
+// SetCacheUsage records the cache usage reported by a snapshotter.
+func (s *Store) SetCacheUsage(snapshotter string, usage CacheUsage) {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	s.cacheUsage[snapshotter] = usage
+}
+
+// DeleteCacheUsage removes the cache usage recorded for a snapshotter.
+func (s *Store) DeleteCacheUsage(snapshotter string) {
+	s.lock.Lock()
+	defer s.lock.Unlock()
+	delete(s.cacheUsage, snapshotter)
+}
+
+// ListCacheUsage returns the recorded cache usage of every snapshotter, keyed
+// by snapshotter name.
+func (s *Store) ListCacheUsage() map[string]CacheUsage {
+	s.lock.RLock()
+	defer s.lock.RUnlock()
+	return maps.Clone(s.cacheUsage)
 }

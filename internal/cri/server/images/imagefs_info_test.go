@@ -78,3 +78,95 @@ func TestImageFsInfo(t *testing.T) {
 	assert.Len(t, stats, 2)
 	assert.Equal(t, expected, stats[1])
 }
+
+func TestImageFsInfoWithSnapshotterCacheUsage(t *testing.T) {
+	c, g := newTestCRIService()
+	c.imageFSPaths["lazy"] = "/test/image/fs/lazy"
+	c.snapshotStore.Add(snapshotstore.Snapshot{
+		Key: snapshotstore.Key{
+			Key:         "key1",
+			Snapshotter: "overlayfs",
+		},
+		Kind:      snapshot.KindCommitted,
+		Size:      30,
+		Inodes:    300,
+		Timestamp: 123456,
+	})
+	c.snapshotStore.Add(snapshotstore.Snapshot{
+		Key: snapshotstore.Key{
+			Key:         "key2",
+			Snapshotter: "lazy",
+		},
+		Kind:      snapshot.KindCommitted,
+		Size:      5,
+		Inodes:    50,
+		Timestamp: 234567,
+	})
+	// The lazy snapshotter keeps 4096 bytes of cache outside its snapshots.
+	c.snapshotStore.SetCacheUsage("lazy", snapshotstore.CacheUsage{
+		Size:      4096,
+		Inodes:    7,
+		Timestamp: 345678,
+	})
+
+	resp, err := g.ImageFsInfo(context.Background(), &runtime.ImageFsInfoRequest{})
+	require.NoError(t, err)
+	byMountpoint := map[string]*runtime.FilesystemUsage{}
+	for _, fs := range resp.GetImageFilesystems() {
+		byMountpoint[fs.GetFsId().GetMountpoint()] = fs
+	}
+
+	// Snapshotters without cache usage are unchanged.
+	require.Contains(t, byMountpoint, testImageFSPath)
+	assert.Equal(t, uint64(30), byMountpoint[testImageFSPath].GetUsedBytes().GetValue())
+	assert.Equal(t, uint64(300), byMountpoint[testImageFSPath].GetInodesUsed().GetValue())
+
+	// The cache is added to the entry of the snapshotter that holds it, with
+	// the older snapshot timestamp kept.
+	require.Contains(t, byMountpoint, "/test/image/fs/lazy")
+	lazy := byMountpoint["/test/image/fs/lazy"]
+	assert.Equal(t, uint64(5+4096), lazy.GetUsedBytes().GetValue())
+	assert.Equal(t, uint64(50+7), lazy.GetInodesUsed().GetValue())
+	assert.Equal(t, int64(234567), lazy.GetTimestamp())
+
+	// A cache reading retained from an earlier sync (the last call failed)
+	// is older than the snapshots: the entry must carry its timestamp.
+	c.snapshotStore.SetCacheUsage("lazy", snapshotstore.CacheUsage{
+		Size:      4096,
+		Inodes:    7,
+		Timestamp: 111111,
+	})
+	resp, err = g.ImageFsInfo(context.Background(), &runtime.ImageFsInfoRequest{})
+	require.NoError(t, err)
+	for _, fs := range resp.GetImageFilesystems() {
+		if fs.GetFsId().GetMountpoint() == "/test/image/fs/lazy" {
+			assert.Equal(t, int64(111111), fs.GetTimestamp())
+			assert.Equal(t, uint64(5+4096), fs.GetUsedBytes().GetValue())
+		}
+	}
+}
+
+func TestImageFsInfoCacheUsageWithoutSnapshots(t *testing.T) {
+	c, g := newTestCRIService()
+	c.imageFSPaths["lazy"] = "/test/image/fs/lazy"
+	// No snapshot of the lazy snapshotter is left, but its cache is still on
+	// disk: it must still be reported.
+	c.snapshotStore.SetCacheUsage("lazy", snapshotstore.CacheUsage{
+		Size:      4096,
+		Inodes:    7,
+		Timestamp: 345678,
+	})
+
+	resp, err := g.ImageFsInfo(context.Background(), &runtime.ImageFsInfoRequest{})
+	require.NoError(t, err)
+	var lazy *runtime.FilesystemUsage
+	for _, fs := range resp.GetImageFilesystems() {
+		if fs.GetFsId().GetMountpoint() == "/test/image/fs/lazy" {
+			lazy = fs
+		}
+	}
+	require.NotNil(t, lazy)
+	assert.Equal(t, uint64(4096), lazy.GetUsedBytes().GetValue())
+	assert.Equal(t, uint64(7), lazy.GetInodesUsed().GetValue())
+	assert.Equal(t, int64(345678), lazy.GetTimestamp())
+}
