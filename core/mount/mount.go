@@ -94,7 +94,10 @@ func CanonicalizePath(path string) (string, error) {
 }
 
 // ReadOnly reports whether this mount is read-only, deriving it from the mount
-// type where the options alone don't say so.
+// type where the options alone don't say so. When both "ro" and "rw" appear in
+// Options, the last one wins. For an overlay, standalone options and options
+// inside comma-joined elements are counted separately, and either ending on
+// "ro" makes it read-only.
 func (m *Mount) ReadOnly() bool {
 	typ := m.Type
 	// The mount type may carry "/"-separated modifiers meaningful only to the
@@ -110,18 +113,43 @@ func (m *Mount) ReadOnly() bool {
 	case "overlay":
 		// Writable only through an upperdir, which a snapshotter signals by
 		// setting it rather than by setting "rw". An element may be a
-		// comma-joined fragment ("lowerdir=a,upperdir=b"), so split first.
-		options := strings.Split(strings.Join(m.Options, ","), ",")
-		// An explicit "ro" wins over an upperdir.
-		if slices.Contains(options, "ro") {
-			return true
-		}
-		return !slices.ContainsFunc(options, func(o string) bool {
-			return strings.HasPrefix(o, "upperdir=")
-		})
+		// comma-joined fragment ("lowerdir=a,upperdir=b"), and an effective
+		// "ro" wins over an upperdir.
+		return overlayReadOnly(m.Options)
 	default:
-		return slices.Contains(m.Options, "ro")
+		return hasReadOnlyOption(m.Options)
 	}
+}
+
+func overlayReadOnly(options []string) bool {
+	var dataRO, hasUpperdir bool
+	for _, raw := range options {
+		commaJoined := strings.Contains(raw, ",")
+		for opt := range strings.SplitSeq(raw, ",") {
+			switch {
+			case commaJoined && opt == "ro":
+				dataRO = true
+			case commaJoined && opt == "rw":
+				dataRO = false
+			case strings.HasPrefix(opt, "upperdir="):
+				hasUpperdir = true
+			}
+		}
+	}
+	return hasReadOnlyOption(options) || dataRO || !hasUpperdir
+}
+
+func hasReadOnlyOption(options []string) bool {
+	var ro bool
+	for _, opt := range options {
+		switch opt {
+		case "ro":
+			ro = true
+		case "rw":
+			ro = false
+		}
+	}
+	return ro
 }
 
 // Mount to the provided target path.
