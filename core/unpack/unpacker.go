@@ -381,10 +381,9 @@ type unpackStatus struct {
 	startAt time.Time
 }
 
-// layerSnapshotLabels filters out containerd.io/snapshot/uidmapping and
-// .../gidmapping annotations from the (untrusted) image manifest to prevent
-// snapshotters from incorrectly chowning the extracted layer to the supplied
-// mapped host uid/gid.
+// layerSnapshotLabels keeps snapshotter-specific layer annotations but
+// excludes settings reserved for the caller. An image must not choose the
+// host IDs used to chown a layer or the size of its writable snapshot.
 func layerSnapshotLabels(annotations map[string]string) map[string]string {
 	labels := snapshots.FilterInheritedLabels(annotations)
 	if labels == nil {
@@ -392,6 +391,7 @@ func layerSnapshotLabels(annotations map[string]string) map[string]string {
 	}
 	delete(labels, snapshots.LabelSnapshotUIDMapping)
 	delete(labels, snapshots.LabelSnapshotGIDMapping)
+	delete(labels, snapshots.LabelSnapshotMaxSize)
 	return labels
 }
 

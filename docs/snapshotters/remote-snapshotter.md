@@ -64,10 +64,9 @@ image, err := client.Pull(ctx, ref,
 User-defined labels can also be passed using an image handler wrapper.
 This is useful when labels vary depending on the snapshot.
 
-Every time the containerd client queries remote snapshot, it passes `Annotations` appended to the targeting layer descriptor (means the layer descriptor that will be pulled and unpacked for preparing that snapshot) to the underlying snapshotter.
-These annotations are passed to the snapshotter as user-defined labels.
-The values of annotations can be dynamically added and modified in the handler wrapper.
-Note that annotations must be prefixed by `containerd.io/snapshot/`.
+A handler wrapper can add or modify annotations on each layer descriptor.
+The unpacker forwards annotations prefixed with `containerd.io/snapshot/` as snapshot labels, except for `uidmapping`, `gidmapping`, and `max-size` under that prefix.
+To set these labels explicitly, use the `WithLabels` option shown above.
 `github.com/containerd/containerd/v2/pkg/snapshotters` is a handler implementation used by the CRI package, nerdctl and moby.
 
 ```go
@@ -94,12 +93,8 @@ This is a containerd-defined label which contains ChainID that targets a committ
 At this moment, user-defined labels (prefixed by `containerd.io/snapshot/`) will also be merged into the labels option.
 
 ```go
-// Gets annotations appended to the targeting layer which would contain
-// snapshotter-specific information passed by the user.
-labels := snapshots.FilterInheritedLabels(desc.Annotations)
-if labels == nil {
-	labels = make(map[string]string)
-}
+// Filter the layer annotations before merging them with caller options.
+labels := layerSnapshotLabels(desc.Annotations)
 
 // Specifies ChainID of the targeting committed snapshot.
 labels["containerd.io/snapshot.ref"] = chainID
