@@ -19,13 +19,19 @@ package plugin
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
 
+	"github.com/containerd/containerd/v2/pkg/tracing"
+	"github.com/containerd/containerd/v2/plugins"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/plugin"
+	"github.com/containerd/plugin/registry"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -211,8 +217,56 @@ func TestNewTracerSampling(t *testing.T) {
 
 func TestCheckDisabled(t *testing.T) {
 	for _, tc := range []struct {
+		name        string
+		sdkDisabled string
+		expectedErr error
+	}{
+		{
+			name:        "sdk unset",
+			expectedErr: nil,
+		},
+		{
+			name:        "sdk disabled true",
+			sdkDisabled: "true",
+			expectedErr: plugin.ErrSkipPlugin,
+		},
+		{
+			name:        "sdk disabled 1",
+			sdkDisabled: "1",
+			expectedErr: plugin.ErrSkipPlugin,
+		},
+		{
+			name:        "sdk disabled false",
+			sdkDisabled: "false",
+			expectedErr: nil,
+		},
+		{
+			name:        "sdk disabled invalid",
+			sdkDisabled: "invalid",
+			expectedErr: errdefs.ErrInvalidArgument,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(sdkDisabledEnv, tc.sdkDisabled)
+
+			err := checkDisabled()
+			if tc.expectedErr != nil {
+				if !errors.Is(err, tc.expectedErr) {
+					t.Fatalf("expected error %v, got %v", tc.expectedErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestCheckExporterDisabled(t *testing.T) {
+	for _, tc := range []struct {
 		name           string
-		sdkDisabled    string
+		exporter       string
 		endpoint       string
 		tracesEndpoint string
 		expectedErr    error
@@ -232,36 +286,40 @@ func TestCheckDisabled(t *testing.T) {
 			expectedErr:    nil,
 		},
 		{
-			name:        "sdk disabled true",
-			sdkDisabled: "true",
-			endpoint:    "http://localhost:4318",
-			expectedErr: plugin.ErrSkipPlugin,
-		},
-		{
-			name:        "sdk disabled 1",
-			sdkDisabled: "1",
-			endpoint:    "http://localhost:4318",
-			expectedErr: plugin.ErrSkipPlugin,
-		},
-		{
-			name:        "sdk disabled false",
-			sdkDisabled: "false",
+			name:        "exporter otlp with endpoint",
+			exporter:    "otlp",
 			endpoint:    "http://localhost:4318",
 			expectedErr: nil,
 		},
 		{
-			name:        "sdk disabled invalid",
-			sdkDisabled: "invalid",
+			name:        "exporter none without endpoint",
+			exporter:    "none",
+			expectedErr: plugin.ErrSkipPlugin,
+		},
+		{
+			name:        "exporter none overrides endpoint",
+			exporter:    "none",
+			endpoint:    "http://localhost:4318",
+			expectedErr: plugin.ErrSkipPlugin,
+		},
+		{
+			name:        "unsupported exporter with endpoint",
+			exporter:    "jaeger",
 			endpoint:    "http://localhost:4318",
 			expectedErr: errdefs.ErrInvalidArgument,
 		},
+		{
+			name:        "unsupported exporter without endpoint",
+			exporter:    "jaeger",
+			expectedErr: plugin.ErrSkipPlugin,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(sdkDisabledEnv, tc.sdkDisabled)
+			t.Setenv(otelTracesExporterEnv, tc.exporter)
 			t.Setenv(otlpEndpointEnv, tc.endpoint)
 			t.Setenv(otlpTracesEndpointEnv, tc.tracesEndpoint)
 
-			err := checkDisabled()
+			err := checkExporterDisabled()
 			if tc.expectedErr != nil {
 				if !errors.Is(err, tc.expectedErr) {
 					t.Fatalf("expected error %v, got %v", tc.expectedErr, err)
@@ -272,5 +330,166 @@ func TestCheckDisabled(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 		})
+	}
+}
+
+func TestCheckPropagationDisabled(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		exporter       string
+		endpoint       string
+		tracesEndpoint string
+		expectedErr    error
+	}{
+		{
+			name:        "nothing configured",
+			expectedErr: plugin.ErrSkipPlugin,
+		},
+		{
+			name:        "endpoint configured",
+			endpoint:    "http://localhost:4318",
+			expectedErr: nil,
+		},
+		{
+			name:           "traces endpoint configured",
+			tracesEndpoint: "http://localhost:4318",
+			expectedErr:    nil,
+		},
+		{
+			name:        "exporter none without endpoint",
+			exporter:    "none",
+			expectedErr: nil,
+		},
+		{
+			name:        "exporter none with endpoint",
+			exporter:    "none",
+			endpoint:    "http://localhost:4318",
+			expectedErr: nil,
+		},
+		{
+			name:        "exporter otlp without endpoint",
+			exporter:    "otlp",
+			expectedErr: plugin.ErrSkipPlugin,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(otelTracesExporterEnv, tc.exporter)
+			t.Setenv(otlpEndpointEnv, tc.endpoint)
+			t.Setenv(otlpTracesEndpointEnv, tc.tracesEndpoint)
+
+			err := checkPropagationDisabled()
+			if tc.expectedErr != nil {
+				if !errors.Is(err, tc.expectedErr) {
+					t.Fatalf("expected error %v, got %v", tc.expectedErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+// OTEL_TRACES_EXPORTER=none must register a propagating tracer provider, so
+// registry requests carry a sampled W3C traceparent without exporting telemetry.
+func TestTracingPluginPropagatesWithExporterNone(t *testing.T) {
+	regs := registry.Graph(nil)
+	var reg *plugin.Registration
+	for i := range regs {
+		if regs[i].Type == plugins.InternalPlugin && regs[i].ID == "tracing" {
+			reg = &regs[i]
+			break
+		}
+	}
+	if reg == nil {
+		t.Fatal("tracing plugin is not registered")
+	}
+
+	for _, tc := range []struct {
+		name     string
+		endpoint string
+	}{
+		{
+			name: "no endpoint configured",
+		},
+		{
+			name:     "endpoint configured",
+			endpoint: "http://localhost:4318",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OTEL_TRACES_SAMPLER", "always_on")
+			t.Setenv(sdkDisabledEnv, "")
+			t.Setenv(otelTracesExporterEnv, "none")
+			t.Setenv(otlpEndpointEnv, tc.endpoint)
+			t.Setenv(otlpTracesEndpointEnv, "")
+
+			var got string
+			srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				got = r.Header.Get("traceparent")
+			}))
+			defer srv.Close()
+
+			// An empty set is what the loader passes once every tracing
+			// processor has skipped initialization.
+			ic := plugin.NewContext(context.Background(), plugin.NewPluginSet(), nil)
+			instance, err := reg.InitFn(ic)
+			if err != nil {
+				t.Fatalf("unexpected error initializing tracing plugin: %v", err)
+			}
+			defer instance.(io.Closer).Close()
+
+			ctx, span := otel.GetTracerProvider().Tracer("test-tracer").Start(context.Background(), "pull")
+			defer span.End()
+
+			client := srv.Client()
+			tracing.UpdateHTTPClient(client, "test-request")
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+			if err != nil {
+				t.Fatalf("unexpected error creating request: %v", err)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("unexpected error doing request: %v", err)
+			}
+			defer resp.Body.Close()
+
+			if got == "" {
+				t.Fatal("expected traceparent header on request, got none")
+			}
+			if prefix := "00-" + span.SpanContext().TraceID().String() + "-"; !strings.HasPrefix(got, prefix) {
+				t.Fatalf("expected traceparent to carry trace id %q, got %q", prefix, got)
+			}
+			if !strings.HasSuffix(got, "-01") {
+				t.Fatalf("expected sampled traceparent, got %q", got)
+			}
+		})
+	}
+}
+
+// Without an endpoint or an explicit OTEL_TRACES_EXPORTER=none the plugin must
+// keep skipping initialization, leaving the default behavior unchanged.
+func TestTracingPluginSkippedByDefault(t *testing.T) {
+	regs := registry.Graph(nil)
+	var reg *plugin.Registration
+	for i := range regs {
+		if regs[i].Type == plugins.InternalPlugin && regs[i].ID == "tracing" {
+			reg = &regs[i]
+			break
+		}
+	}
+	if reg == nil {
+		t.Fatal("tracing plugin is not registered")
+	}
+
+	t.Setenv(sdkDisabledEnv, "")
+	t.Setenv(otelTracesExporterEnv, "")
+	t.Setenv(otlpEndpointEnv, "")
+	t.Setenv(otlpTracesEndpointEnv, "")
+
+	ic := plugin.NewContext(context.Background(), plugin.NewPluginSet(), nil)
+	if _, err := reg.InitFn(ic); !errors.Is(err, plugin.ErrSkipPlugin) {
+		t.Fatalf("expected plugin.ErrSkipPlugin, got %v", err)
 	}
 }

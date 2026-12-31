@@ -18,6 +18,7 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -61,9 +62,8 @@ func init() {
 				return nil, err
 			}
 
-			// If OTEL_TRACES_EXPORTER is set, it must be "otlp"
-			if v := os.Getenv(otelTracesExporterEnv); v != "" && v != "otlp" {
-				return nil, fmt.Errorf("unsupported traces exporter %q: %w", v, errdefs.ErrInvalidArgument)
+			if err := checkExporterDisabled(); err != nil {
+				return nil, err
 			}
 
 			exp, err := newExporter(ic.Context)
@@ -84,9 +84,15 @@ func init() {
 				return nil, err
 			}
 
-			// get TracingProcessorPlugin which is a dependency
+			if err := checkPropagationDisabled(); err != nil {
+				return nil, err
+			}
+
+			// get TracingProcessorPlugin which is a dependency. A provider with
+			// no processors still records and propagates spans, it only skips
+			// exporting them.
 			tracingProcessors, err := ic.GetByType(plugins.TracingProcessorPlugin)
-			if err != nil {
+			if err != nil && !errors.Is(err, plugin.ErrPluginNotFound) {
 				return nil, fmt.Errorf("failed to get tracing processors: %w", err)
 			}
 
@@ -112,6 +118,34 @@ func checkDisabled() error {
 		}
 	}
 
+	return nil
+}
+
+// checkExporterDisabled reports whether span export is turned off, either
+// because no endpoint is configured to export to or explicitly through
+// OTEL_TRACES_EXPORTER=none.
+func checkExporterDisabled() error {
+	if os.Getenv(otlpEndpointEnv) == "" && os.Getenv(otlpTracesEndpointEnv) == "" {
+		return fmt.Errorf("%w: tracing endpoint not configured", plugin.ErrSkipPlugin)
+	}
+
+	switch v := os.Getenv(otelTracesExporterEnv); v {
+	case "none":
+		return fmt.Errorf("%w: traces exporter disabled by env %s=%s", plugin.ErrSkipPlugin, otelTracesExporterEnv, v)
+	case "", "otlp":
+		return nil
+	default:
+		return fmt.Errorf("unsupported traces exporter %q: %w", v, errdefs.ErrInvalidArgument)
+	}
+}
+
+// checkPropagationDisabled reports whether trace context propagation is turned
+// off. Propagating needs a tracer provider, which is set up when spans are
+// exported or when export is explicitly turned off with OTEL_TRACES_EXPORTER=none.
+func checkPropagationDisabled() error {
+	if os.Getenv(otelTracesExporterEnv) == "none" {
+		return nil
+	}
 	if os.Getenv(otlpEndpointEnv) == "" && os.Getenv(otlpTracesEndpointEnv) == "" {
 		return fmt.Errorf("%w: tracing endpoint not configured", plugin.ErrSkipPlugin)
 	}
