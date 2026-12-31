@@ -59,6 +59,7 @@ version = 2
 
 [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc]
   runtime_type = "io.containerd.runsc.v1"
+  skip_localhost_for_port_forward = true
   # Avoid passing host GPU devices to runsc when nvproxy is disabled.
   # TODO: Revisit this workaround once runsc safely handles NVIDIA device
   # specs with nvproxy disabled, and GPU-host tests pass with both cgroup drivers.
