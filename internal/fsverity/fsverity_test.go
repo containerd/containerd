@@ -134,6 +134,29 @@ func TestIsEnabled(t *testing.T) {
 	}
 }
 
+func TestIsSupportedUnsupportedFilesystem(t *testing.T) {
+	// tmpfs does not implement fs-verity: IsSupported must answer
+	// "not supported" rather than fail the check.
+	const shm = "/dev/shm"
+	var st unix.Statfs_t
+	if err := unix.Statfs(shm, &st); err != nil || st.Type != unix.TMPFS_MAGIC {
+		t.Skipf("%s is not a tmpfs mount", shm)
+	}
+	dir, err := os.MkdirTemp(shm, "fsverity-test-*")
+	if err != nil {
+		t.Skipf("%s is not writable: %v", shm, err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+
+	supported, err := IsSupported(dir)
+	if err != nil {
+		t.Fatalf("expected no error on a filesystem without fs-verity, got: %v", err)
+	}
+	if supported {
+		t.Fatal("expected fs-verity to be reported as not supported on tmpfs")
+	}
+}
+
 func resolveDevicePath(path string) (_ string, e error) {
 	var devicePath string
 
