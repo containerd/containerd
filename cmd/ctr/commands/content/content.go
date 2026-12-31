@@ -30,6 +30,7 @@ import (
 
 	"github.com/containerd/containerd/v2/cmd/ctr/commands"
 	"github.com/containerd/containerd/v2/core/content"
+	"github.com/containerd/containerd/v2/core/leases"
 	"github.com/containerd/containerd/v2/core/remotes"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
@@ -37,6 +38,11 @@ import (
 	digest "github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/urfave/cli/v3"
+)
+
+const (
+	defaultIngestLeaseDuration = 5 * time.Minute
+	ingestLeaseCleanupTimeout  = 5 * time.Second
 )
 
 var (
@@ -105,6 +111,11 @@ var (
 				Name:  "expected-digest",
 				Usage: "Verify content against expected digest",
 			},
+			&cli.DurationFlag{
+				Name:  "lease-duration",
+				Usage: "Duration of the temporary lease protecting ingested content from garbage collection (0 disables lease)",
+				Value: defaultIngestLeaseDuration,
+			},
 		},
 		DisableSliceFlagSeparator: true,
 		Action: func(ctx context.Context, cmd *cli.Command) error {
@@ -112,12 +123,16 @@ var (
 				ref            = cmd.Args().First()
 				expectedSize   = cmd.Int64("expected-size")
 				expectedDigest = digest.Digest(cmd.String("expected-digest"))
+				leaseDuration  = cmd.Duration("lease-duration")
 			)
 			if err := expectedDigest.Validate(); expectedDigest != "" && err != nil {
 				return err
 			}
 			if ref == "" {
 				return errors.New("must specify a transaction reference")
+			}
+			if leaseDuration < 0 {
+				return fmt.Errorf("invalid lease duration %s: must be non-negative", leaseDuration)
 			}
 			client, ctx, cancel, err := commands.NewClient(ctx, cmd)
 			if err != nil {
@@ -126,11 +141,12 @@ var (
 			defer cancel()
 
 			cs := client.ContentStore()
+			lm := client.LeasesService()
 
 			// TODO(stevvooe): Allow ingest to be reentrant. Currently, we expect
 			// all data to be written in a single invocation. Allow multiple writes
 			// to the same transaction key followed by a commit.
-			return content.WriteBlob(ctx, cs, ref, os.Stdin, ocispec.Descriptor{Size: expectedSize, Digest: expectedDigest})
+			return ingestContent(ctx, cs, lm, leaseDuration, ref, os.Stdin, ocispec.Descriptor{Size: expectedSize, Digest: expectedDigest})
 		},
 	}
 
@@ -651,4 +667,30 @@ func (oc onCloser) Close() error {
 	}
 
 	return err
+}
+
+func ingestContent(ctx context.Context, cs content.Ingester, lm leases.Manager, leaseDuration time.Duration, ref string, r io.Reader, desc ocispec.Descriptor) error {
+	if leaseDuration < 0 {
+		return fmt.Errorf("invalid lease duration %s: must be non-negative", leaseDuration)
+	}
+	if leaseDuration == 0 {
+		return content.WriteBlob(ctx, cs, ref, r, desc)
+	}
+
+	lease, err := lm.Create(ctx, leases.WithRandomID(), leases.WithExpiration(leaseDuration))
+	if err != nil {
+		return fmt.Errorf("failed to create temporary lease: %w", err)
+	}
+
+	if err := content.WriteBlob(leases.WithLease(ctx, lease.ID), cs, ref, r, desc); err != nil {
+		// Preserve namespace/values from ctx while allowing cleanup after cancellation.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ingestLeaseCleanupTimeout)
+		defer cancel()
+		if cleanupErr := lm.Delete(cleanupCtx, lease, leases.SynchronousDelete); cleanupErr != nil {
+			return errors.Join(err, fmt.Errorf("failed to delete temporary lease: %w", cleanupErr))
+		}
+		return err
+	}
+
+	return nil
 }
