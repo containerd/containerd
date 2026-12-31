@@ -19,7 +19,6 @@ package images
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/containerd/errdefs"
@@ -110,7 +109,9 @@ func DiffCompression(ctx context.Context, mediaType string) (string, error) {
 }
 
 // parseMediaTypes splits the media type into the base type and
-// an array of sorted extensions
+// an array of extensions, in the order they appear. The order
+// matters: the last extension is the outermost wrapping, so
+// "tar+gzip+encrypted" is an encrypted blob, not a gzipped one.
 func parseMediaTypes(mt string) (mediaType string, suffixes []string) {
 	if mt == "" {
 		return "", []string{}
@@ -126,7 +127,6 @@ func parseMediaTypes(mt string) (mediaType string, suffixes []string) {
 	// Note that DiffCompression is only using the last element, so perhaps we
 	// should split on the last "+" only.
 	suffixes = strings.SplitN(ext, "+", 50)
-	sort.Strings(suffixes)
 	return mediaType, suffixes
 }
 
