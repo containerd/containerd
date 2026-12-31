@@ -24,9 +24,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
+	"github.com/containerd/errdefs"
 	"github.com/containerd/log/logtest"
 
 	"github.com/containerd/containerd/v2/core/remotes/docker"
@@ -646,3 +648,51 @@ var (
 	-----END PRIVATE KEY-----
 	`)
 )
+
+func TestHostDirFromRoots(t *testing.T) {
+	const host = "registry.test"
+	empty, first, second := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, root := range []string{first, second} {
+		if err := os.MkdirAll(filepath.Join(root, host), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An empty root would resolve against the working directory.
+	t.Chdir(first)
+
+	for _, tc := range []struct {
+		name     string
+		roots    []string
+		dir      string
+		notFound bool
+	}{
+		{name: "first root wins", roots: []string{first, second}, dir: filepath.Join(first, host)},
+		{name: "falls through missing roots", roots: []string{empty, second}, dir: filepath.Join(second, host)},
+		{name: "not found", roots: []string{empty}, notFound: true},
+		{name: "empty roots are skipped", roots: []string{"", second}, dir: filepath.Join(second, host)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := HostDirFromRoots(tc.roots)(host)
+			if tc.notFound != errdefs.IsNotFound(err) || (!tc.notFound && err != nil) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if dir != tc.dir {
+				t.Fatalf("expected dir %q, got %q", tc.dir, dir)
+			}
+		})
+	}
+
+	t.Run("error stops the search", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("stat below a file is reported as not found on Windows")
+		}
+		file := filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(file, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dir, err := HostDirFromRoots([]string{file, second})(host)
+		if err == nil || errdefs.IsNotFound(err) {
+			t.Fatalf("expected a stat error, got dir %q, err %v", dir, err)
+		}
+	})
+}
