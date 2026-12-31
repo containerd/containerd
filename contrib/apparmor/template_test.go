@@ -20,21 +20,42 @@ package apparmor
 
 import (
 	"bytes"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func TestDefaultProfileAllowsUnconfinedStackedPeers(t *testing.T) {
+func TestDefaultProfileAllowsStackedPeers(t *testing.T) {
 	var buf bytes.Buffer
-	err := generate(&data{Name: "cri-containerd.apparmor.d"}, &buf)
-	assert.NoError(t, err)
-	prof := buf.String()
-	assert.Contains(t, prof, "signal (send,receive) peer=cri-containerd.apparmor.d//&unconfined,")
-	assert.Contains(t, prof, "ptrace (trace,tracedby,read,readby) peer=cri-containerd.apparmor.d//&unconfined,")
-	assert.Contains(t, prof, "signal (send,receive) peer=cri-containerd.apparmor.d,")
-	assert.Contains(t, prof, "ptrace (trace,tracedby,read,readby) peer=cri-containerd.apparmor.d,")
-	assert.NotContains(t, prof, "//&*")
+	err := generate(&data{Name: "cri-containerd.apparmor.d", DaemonProfile: "unconfined"}, &buf)
+	require.NoError(t, err)
+	profile := buf.String()
+
+	for _, rule := range []string{
+		"signal (send,receive) peer=%s,",
+		"ptrace (trace,tracedby,read,readby) peer=%s,",
+	} {
+		for _, peer := range []string{
+			"cri-containerd.apparmor.d",
+			"cri-containerd.apparmor.d//&**",
+			"**//&cri-containerd.apparmor.d",
+			"**//&cri-containerd.apparmor.d//&**",
+		} {
+			assert.Contains(t, profile, fmt.Sprintf(rule, peer))
+		}
+	}
+
+	for _, line := range strings.Split(profile, "\n") {
+		_, peer, ok := strings.Cut(line, "peer=")
+		if !ok || !strings.Contains(peer, "//&") {
+			continue
+		}
+		// A single * stops at "/" and would miss path-named profiles.
+		assert.NotContains(t, strings.ReplaceAll(peer, "**", ""), "*", line)
+	}
 }
 
 func TestCleanProfileName(t *testing.T) {
