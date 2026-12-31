@@ -229,6 +229,26 @@ func TestWithEnv(t *testing.T) {
 	assert.Equal(t, []string{"DEFAULT=test", "env=1"}, s.Process.Env, "didn't update")
 }
 
+func TestWithEnvDuplicateKeysInSingleCall(t *testing.T) {
+	t.Parallel()
+
+	s := Spec{}
+	s.Process = &specs.Process{
+		Env: []string{"DEFAULT=test"},
+	}
+
+	// A key first introduced by this call must still be replaced, not
+	// duplicated, when it appears again in the same call.
+	err := WithEnv([]string{"env=1", "env=2"})(context.Background(), nil, nil, &s)
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"DEFAULT=test", "env=2"}, s.Process.Env, "duplicate key in single call")
+
+	// Unsetting a key introduced earlier in the same call must remove it.
+	err = WithEnv([]string{"env2=1", "env2"})(context.Background(), nil, nil, &s)
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"DEFAULT=test", "env=2"}, s.Process.Env, "unset of key added in same call")
+}
+
 func TestWithMounts(t *testing.T) {
 
 	t.Parallel()
