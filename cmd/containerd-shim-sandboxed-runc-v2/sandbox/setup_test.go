@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/containerd/containerd/api/types/runc/options"
 	gorunc "github.com/containerd/go-runc"
 	"github.com/moby/sys/mountinfo"
 	"github.com/moby/sys/userns"
@@ -42,8 +43,10 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/containerd/containerd/v2/cmd/containerd-shim-runc-v2/process"
+	"github.com/containerd/containerd/v2/cmd/containerd-shim-runc-v2/runc"
 	"github.com/containerd/containerd/v2/contrib/seccomp"
 	"github.com/containerd/containerd/v2/core/containers"
+	"github.com/containerd/containerd/v2/internal/cri/sandboxfiles"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/netns"
 	"github.com/containerd/containerd/v2/pkg/oci"
@@ -496,6 +499,66 @@ func TestInitExit(t *testing.T) {
 	exit, err := c.stop(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, 128+int(unix.SIGKILL), exit.Status)
+}
+
+func TestDelete(t *testing.T) {
+	t.Run("live setup container", func(t *testing.T) {
+		ctx, bundle, pins, c := newInit(t)
+		startInit(ctx, t, c)
+
+		require.NoError(t, Delete(ctx, bundle, c.id))
+		r := *c.runtime
+		r.Log = ""
+		_, err := r.State(ctx, c.id)
+		require.Error(t, err, "the setup runc container is deleted")
+		select {
+		case <-c.exited:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the exit of the init was not seen")
+		}
+		assertNoMountsUnder(t, bundle)
+		assert.NoFileExists(t, pins.PID)
+		assert.NoDirExists(t, filepath.Join(bundle, runcDir))
+		assert.NoDirExists(t, rootfsPath(bundle))
+	})
+
+	t.Run("runc dir missing", func(t *testing.T) {
+		ctx, bundle, pins, c := newInit(t)
+		startInit(ctx, t, c)
+		require.NoError(t, os.RemoveAll(filepath.Join(bundle, runcDir)))
+
+		require.NoError(t, Delete(ctx, bundle, c.id))
+		r := *c.runtime
+		r.Log = ""
+		_, err := r.State(ctx, c.id)
+		require.Error(t, err, "the setup runc container is deleted even when the runc dir is missing")
+		select {
+		case <-c.exited:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the exit of the init was not seen")
+		}
+		assertNoMountsUnder(t, bundle)
+		assert.NoFileExists(t, pins.PID)
+		assert.NoDirExists(t, rootfsPath(bundle))
+	})
+
+	t.Run("runc delete fails", func(t *testing.T) {
+		cfg := &Config{HostNetwork: true}
+		ctx, bundle, pins, _ := setupPod(t, cfg)
+		_, err := setupFiles(bundle, cfg)
+		require.NoError(t, err)
+		require.NoError(t, runc.WriteOptions(bundle, &options.Options{
+			BinaryName: filepath.Join(t.TempDir(), "missing-runc"),
+		}))
+
+		err = Delete(ctx, bundle, cfg.ID)
+		require.Error(t, err)
+		assertNoMountsUnder(t, bundle)
+		assert.NoFileExists(t, pins.IPC)
+		assert.NoFileExists(t, pins.UTS)
+		assert.NoDirExists(t, filepath.Join(bundle, sandboxfiles.ShmDir))
+		assert.FileExists(t, filepath.Join(bundle, "options.json"))
+	})
 }
 
 // inNamespace runs fn on a thread that entered the namespace pinned at pin
