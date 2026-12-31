@@ -44,13 +44,22 @@ func TestWatcher(t *testing.T) {
 	group := fmt.Sprintf("/%s", t.Name())
 	mgr, err := cgroupsv2.NewManager(defaultCgroup2Path, group, &cgroupsv2.Resources{})
 	require.NoError(t, err)
-
-	ddCmd := exec.Command("dd", "if=/dev/zero", "of=/dev/null bs=20M")
-	err = ddCmd.Start()
 	defer func() {
+		assert.NoError(t, mgr.Delete())
+	}()
+
+	// The memory a process is already charged for stays with its old cgroup
+	// when the process is moved. Hold dd back until the limit is applied, so
+	// that its buffer is charged to the cgroup under test.
+	ddCmd := exec.Command("sh", "-c", "read _; exec dd if=/dev/zero of=/dev/null bs=64M")
+	ddStdin, err := ddCmd.StdinPipe()
+	require.NoError(t, err)
+
+	require.NoError(t, ddCmd.Start())
+	defer func() {
+		ddCmd.Process.Kill()
 		ddCmd.Wait()
 	}()
-	require.NoError(t, err)
 
 	require.NoError(t, mgr.AddProc(uint64(ddCmd.Process.Pid)))
 
@@ -72,6 +81,9 @@ func TestWatcher(t *testing.T) {
 	defer func() {
 		watchers.Stop(containerID)
 	}()
+
+	// Let dd run now that the limit is in place.
+	require.NoError(t, ddStdin.Close())
 
 	err = ddCmd.Wait()
 	require.ErrorContains(t, err, "signal: killed")
@@ -108,6 +120,9 @@ func TestWatcherStopRemovesFromMap(t *testing.T) {
 	group := fmt.Sprintf("/%s", t.Name())
 	mgr, err := cgroupsv2.NewManager(defaultCgroup2Path, group, &cgroupsv2.Resources{})
 	require.NoError(t, err)
+	defer func() {
+		assert.NoError(t, mgr.Delete())
+	}()
 
 	// A dummy process to get a valid pid and cgroup
 	cmd := exec.Command("sleep", "10000")
