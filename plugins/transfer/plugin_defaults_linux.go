@@ -44,5 +44,13 @@ func defaultUnpackConfig() []unpackConfiguration {
 			Differ:      "erofs",
 			Optional:    true,
 		},
+		// Without the EROFS snapshotter, extract EROFS native images with
+		// the default snapshotter and differ.
+		{
+			Platform:    platforms.FormatAll(erofsPlatformSpec()),
+			Snapshotter: defaults.DefaultSnapshotter,
+			Differ:      defaults.DefaultDiffer,
+			fallback:    true,
+		},
 	}
 }

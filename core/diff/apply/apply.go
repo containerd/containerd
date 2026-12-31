@@ -27,6 +27,7 @@ import (
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/diff"
 	"github.com/containerd/containerd/v2/core/mount"
+	"github.com/containerd/containerd/v2/internal/erofsutils"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/log"
 	digest "github.com/opencontainers/go-digest"
@@ -77,6 +78,10 @@ func (s *fsApplier) Apply(ctx context.Context, desc ocispec.Descriptor, mounts [
 		if err := o(ctx, desc, &config); err != nil {
 			return emptyDesc, fmt.Errorf("failed to apply config opt: %w", err)
 		}
+	}
+
+	if erofsutils.IsErofsMediaType(desc.MediaType) {
+		return s.applyErofs(ctx, desc, mounts, config, t1)
 	}
 
 	ra, err := s.store.ReaderAt(ctx, desc)

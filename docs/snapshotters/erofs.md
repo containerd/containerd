@@ -197,6 +197,55 @@ $ # run the container with the provides snapshotter
 $ ctr run -rm -t --snapshotter erofs docker.io/library/busybox:latest hello sh
 ```
 
+### Unpacking native EROFS layers without the EROFS snapshotter
+
+The `walking` differ can also apply native EROFS layers
+(`application/vnd.erofs.layer.v1`, optionally `+zstd`) to other snapshotters,
+such as `overlayfs`. It reads the files of the EROFS image in user space with
+[go-erofs](https://github.com/erofs/go-erofs) and applies them like a tar
+layer, so it needs neither the kernel EROFS module nor loop devices, and works
+in a user namespace.
+
+When the EROFS snapshotter is not available, images with the `erofs` OS feature
+are unpacked this way by default:
+
+```bash
+$ ctr image pull --platform "linux(+erofs)/amd64" <image>
+```
+
+To unpack them with `overlayfs` even when the EROFS snapshotter is available,
+configure the transfer service:
+
+``` toml
+  [plugins."io.containerd.transfer.v1.local"]
+    [[plugins."io.containerd.transfer.v1.local".unpack_config]]
+      platform = "linux/amd64"
+      snapshotter = "overlayfs"
+      differ = "walking"
+    [[plugins."io.containerd.transfer.v1.local".unpack_config]]
+      platform = "linux(+erofs)/amd64"
+      snapshotter = "overlayfs"
+      differ = "walking"
+```
+
+Caveats:
+
+- The benefits of mounting the EROFS image directly are lost.
+- go-erofs does not read compressed EROFS images, such as ones built with
+  `mkfs.erofs -zlz4`. On Linux, these are extracted with `fsck.erofs` from
+  erofs-utils to a temporary directory in `$TMPDIR` instead, if it is
+  installed. This fails in a user namespace for images with opaque directories
+  (`trusted.overlay.opaque`) or device nodes other than whiteouts, and
+  everywhere for images with default ACLs.
+- A `+zstd` layer is decompressed to a temporary file in `$TMPDIR` first.
+- In a user namespace, as with tar layers, files owned by users that are not
+  mapped into the namespace fail to unpack, and device nodes other than
+  whiteouts are skipped.
+- A client that unpacks an image of another architecture than the host's
+  itself, as `nerdctl run` does for an image that is not unpacked yet, fails
+  with `snapshotter overlayfs does not support platform`. Pull the image again
+  to unpack it in the daemon instead.
+
 ## Quota Support
 
 EROFS supports block mode to generate fixed‑size virtual blocks as the upper

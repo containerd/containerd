@@ -46,10 +46,50 @@ func TestConfigureUnpackPlatformsDefaultConfigSkipsUnavailableErofsDiffer(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(lc.UnpackPlatforms) != 1 {
-		t.Fatalf("expected only default unpack platform, got %d", len(lc.UnpackPlatforms))
+	if len(lc.UnpackPlatforms) != 2 {
+		t.Fatalf("expected default unpack platform and erofs fallback, got %d", len(lc.UnpackPlatforms))
 	}
 	if lc.UnpackPlatforms[0].SnapshotterKey != defaults.DefaultSnapshotter {
 		t.Fatalf("expected default snapshotter, got %q", lc.UnpackPlatforms[0].SnapshotterKey)
+	}
+	if lc.UnpackPlatforms[0].Platform.Match(erofsSpec) {
+		t.Fatal("expected default unpack platform not to match erofs platform")
+	}
+	// Without the EROFS differ, EROFS native images are unpacked with the
+	// default snapshotter and differ.
+	if lc.UnpackPlatforms[1].SnapshotterKey != defaults.DefaultSnapshotter {
+		t.Fatalf("expected default snapshotter for erofs fallback, got %q", lc.UnpackPlatforms[1].SnapshotterKey)
+	}
+	if !lc.UnpackPlatforms[1].Platform.Match(erofsSpec) {
+		t.Fatal("expected erofs fallback to match erofs platform")
+	}
+}
+
+func TestConfigureUnpackPlatformsDefaultConfigPrefersErofsDiffer(t *testing.T) {
+	defaultSpec := platforms.DefaultSpec()
+	erofsSpec := defaultSpec
+	erofsSpec.OSFeatures = []string{"erofs"}
+
+	ms, ic := newTestInitContext(t, map[string]snapshots.Snapshotter{
+		defaults.DefaultSnapshotter: &testSnapshotter{},
+		"erofs":                     &testSnapshotter{},
+	}, []*plugin.Registration{
+		newTestDiffPlugin(defaults.DefaultDiffer, testApplier{}, nil, defaultSpec),
+		newTestDiffPlugin("erofs", testApplier{}, nil, erofsSpec),
+	})
+	lc := &local.TransferConfig{}
+
+	err := configureUnpackPlatforms(ic, ms, defaultConfig(), lc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lc.UnpackPlatforms) != 2 {
+		t.Fatalf("expected default and erofs unpack platforms without fallback, got %d", len(lc.UnpackPlatforms))
+	}
+	if lc.UnpackPlatforms[0].SnapshotterKey != defaults.DefaultSnapshotter {
+		t.Fatalf("expected default snapshotter, got %q", lc.UnpackPlatforms[0].SnapshotterKey)
+	}
+	if lc.UnpackPlatforms[1].SnapshotterKey != "erofs" {
+		t.Fatalf("expected erofs snapshotter, got %q", lc.UnpackPlatforms[1].SnapshotterKey)
 	}
 }
