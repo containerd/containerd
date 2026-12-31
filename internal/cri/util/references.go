@@ -17,26 +17,41 @@
 package util
 
 import (
+	"sort"
+
 	reference "github.com/distribution/reference"
 	imagedigest "github.com/opencontainers/go-digest"
 )
 
 // ParseImageReferences parses a list of arbitrary image references and returns
-// the repotags and repodigests
-func ParseImageReferences(refs []string) ([]string, []string) {
-	var tags, digests []string
+// the repo tags and digests. It skips references that ParseAnyReference
+// normalizes to a different string.
+func ParseImageReferences(refs []string) (repoTags, repoDigests []string) {
 	for _, ref := range refs {
 		parsed, err := reference.ParseAnyReference(ref)
-		if err != nil {
+		if err != nil || parsed.String() != ref {
 			continue
 		}
 		if _, ok := parsed.(reference.Canonical); ok {
-			digests = append(digests, parsed.String())
+			repoDigests = append(repoDigests, ref)
 		} else if _, ok := parsed.(reference.Tagged); ok {
-			tags = append(tags, parsed.String())
+			repoTags = append(repoTags, ref)
 		}
 	}
-	return tags, digests
+	return repoTags, repoDigests
+}
+
+func SortImageReferences(refs []string) []string {
+	var unchanged, unnormalized []string
+	for _, ref := range refs {
+		if parsed, err := reference.ParseAnyReference(ref); err == nil && parsed.String() != ref {
+			unnormalized = append(unnormalized, ref)
+		} else {
+			unchanged = append(unchanged, ref)
+		}
+	}
+	sort.Strings(unnormalized)
+	return append(reference.Sort(unchanged), unnormalized...)
 }
 
 // GetRepoDigestAndTag returns image repoDigest and repoTag of the named image reference.

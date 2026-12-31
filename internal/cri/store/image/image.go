@@ -29,7 +29,6 @@ import (
 	"github.com/containerd/containerd/v2/internal/cri/util"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
-	docker "github.com/distribution/reference"
 
 	imagedigest "github.com/opencontainers/go-digest"
 	"github.com/opencontainers/go-digest/digestset"
@@ -265,7 +264,7 @@ func (s *store) add(img Image) error {
 		return nil
 	}
 	// Or else, merge and sort the references.
-	i.References = docker.Sort(util.MergeStringSlices(i.References, img.References))
+	i.References = util.SortImageReferences(util.MergeStringSlices(i.References, img.References))
 	i.Pinned = i.Pinned || img.Pinned
 	s.images[img.ID] = i
 	return nil

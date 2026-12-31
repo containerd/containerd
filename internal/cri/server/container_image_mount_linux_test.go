@@ -32,7 +32,9 @@ import (
 
 func TestImageVolumeReference(t *testing.T) {
 	imageID := digest.FromString("image config").String()
-	repoDigest := "docker.io/library/alpine@" + digest.FromString("image manifest").String()
+	manifestDigest := digest.FromString("image manifest").String()
+	repoDigest := "docker.io/library/alpine@" + manifestDigest
+	shortDigest := "alpine@" + manifestDigest
 	imageTag := "docker.io/library/alpine:latest"
 
 	for _, tc := range []struct {
@@ -48,6 +50,13 @@ func TestImageVolumeReference(t *testing.T) {
 			imageID:      imageID,
 			references:   []string{imageTag, imageID, repoDigest},
 			expected:     repoDigest,
+		},
+		{
+			name:         "ignore unnormalized digest alias",
+			requestedRef: shortDigest,
+			imageID:      imageID,
+			references:   []string{repoDigest, imageID, shortDigest},
+			expected:     imageID,
 		},
 		{
 			name:         "prefer config digest alias over mutable tag",
