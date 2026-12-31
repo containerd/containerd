@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -46,6 +47,8 @@ func init() {
 }
 
 type registryOpts struct {
+	authCache     *docker.AuthCache
+	cacheHosts    bool
 	headers       http.Header
 	creds         CredentialHelper
 	hostDir       string
@@ -57,6 +60,15 @@ type registryOpts struct {
 
 // Opt sets registry-related configurations.
 type Opt func(o *registryOpts) error
+
+// WithPullAuthCache retains hosts for one pull and optionally shares Bearer tokens across pulls.
+func WithPullAuthCache(cache *docker.AuthCache) Opt {
+	return func(o *registryOpts) error {
+		o.authCache = cache
+		o.cacheHosts = true
+		return nil
+	}
+}
 
 // WithHeaders configures HTTP request header fields sent by the resolver.
 func WithHeaders(headers http.Header) Opt {
@@ -74,7 +86,7 @@ func WithCredentials(creds CredentialHelper) Opt {
 	}
 }
 
-// WithHostDir specifies the host configuration directory.
+// WithHostDir specifies a path list of host configuration directories.
 func WithHostDir(hostDir string) Opt {
 	return func(o *registryOpts) error {
 		o.hostDir = hostDir
@@ -124,9 +136,9 @@ func NewOCIRegistry(ctx context.Context, ref string, opts ...Opt) (*OCIRegistry,
 		}
 	}
 
-	hostOptions := config.HostOptions{}
-	if ropts.hostDir != "" {
-		hostOptions.HostDir = config.HostDirFromRoot(ropts.hostDir)
+	hostOptions := config.HostOptions{AuthCache: ropts.authCache, RequestHeaders: ropts.headers}
+	if paths := filepath.SplitList(ropts.hostDir); len(paths) > 0 {
+		hostOptions.HostDir = config.HostDirFromRoots(paths)
 	}
 	if ropts.creds != nil {
 		// TODO: Support bearer
@@ -143,18 +155,20 @@ func NewOCIRegistry(ctx context.Context, ref string, opts ...Opt) (*OCIRegistry,
 		hostOptions.DefaultScheme = ropts.defaultScheme
 	}
 
-	hostOptions.UpdateClient = func(client *http.Client) error {
-		if ropts.httpDebug {
-			httpdbg.DumpRequests(ctx, client, ropts.localStream)
+	if ropts.httpDebug || ropts.httpTrace {
+		hostOptions.UpdateClient = func(client *http.Client) error {
+			if ropts.httpDebug {
+				httpdbg.DumpRequests(ctx, client, ropts.localStream)
+			}
+			if ropts.httpTrace {
+				httpdbg.DumpTraces(ctx, client)
+			}
+			return nil
 		}
-		if ropts.httpTrace {
-			httpdbg.DumpTraces(ctx, client)
-		}
-		return nil
 	}
 
 	mode := netpolicy.ModeFromContext(ctx)
-	resolver, err := newRegistryResolver(config.ConfigureHosts(ctx, hostOptions), ropts.headers, mode)
+	resolver, err := newRegistryResolver(config.ConfigureHosts(ctx, hostOptions), ropts.headers, mode, ropts.cacheHosts)
 	if err != nil {
 		return nil, err
 	}
@@ -213,10 +227,11 @@ func (r *OCIRegistry) Image() string {
 	return r.reference
 }
 
-func newRegistryResolver(hosts docker.RegistryHosts, headers http.Header, mode netpolicy.Mode) (remotes.Resolver, error) {
+func newRegistryResolver(hosts docker.RegistryHosts, headers http.Header, mode netpolicy.Mode, cacheHosts bool) (remotes.Resolver, error) {
 	opts := docker.ResolverOptions{
-		Hosts:   hosts,
-		Headers: headers,
+		Hosts:      hosts,
+		Headers:    headers,
+		CacheHosts: cacheHosts,
 	}
 	if mode != netpolicy.ModeDisabled {
 		descURLClient, err := netpolicy.DescriptorURLClient(mode != netpolicy.ModeReportOnly)
@@ -373,8 +388,8 @@ func (r *OCIRegistry) UnmarshalAny(ctx context.Context, sm streaming.StreamGette
 
 	hostOptions := config.HostOptions{}
 	if s.Resolver != nil {
-		if s.Resolver.HostDir != "" {
-			hostOptions.HostDir = config.HostDirFromRoot(s.Resolver.HostDir)
+		if paths := filepath.SplitList(s.Resolver.HostDir); len(paths) > 0 {
+			hostOptions.HostDir = config.HostDirFromRoots(paths)
 		}
 		if s.Resolver.DefaultScheme != "" {
 			hostOptions.DefaultScheme = s.Resolver.DefaultScheme
@@ -441,7 +456,7 @@ func (r *OCIRegistry) UnmarshalAny(ctx context.Context, sm streaming.StreamGette
 
 	r.reference = s.Reference
 	mode := netpolicy.ModeFromContext(ctx)
-	resolver, err := newRegistryResolver(config.ConfigureHosts(ctx, hostOptions), r.headers, mode)
+	resolver, err := newRegistryResolver(config.ConfigureHosts(ctx, hostOptions), r.headers, mode, false)
 	if err != nil {
 		return err
 	}

@@ -189,7 +189,7 @@ func (p dockerPusher) push(ctx context.Context, desc ocispec.Descriptor, ref str
 		if err := req.addNamespace(p.refspec.Hostname()); err != nil {
 			return nil, err
 		}
-		req.header.Add("Content-Type", desc.MediaType)
+		req.setHeader("Content-Type", desc.MediaType)
 	} else {
 		// Start upload request
 		req = p.request(host, http.MethodPost, "blobs", "uploads/")
@@ -298,7 +298,7 @@ func (p dockerPusher) push(ctx context.Context, desc ocispec.Descriptor, ref str
 		q.Add("digest", desc.Digest.String())
 
 		req = p.request(lhost, http.MethodPut)
-		req.header.Set("Content-Type", "application/octet-stream")
+		req.setHeader("Content-Type", "application/octet-stream")
 		req.path = lurl.Path + "?" + q.Encode()
 		if err := req.addNamespace(p.refspec.Hostname()); err != nil {
 			return nil, err

@@ -20,6 +20,16 @@ If no registry-specific options are set, `config_path` will default to
 `/etc/containerd/certs.d:/etc/docker/certs.d`, which enables compatibility with
 [the docker method of adding registry configuration](https://docs.docker.com/registry/insecure/#use-self-signed-certificates).
 
+## Bearer Token Cache
+
+CRI image pulls reuse eligible Bearer tokens and HTTP connections across pulls. This applies to local and in-process Transfer Service pulls without additional configuration. Remote transfers do not share this cache.
+
+Tokens are kept in memory and scoped to the registry configuration, credentials, token issuer, service, and requested scopes. Shared tokens are sent only within the configured registry API path. The cache uses the token server's `expires_in`, capped at five minutes, and defaults to two minutes when the server does not provide a positive lifetime. Tokens expire slightly early, cache hits do not extend their lifetime, and a rejected cached token is discarded.
+
+If pull access is revoked without changing the credentials, containerd can still reuse a token until the cache entry expires. Immediate revocation requires the registry to reject previously issued tokens.
+
+`containerd_registry_auth_cache_total` counts shared cache events. A hit may occur before or after a registry challenge.
+
 ## Configure Registry Credentials
 
 > **_NOTE:_**  registry.configs.*.auth is DEPRECATED and will NOT have an equivalent way to store

@@ -62,6 +62,7 @@ import (
 	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/core/transfer"
 	transferimage "github.com/containerd/containerd/v2/core/transfer/image"
+	"github.com/containerd/containerd/v2/core/transfer/registry"
 	"github.com/containerd/containerd/v2/internal/cri/annotations"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	"github.com/containerd/containerd/v2/internal/cri/labels"
@@ -659,6 +660,139 @@ func TestRuntimeHandlerPullBackends(t *testing.T) {
 	})
 }
 
+func TestRegistryBearerTokenCache(t *testing.T) {
+	const (
+		host     = "registry.example"
+		ref      = host + "/test:latest"
+		manifest = `{"schemaVersion":2}`
+	)
+	var tokens, challenges atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wantToken := "token-" + r.Header.Get("X-Tenant")
+		if r.URL.Path == "/token" {
+			tokens.Add(1)
+			fmt.Fprintf(w, `{"access_token":%q,"expires_in":3600}`, wantToken)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+wantToken {
+			challenges.Add(1)
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="http://%s/token",service="test",scope="repository:test:pull"`, r.Host))
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+		w.Header().Set("Docker-Content-Digest", digest.FromString(manifest).String())
+		w.Header().Set("Content-Length", strconv.Itoa(len(manifest)))
+		if r.Method == http.MethodGet {
+			io.WriteString(w, manifest)
+		}
+	}))
+	defer server.Close()
+
+	root := t.TempDir()
+	dir := filepath.Join(root, host)
+	require.NoError(t, os.Mkdir(dir, 0755))
+	writeHosts := func(tenant string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "hosts.toml"), []byte(fmt.Sprintf("server = %q\n[header]\nX-Tenant = %q\n", server.URL, tenant)), 0644))
+	}
+	writeHosts("one")
+
+	fetchManifest := func(ctx context.Context, f transfer.Fetcher, desc ocispec.Descriptor) {
+		t.Helper()
+		rc, err := f.Fetch(ctx, desc)
+		require.NoError(t, err)
+		defer rc.Close()
+		data, err := io.ReadAll(rc)
+		require.NoError(t, err)
+		require.Equal(t, manifest, string(data))
+	}
+	image := containerd.NewImage(&containerd.Client{}, ctrdimages.Image{Name: ref})
+	c := &CRIImageService{
+		config: criconfig.ImageConfig{Registry: criconfig.Registry{
+			ConfigPath: t.TempDir() + string(os.PathListSeparator) + root,
+		}},
+		authCache: docker.NewAuthCache(),
+		client: &pullTestClient{
+			pull: func(ctx context.Context, ref string, opts ...containerd.RemoteOpt) (containerd.Image, error) {
+				remote := &containerd.RemoteContext{}
+				for _, opt := range opts {
+					require.NoError(t, opt(nil, remote))
+				}
+				name, desc, err := remote.Resolver.Resolve(ctx, ref)
+				require.NoError(t, err)
+				f, err := remote.Resolver.Fetcher(ctx, name)
+				require.NoError(t, err)
+				fetchManifest(ctx, f, desc)
+				return image, nil
+			},
+			getImage: func(context.Context, string) (containerd.Image, error) { return image, nil },
+		},
+		transferrer: &pullTestTransferrer{
+			transfer: func(ctx context.Context, source, _ any, _ ...transfer.Opt) error {
+				reg := source.(*registry.OCIRegistry)
+				name, desc, err := reg.Resolve(ctx)
+				require.NoError(t, err)
+				f, err := reg.Fetcher(ctx, name)
+				require.NoError(t, err)
+				fetchManifest(ctx, f, desc)
+				return nil
+			},
+		},
+	}
+	credentials := func(string) (string, string, error) { return "test-user", "test-secret", nil }
+	pullLocal := func(wantTokens, wantChallenges int32) uint64 {
+		t.Helper()
+		_, n, err := c.pullImageWithLocalPull(t.Context(), ref, credentials, "native", nil, nil, time.Minute)
+		require.NoError(t, err)
+		assert.Equal(t, wantTokens, tokens.Load())
+		assert.Equal(t, wantChallenges, challenges.Load())
+		return n
+	}
+	pullTransfer := func(wantTokens, wantChallenges int32) {
+		t.Helper()
+		_, _, err := c.pullImageWithTransferService(t.Context(), ref, credentials, "native", nil, nil, time.Minute)
+		require.NoError(t, err)
+		assert.Equal(t, wantTokens, tokens.Load())
+		assert.Equal(t, wantChallenges, challenges.Load())
+	}
+
+	pullLocal(1, 1)
+	pullTransfer(1, 1)
+	assert.Equal(t, uint64(len(manifest)), pullLocal(1, 1))
+	writeHosts("two")
+	pullTransfer(2, 2)
+	assert.Equal(t, uint64(len(manifest)), pullLocal(2, 2))
+}
+
+func TestTransferRegistryHostDirs(t *testing.T) {
+	const host = "127.0.0.1"
+	manifest := `{"schemaVersion":2}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v2/test/manifests/latest", r.URL.Path)
+		w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+		w.Header().Set("Docker-Content-Digest", digest.FromString(manifest).String())
+		w.Header().Set("Content-Length", strconv.Itoa(len(manifest)))
+	}))
+	defer server.Close()
+
+	root := t.TempDir()
+	dir := filepath.Join(root, host)
+	require.NoError(t, os.Mkdir(dir, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "hosts.toml"), []byte(fmt.Sprintf("server = %q\n", server.URL)), 0644))
+	src, err := registry.NewOCIRegistry(t.Context(), host+"/test:latest", registry.WithHostDir(t.TempDir()+string(os.PathListSeparator)+root))
+	require.NoError(t, err)
+	a, err := src.MarshalAny(t.Context(), nil)
+	require.NoError(t, err)
+	var dst registry.OCIRegistry
+	require.NoError(t, dst.UnmarshalAny(t.Context(), nil, a))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, desc, err := dst.Resolve(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, digest.FromString(manifest), desc.Digest)
+}
+
 func TestPersistedImagePlatform(t *testing.T) {
 	platform := ocispec.Platform{
 		OS:           "windows",
@@ -1115,7 +1249,7 @@ func TestPullProgressReporter(t *testing.T) {
 					}
 				}),
 			}
-			assert.NoError(t, reporter.optionUpdateClient(client))
+			client.Transport = reporter.wrapTransport(client.Transport)
 			reporter.start(ctx)
 
 			doReq := func(method, url string) {
@@ -1306,7 +1440,7 @@ func TestRegistryHostsTransportCache(t *testing.T) {
 			},
 		}
 
-		hostsFn := c.registryHosts(t.Context(), nil, nil)
+		hostsFn := c.registryHosts(t.Context(), nil, nil, nil)
 
 		first, err := hostsFn("registry-a.example.com")
 		require.NoError(t, err)
@@ -1345,7 +1479,7 @@ func TestRegistryHostsTransportCache(t *testing.T) {
 			},
 		}
 
-		hostsFn := c.registryHosts(t.Context(), nil, nil)
+		hostsFn := c.registryHosts(t.Context(), nil, nil, nil)
 
 		localHosts, err := hostsFn("localhost:5000")
 		require.NoError(t, err)
@@ -1399,7 +1533,7 @@ func TestRegistryHostsTransportCache(t *testing.T) {
 			},
 		}
 
-		hostsFn := c.registryHosts(t.Context(), nil, nil)
+		hostsFn := c.registryHosts(t.Context(), nil, nil, nil)
 		targets := []string{
 			"registry-a.example.com",
 			"registry-b.example.com",
@@ -2193,7 +2327,7 @@ func TestLegacyRegistryMirrorsSkipsMalformedEntries(t *testing.T) {
 
 				ctx, hook := netpolicytest.WithCapturedLog(t.Context())
 				reporter := newPullProgressReporter(upstreamHost+"/test/repo:latest", func() {}, 0)
-				hostsFn := c.registryHosts(ctx, nil, reporter.optionUpdateClient)
+				hostsFn := c.registryHosts(ctx, nil, reporter.optionUpdateClient, nil)
 
 				gotHosts, err := hostsFn(upstreamHost)
 				require.NoError(t, err)

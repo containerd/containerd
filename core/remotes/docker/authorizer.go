@@ -18,13 +18,13 @@ package docker
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/containerd/containerd/v2/core/remotes/docker/auth"
 	remoteerrors "github.com/containerd/containerd/v2/core/remotes/errors"
@@ -43,6 +43,11 @@ type dockerAuthorizer struct {
 	handlers map[string]*authHandler
 
 	onFetchRefreshToken OnFetchRefreshToken
+	cache               *AuthCache
+	cacheHost           *authCacheHost
+	authHeaderKey       string
+	cachedCredentials   *authCredentials
+	cachedCredHost      string
 }
 
 type authorizerConfig struct {
@@ -50,6 +55,13 @@ type authorizerConfig struct {
 	client              *http.Client
 	header              http.Header
 	onFetchRefreshToken OnFetchRefreshToken
+	cache               *AuthCache
+	cacheHost           *authCacheHost
+}
+
+type authCredentials struct {
+	username, secret string
+	id               [32]byte
 }
 
 // AuthorizerOpt configures an authorizer
@@ -108,203 +120,254 @@ func NewDockerAuthorizer(opts ...AuthorizerOpt) Authorizer {
 		ao.client = http.DefaultClient
 	}
 
-	return &dockerAuthorizer{
+	a := &dockerAuthorizer{
 		credentials:         ao.credentials,
 		client:              ao.client,
 		header:              ao.header,
 		handlers:            make(map[string]*authHandler),
 		onFetchRefreshToken: ao.onFetchRefreshToken,
 	}
+	if ao.cacheHost != nil && ao.onFetchRefreshToken == nil && ao.client.Jar == nil && ao.client.CheckRedirect == nil {
+		a.cache, a.cacheHost = ao.cache, ao.cacheHost
+		a.authHeaderKey = headerKey(ao.header)
+	}
+	return a
 }
 
 // Authorize handles auth request.
 func (a *dockerAuthorizer) Authorize(ctx context.Context, req *http.Request) error {
-	// skip if there is no auth handler
-	ah := a.getAuthHandler(req.URL.Host)
+	if a.cacheHost != nil && !a.cacheHost.matches(req) {
+		return nil
+	}
+	a.mu.RLock()
+	ah := a.handlers[req.URL.Host]
+	a.mu.RUnlock()
+
+	scope := a.sharedScope(ctx, req)
 	if ah == nil {
+		if scope != "" && ctx.Value(skipCachedBearer{}) == nil {
+			a.mu.Lock()
+			creds, err := a.getCredentials(req.URL.Host, false)
+			a.mu.Unlock()
+			if err == nil {
+				cache := &a.cacheHost.tokens
+				if key, result := cache.lookup(authScopeKey{credential: creds.id, scopes: scope}); result != nil {
+					bearerTokenUse{cache: cache, key: key, result: result, preemptive: true}.set(req)
+				}
+			}
+		}
+		return nil
+	}
+	if ah.scheme == auth.BasicAuth {
+		req.SetBasicAuth(ah.common.Username, ah.common.Secret)
 		return nil
 	}
 
-	auth, refreshToken, err := ah.authorize(ctx)
+	to := ah.common
+	to.Scopes = GetTokenScopes(ctx, to.Scopes)
+	key := authTokenKey{scope: authScopeKey{scopes: authKey(to.Scopes)}, realm: to.Realm, service: to.Service}
+	cache := ah.tokens
+	shared := scope != "" && ah.allowShared && shareableRealm(req.URL, to.Realm)
+	reused := false
+	if shared {
+		key.scope.credential = ah.credentialID
+		cache = &a.cacheHost.tokens
+		reused = cache.peek(key) != nil
+		if ah.tokens.peek(key) != nil {
+			// A redirected issuer's token cannot be shared; keep using the copy
+			// retained for this authorizer instead of refetching per request.
+			cache, shared = ah.tokens, false
+		}
+	}
+	result, err := cache.get(ctx, key, func() (fetchedToken, error) {
+		return a.fetchBearerToken(ctx, to, shared)
+	})
 	if err != nil {
 		return err
 	}
-
-	req.Header.Set("Authorization", auth)
-
-	if refreshToken != "" {
-		a.mu.RLock()
-		onFetchRefreshToken := a.onFetchRefreshToken
-		a.mu.RUnlock()
-		if onFetchRefreshToken != nil {
-			onFetchRefreshToken(ctx, refreshToken, req)
+	if shared && result.uncacheable {
+		// Redirected-issuer tokens cannot be shared; retain a copy in this
+		// authorizer (owner and coalesced waiters alike) and use it locally.
+		_, _ = ah.tokens.get(ctx, key, func() (fetchedToken, error) {
+			return fetchedToken{token: strings.TrimPrefix(result.token, "Bearer "), expiresIn: result.expiresIn}, nil
+		})
+		if local := ah.tokens.peek(key); local != nil {
+			cache, shared, result = ah.tokens, false, local
 		}
+	}
+
+	bearerTokenUse{cache: cache, key: key, result: result, reused: reused, accept: shared && key.scope.scopes == scope}.set(req)
+	if result.refreshToken != "" && a.onFetchRefreshToken != nil {
+		a.onFetchRefreshToken(ctx, result.refreshToken, req)
 	}
 	return nil
 }
 
-func (a *dockerAuthorizer) getAuthHandler(host string) *authHandler {
-	a.mu.Lock()
-	defer a.mu.Unlock()
+func (a *dockerAuthorizer) sharedScope(ctx context.Context, req *http.Request) string {
+	if a.cacheHost == nil || req.Response != nil || hasHeader(req.Header, "Authorization") || (req.Method != http.MethodHead && req.Method != http.MethodGet) {
+		return ""
+	}
+	if !registryPathMatches(a.cacheHost.key.path, req.URL) {
+		return ""
+	}
+	if !sameOrigin(&url.URL{Scheme: a.cacheHost.key.scheme, Host: a.cacheHost.key.host}, req.URL) {
+		return ""
+	}
+	if ns, ok := req.URL.Query()[namespaceQueryArg]; ok && (len(ns) != 1 || ns[0] != a.cacheHost.key.namespace) {
+		return ""
+	}
+	return authKey(GetTokenScopes(ctx, nil))
+}
 
-	return a.handlers[host]
+// getCredentials requires a.mu to be held.
+func (a *dockerAuthorizer) getCredentials(host string, refresh bool) (authCredentials, error) {
+	if a.cachedCredentials != nil && !refresh && a.cachedCredHost == host {
+		return *a.cachedCredentials, nil
+	}
+	a.cachedCredentials = nil
+	var creds authCredentials
+	if a.credentials != nil {
+		var err error
+		creds.username, creds.secret, err = a.credentials(host)
+		if err != nil {
+			return authCredentials{}, err
+		}
+	}
+	if a.cacheHost != nil {
+		creds.id = a.cache.digest(creds.username, creds.secret, a.authHeaderKey)
+		a.cachedCredentials = &creds
+		a.cachedCredHost = host
+	}
+	return creds, nil
+}
+
+func shareableRealm(registry *url.URL, realm string) bool {
+	u, err := url.Parse(realm)
+	return err == nil && u.Host != "" && u.User == nil && (u.Scheme == "https" || (u.Scheme == "http" && registry.Scheme == "http"))
 }
 
 func (a *dockerAuthorizer) AddResponses(ctx context.Context, responses []*http.Response) error {
 	last := responses[len(responses)-1]
 	host := last.Request.URL.Host
+	if a.cacheHost != nil && !a.cacheHost.matches(last.Request) {
+		return errdefs.ErrNotImplemented
+	}
+	used, sentToken := bearerTokenUsed(last.Request)
+	if sentToken {
+		used.cache.invalidate(used.key, used.result)
+	}
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, c := range auth.ParseAuthHeader(last.Header) {
 		if c.Scheme == auth.BearerAuth {
-			if retry, err := invalidAuthorization(ctx, c, responses); err != nil {
-				delete(a.handlers, host)
-				return err
-			} else if retry {
-				delete(a.handlers, host)
+			retry, err := invalidAuthorization(ctx, c, responses)
+			if err != nil && sentToken && (used.preemptive || used.reused) {
+				// A stale cached token must be refreshed even if a transient
+				// response preceded the challenge; a freshly fetched token that
+				// is rejected propagates the authorization failure.
+				retry, err = true, nil
 			}
-
-			// reuse existing handler
-			//
-			// assume that one registry will return the common
-			// challenge information, including realm and service.
-			// and the resource scope is only different part
-			// which can be provided by each request.
-			if _, ok := a.handlers[host]; ok {
+			if err != nil {
+				delete(a.handlers, host)
+				a.cachedCredentials = nil
+				return err
+			}
+			common, err := auth.GenerateTokenOptions(ctx, host, "", "", c)
+			if err != nil {
+				return err
+			}
+			refresh := retry || (sentToken && used.preemptive)
+			h := a.handlers[host]
+			reuse := !refresh && h != nil && h.scheme == auth.BearerAuth && h.common.Realm == common.Realm && h.common.Service == common.Service
+			allowShared := a.cacheHost != nil && registryPathMatches(a.cacheHost.key.path, last.Request.URL) &&
+				sameOrigin(&url.URL{Scheme: a.cacheHost.key.scheme, Host: a.cacheHost.key.host}, last.Request.URL)
+			if reuse && h.allowShared == allowShared && slices.Equal(h.common.Scopes, common.Scopes) {
 				return nil
 			}
-
-			var username, secret string
-			if a.credentials != nil {
-				var err error
-				username, secret, err = a.credentials(host)
-				if err != nil {
-					return err
-				}
-			}
-
-			common, err := auth.GenerateTokenOptions(ctx, host, username, secret, c)
+			creds, err := a.getCredentials(host, refresh)
 			if err != nil {
 				return err
 			}
+			common.Username, common.Secret = creds.username, creds.secret
 			common.FetchRefreshToken = a.onFetchRefreshToken != nil
-
-			a.handlers[host] = newAuthHandler(a.client, a.header, c.Scheme, common)
+			tokens := &tokenCache{}
+			if reuse && h.common.Username == creds.username && h.common.Secret == creds.secret {
+				tokens = h.tokens
+			}
+			a.handlers[host] = &authHandler{scheme: c.Scheme, common: common, credentialID: creds.id, tokens: tokens, allowShared: allowShared}
 			return nil
 		} else if c.Scheme == auth.BasicAuth && a.credentials != nil {
-			username, secret, err := a.credentials(host)
+			creds, err := a.getCredentials(host, true)
 			if err != nil {
 				return err
 			}
-
-			if username == "" || secret == "" {
+			if creds.username == "" || creds.secret == "" {
 				return fmt.Errorf("%w: no basic auth credentials", ErrInvalidAuthorization)
 			}
-
-			a.handlers[host] = newAuthHandler(a.client, a.header, c.Scheme, auth.TokenOptions{
-				Username: username,
-				Secret:   secret,
-			})
+			a.handlers[host] = &authHandler{scheme: c.Scheme, common: auth.TokenOptions{Username: creds.username, Secret: creds.secret}}
 			return nil
 		}
 	}
 	return fmt.Errorf("failed to find supported auth scheme: %w", errdefs.ErrNotImplemented)
 }
 
-// authResult is used to control limit rate.
-type authResult struct {
-	sync.WaitGroup
-	token          string
-	refreshToken   string
-	expirationTime *time.Time
-	err            error
+func acceptBearerToken(ctx context.Context, resp *http.Response, previous []*http.Response) {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || resp.Request == nil || resp.Request.Response != nil {
+		return
+	}
+	u, ok := bearerTokenUsed(resp.Request)
+	if !ok || !u.accept {
+		return
+	}
+	for _, challenge := range slices.Backward(previous) {
+		if challenge.StatusCode != http.StatusUnauthorized || challenge.Request == nil || challenge.Request.Response != nil || !sameRequest(challenge.Request, resp.Request) {
+			continue
+		}
+		for _, c := range auth.ParseAuthHeader(challenge.Header) {
+			if c.Scheme != auth.BearerAuth {
+				continue
+			}
+			to, err := auth.GenerateTokenOptions(ctx, challenge.Request.URL.Host, "", "", c)
+			if err == nil && to.Realm == u.key.realm && to.Service == u.key.service && authKey(GetTokenScopes(ctx, to.Scopes)) == u.key.scope.scopes {
+				u.cache.accept(u.key, u.result)
+			}
+			break
+		}
+		return
+	}
 }
 
-// authHandler is used to handle auth request per registry server.
 type authHandler struct {
-	sync.Mutex
-
-	header http.Header
-
-	client *http.Client
-
-	// only support basic and bearer schemes
-	scheme auth.AuthenticationScheme
-
-	// common contains common challenge answer
-	common auth.TokenOptions
-
-	// scopedTokens caches token indexed by scopes, which used in
-	// bearer auth case
-	scopedTokens map[string]*authResult
+	scheme       auth.AuthenticationScheme
+	common       auth.TokenOptions
+	credentialID [32]byte
+	tokens       *tokenCache
+	allowShared  bool
 }
 
-func newAuthHandler(client *http.Client, hdr http.Header, scheme auth.AuthenticationScheme, opts auth.TokenOptions) *authHandler {
-	return &authHandler{
-		header:       hdr,
-		client:       client,
-		scheme:       scheme,
-		common:       opts,
-		scopedTokens: map[string]*authResult{},
+func (a *dockerAuthorizer) fetchBearerToken(ctx context.Context, to auth.TokenOptions, shared bool) (_ fetchedToken, err error) {
+	client := a.client
+	redirected := false
+	if shared {
+		c := *client
+		c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			from := via[len(via)-1].URL
+			if !sameOrigin(via[0].URL, req.URL) || !sameOrigin(from, req.URL) {
+				upgrade := to.Secret == "" && from.Scheme == "http" && req.URL.Scheme == "https"
+				if req.Method != http.MethodGet || req.Body != nil || req.URL.User != nil || (from.Scheme != req.URL.Scheme && !upgrade) {
+					return errors.New("unsafe token endpoint redirect")
+				}
+				clear(req.Header)
+				redirected = true
+			}
+			return nil
+		}
+		client = &c
 	}
-}
-
-func (ah *authHandler) authorize(ctx context.Context) (string, string, error) {
-	switch ah.scheme {
-	case auth.BasicAuth:
-		return ah.doBasicAuth(ctx)
-	case auth.BearerAuth:
-		return ah.doBearerAuth(ctx)
-	default:
-		return "", "", fmt.Errorf("failed to find supported auth scheme: %s: %w", string(ah.scheme), errdefs.ErrNotImplemented)
-	}
-}
-
-func (ah *authHandler) doBasicAuth(ctx context.Context) (string, string, error) {
-	username, secret := ah.common.Username, ah.common.Secret
-
-	if username == "" || secret == "" {
-		return "", "", errors.New("failed to handle basic auth because missing username or secret")
-	}
-
-	auth := base64.StdEncoding.EncodeToString([]byte(username + ":" + secret))
-	return "Basic " + auth, "", nil
-}
-
-func (ah *authHandler) doBearerAuth(ctx context.Context) (token, refreshToken string, err error) {
-	// copy common tokenOptions
-	to := ah.common
-
-	to.Scopes = GetTokenScopes(ctx, to.Scopes)
-
-	// Docs: https://distribution.github.io/distribution/spec/auth/scope/
-	scoped := strings.Join(to.Scopes, " ")
-
-	// Keep track of the expiration time of cached bearer tokens so they can be
-	// refreshed when they expire without a server roundtrip.
-	var expirationTime *time.Time
-
-	ah.Lock()
-	if r, exist := ah.scopedTokens[scoped]; exist && (r.expirationTime == nil || r.expirationTime.After(time.Now())) {
-		ah.Unlock()
-		r.Wait()
-		return r.token, r.refreshToken, r.err
-	}
-
-	// only one fetch token job
-	r := new(authResult)
-	r.Add(1)
-	ah.scopedTokens[scoped] = r
-	ah.Unlock()
-
-	defer func() {
-		token = "Bearer " + token
-		r.token, r.refreshToken, r.err, r.expirationTime = token, refreshToken, err, expirationTime
-		r.Done()
-	}()
-
-	// fetch token for the resource scope
 	if to.Secret != "" {
 		defer func() {
 			if err != nil {
@@ -313,7 +376,7 @@ func (ah *authHandler) doBearerAuth(ctx context.Context) (token, refreshToken st
 		}()
 		// credential information is provided, use oauth POST endpoint
 		// TODO: Allow setting client_id
-		resp, err := auth.FetchTokenWithOAuth(ctx, ah.client, ah.header, "containerd-client", to)
+		resp, err := auth.FetchTokenWithOAuth(ctx, client, a.header, "containerd-client", to)
 		if err != nil {
 			if errStatus, ok := errors.AsType[remoteerrors.ErrUnexpectedStatus](err); ok {
 				// Registries without support for POST may return 404 for POST /v2/token.
@@ -321,38 +384,27 @@ func (ah *authHandler) doBearerAuth(ctx context.Context) (token, refreshToken st
 				// As of February 2018, JFrog Artifactory is known to return 401.
 				// As of January 2022, ACR is known to return 400.
 				if (errStatus.StatusCode == 405 && to.Username != "") || errStatus.StatusCode == 404 || errStatus.StatusCode == 401 || errStatus.StatusCode == 400 {
-					resp, err := auth.FetchToken(ctx, ah.client, ah.header, to)
+					resp, err := auth.FetchToken(ctx, client, a.header, to)
 					if err != nil {
-						return "", "", err
+						return fetchedToken{}, err
 					}
-					expirationTime = getExpirationTime(resp.ExpiresInSeconds)
-					return resp.Token, resp.RefreshToken, nil
+					return fetchedToken{resp.Token, resp.RefreshToken, resp.ExpiresInSeconds, redirected}, nil
 				}
 				log.G(ctx).WithFields(log.Fields{
 					"status": errStatus.Status,
 					"body":   string(errStatus.Body),
 				}).Debugf("token request failed")
 			}
-			return "", "", err
+			return fetchedToken{}, err
 		}
-		expirationTime = getExpirationTime(resp.ExpiresInSeconds)
-		return resp.AccessToken, resp.RefreshToken, nil
+		return fetchedToken{resp.AccessToken, resp.RefreshToken, resp.ExpiresInSeconds, redirected}, nil
 	}
 	// do request anonymously
-	resp, err := auth.FetchToken(ctx, ah.client, ah.header, to)
+	resp, err := auth.FetchToken(ctx, client, a.header, to)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to fetch anonymous token: %w", err)
+		return fetchedToken{}, fmt.Errorf("failed to fetch anonymous token: %w", err)
 	}
-	expirationTime = getExpirationTime(resp.ExpiresInSeconds)
-	return resp.Token, resp.RefreshToken, nil
-}
-
-func getExpirationTime(expiresInSeconds int) *time.Time {
-	if expiresInSeconds <= 0 {
-		return nil
-	}
-	expirationTime := time.Now().Add(time.Duration(expiresInSeconds) * time.Second)
-	return &expirationTime
+	return fetchedToken{resp.Token, resp.RefreshToken, resp.ExpiresInSeconds, redirected}, nil
 }
 
 func invalidAuthorization(ctx context.Context, c auth.Challenge, responses []*http.Response) (retry bool, _ error) {
@@ -362,7 +414,7 @@ func invalidAuthorization(ctx context.Context, c auth.Challenge, responses []*ht
 	}
 
 	n := len(responses)
-	if n == 1 || (n > 1 && !sameRequest(responses[n-2].Request, responses[n-1].Request)) {
+	if n == 1 || !hasHeader(responses[n-1].Request.Header, "Authorization") || !sameRequest(responses[n-2].Request, responses[n-1].Request) {
 		limitedErr := errStr
 		errLenghLimit := 64
 		if len(limitedErr) > errLenghLimit {

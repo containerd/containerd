@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -95,6 +96,9 @@ type Authorizer interface {
 type ResolverOptions struct {
 	// Hosts returns registry host configurations for a namespace.
 	Hosts RegistryHosts
+
+	// CacheHosts keeps the first namespace's hosts for the lifetime of this resolver.
+	CacheHosts bool
 
 	// Headers are the HTTP request header fields sent by the resolver
 	Headers http.Header
@@ -184,6 +188,7 @@ func DefaultHost(ns string) (string, error) {
 type dockerResolver struct {
 	hosts               RegistryHosts
 	header              http.Header
+	registryHeader      http.Header
 	resolveHeader       http.Header
 	tracker             StatusTracker
 	config              transfer.ImageResolverOptions
@@ -204,6 +209,7 @@ func NewResolver(options ResolverOptions) remotes.Resolver {
 		options.Headers = options.Headers.Clone()
 	}
 
+	registryHeader := options.Headers
 	resolveHeader := http.Header{}
 	if _, ok := options.Headers["Accept"]; !ok {
 		// set headers for all the types we support for resolution.
@@ -215,6 +221,7 @@ func NewResolver(options ResolverOptions) remotes.Resolver {
 		}, ", "))
 	} else {
 		resolveHeader["Accept"] = options.Headers["Accept"]
+		options.Headers = options.Headers.Clone()
 		delete(options.Headers, "Accept")
 	}
 
@@ -244,9 +251,13 @@ func NewResolver(options ResolverOptions) remotes.Resolver {
 		}
 		options.Hosts = ConfigureDefaultRegistries(opts...)
 	}
+	if options.CacheHosts {
+		options.Hosts = cacheRegistryHosts(options.Hosts)
+	}
 	return &dockerResolver{
 		hosts:               options.Hosts,
 		header:              options.Headers,
+		registryHeader:      registryHeader,
 		resolveHeader:       resolveHeader,
 		tracker:             options.Tracker,
 		warningHandler:      options.WarningHandler,
@@ -577,6 +588,7 @@ type dockerBase struct {
 	repository                string
 	hosts                     []RegistryHost
 	header                    http.Header
+	registryHeader            http.Header
 	performances              transfer.ImageResolverPerformanceSettings
 	limiter                   *semaphore.Weighted
 	ignoreDescriptorURLs      bool
@@ -609,6 +621,7 @@ func (r *dockerResolver) base(refspec reference.Spec) (*dockerBase, error) {
 		repository:                strings.TrimPrefix(refspec.Locator, host+"/"),
 		hosts:                     hosts,
 		header:                    r.header,
+		registryHeader:            r.registryHeader,
 		performances:              r.config.Performances,
 		limiter:                   r.config.DownloadLimiter,
 		ignoreDescriptorURLs:      r.config.IgnoreDescriptorURLs,
@@ -651,6 +664,7 @@ func (r *dockerBase) request(host RegistryHost, method string, ps ...string) *re
 		method:         method,
 		path:           p,
 		header:         header,
+		registryHeader: r.registryHeader,
 		host:           host,
 		refspec:        r.refspec,
 		warningHandler: r.warningHandler,
@@ -658,14 +672,13 @@ func (r *dockerBase) request(host RegistryHost, method string, ps ...string) *re
 }
 
 func (r *request) authorize(ctx context.Context, req *http.Request) error {
-	// Check if has header for host
-	if r.host.Authorizer != nil {
-		if err := r.host.Authorizer.Authorize(ctx, req); err != nil {
-			return err
-		}
+	if r.host.Authorizer == nil {
+		return nil
 	}
-
-	return nil
+	if r.skipCachedAuth {
+		ctx = context.WithValue(ctx, skipCachedBearer{}, true)
+	}
+	return r.host.Authorizer.Authorize(ctx, req)
 }
 
 func (r *request) addQuery(key, value string) (err error) {
@@ -698,20 +711,49 @@ func (r *request) addNamespace(ns string) error {
 }
 
 type request struct {
-	method         string
-	path           string
-	header         http.Header
-	host           RegistryHost
-	body           func() (io.ReadCloser, error)
-	size           int64
-	refspec        reference.Spec
-	warningHandler WarningHandler
+	method           string
+	path             string
+	header           http.Header
+	registryHeader   http.Header
+	generatedHeaders map[string]string
+	host             RegistryHost
+	body             func() (io.ReadCloser, error)
+	size             int64
+	refspec          reference.Spec
+	warningHandler   WarningHandler
+	skipCachedAuth   bool
 }
 
 func (r *request) clone() *request {
 	res := *r
 	res.header = r.header.Clone()
+	res.generatedHeaders = maps.Clone(r.generatedHeaders)
 	return &res
+}
+
+func (r *request) setHeader(key, value string) {
+	r.header.Set(key, value)
+	if hasHeader(r.registryHeader, key) || hasHeader(r.host.Header, key) {
+		if r.generatedHeaders == nil {
+			r.generatedHeaders = make(map[string]string)
+		}
+		r.generatedHeaders[http.CanonicalHeaderKey(key)] = value
+	}
+}
+
+func (r *request) stripExternalHeaders(h http.Header) {
+	for k := range h {
+		switch strings.ToLower(k) {
+		case "authorization", "proxy-authorization", "cookie", "cookie2":
+			delete(h, k)
+		default:
+			if value, ok := r.generatedHeaders[k]; ok {
+				h[k] = []string{value}
+			} else if hasHeader(r.registryHeader, k) || hasHeader(r.host.Header, k) {
+				delete(h, k)
+			}
+		}
+	}
 }
 
 func (r *request) do(ctx context.Context) (*http.Response, error) {
@@ -753,16 +795,33 @@ func (r *request) do(ctx context.Context) (*http.Response, error) {
 	if r.host.Client != nil {
 		*client = *r.host.Client
 	}
-	if client.CheckRedirect == nil {
-		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
+	checkRedirect := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		trusted := sameOrigin(via[0].URL, req.URL) && sameOrigin(via[len(via)-1].URL, req.URL)
+		// Same-authority scheme changes (TLS upgrade or opted-in HTTP fallback)
+		// keep challenge-driven auth; shared tokens stay origin-bound and are
+		// dropped below.
+		schemeChange := !trusted && equalASCIIFold(via[0].URL.Host, req.URL.Host) &&
+			((via[0].URL.Scheme == "http" && req.URL.Scheme == "https") || (via[0].URL.Scheme == "https" && req.URL.Scheme == "http"))
+		if !trusted && !schemeChange {
+			r.stripExternalHeaders(req.Header)
+		}
+		if u, ok := bearerTokenUsed(via[0]); ok && u.cache.shared && (!registryPathMatches(r.host.Path, req.URL) || schemeChange) {
+			req.Header.Del("Authorization")
+			trusted = false
+		}
+		if checkRedirect != nil {
+			return checkRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if _, used := bearerTokenUsed(req); (trusted || schemeChange) && !used {
 			if err := r.authorize(ctx, req); err != nil {
 				return fmt.Errorf("failed to authorize redirect: %w", err)
 			}
-			return nil
 		}
+		return nil
 	}
 
 	tracing.UpdateHTTPClient(client, tracing.Name("remotes.docker.resolver", "HTTPRequest"))
@@ -854,6 +913,9 @@ func (r *request) doWithRetriesInner(ctx context.Context, responses []*http.Resp
 		return nil, err
 	}
 
+	if len(responses) != 0 {
+		acceptBearerToken(ctx, resp, responses)
+	}
 	responses = append(responses, resp)
 	retry, err := r.retryRequest(ctx, responses, lastHost)
 	if err != nil {
@@ -917,17 +979,42 @@ func isTransientTransportErr(err error) bool {
 func (r *request) retryRequest(ctx context.Context, responses []*http.Response, lastHost bool) (bool, error) {
 	last := responses[len(responses)-1]
 	switch last.StatusCode {
-	case http.StatusUnauthorized:
-		log.G(ctx).WithField("header", last.Header.Get("WWW-Authenticate")).Debug("Unauthorized")
-		if r.host.Authorizer != nil {
-			if err := r.host.Authorizer.AddResponses(ctx, responses); err == nil {
-				return true, nil
-			} else if !errdefs.IsNotImplemented(err) {
-				return false, err
+	case http.StatusUnauthorized, http.StatusForbidden:
+		if last.Request == nil {
+			return false, nil
+		}
+		origin := url.URL{Scheme: r.host.Scheme, Host: r.host.Host}
+		actual := last.Request.URL
+		// Normalized same-origin URLs and unchanged authorities stay trusted for
+		// auth across scheme changes (TLS upgrade, HTTP fallback, or a redirect
+		// between them); other hosts must not teach us challenges.
+		if !sameOrigin(&origin, actual) && !equalASCIIFold(origin.Host, actual.Host) {
+			return false, nil
+		}
+		retryWithoutToken := false
+		if u, ok := bearerTokenUsed(last.Request); ok && sameOrigin(&origin, actual) {
+			// Discard a rejected shared token even when sent after a challenge or
+			// carried across a same-origin redirect; only a preemptive use gets
+			// the unauthenticated recovery retry.
+			if u.cache.shared || (u.preemptive && !r.skipCachedAuth) {
+				u.cache.invalidate(u.key, u.result)
+			}
+			if u.preemptive && !r.skipCachedAuth {
+				r.skipCachedAuth = true
+				retryWithoutToken = true
 			}
 		}
-
-		return false, nil
+		if last.StatusCode == http.StatusUnauthorized {
+			log.G(ctx).WithField("header", last.Header.Get("WWW-Authenticate")).Debug("Unauthorized")
+			if r.host.Authorizer != nil {
+				if err := r.host.Authorizer.AddResponses(ctx, responses); err == nil {
+					return true, nil
+				} else if !errdefs.IsNotImplemented(err) {
+					return false, err
+				}
+			}
+		}
+		return retryWithoutToken, nil
 	case http.StatusMethodNotAllowed:
 		// Support registries which have not properly implemented the HEAD method for
 		// manifests endpoint
@@ -965,14 +1052,14 @@ func (r *request) sanitizedURL() string {
 
 func (r *request) setMediaType(mediatype string) {
 	if mediatype == "" {
-		r.header.Set("Accept", "*/*")
+		r.setHeader("Accept", "*/*")
 	} else {
-		r.header.Set("Accept", strings.Join([]string{mediatype, `*/*`}, ", "))
+		r.setHeader("Accept", strings.Join([]string{mediatype, `*/*`}, ", "))
 	}
 }
 
 func (r *request) setOffset(offset int64) {
-	r.header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+	r.setHeader("Range", fmt.Sprintf("bytes=%d-", offset))
 }
 
 func requestFields(req *http.Request) log.Fields {
