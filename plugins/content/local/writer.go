@@ -71,8 +71,9 @@ func (w *writer) Digest() digest.Digest {
 func (w *writer) Write(p []byte) (n int, err error) {
 	n, err = w.fp.Write(p)
 	w.digester.Hash().Write(p[:n])
-	w.offset += int64(len(p))
+	w.offset += int64(n)
 	w.updatedAt = time.Now()
+	w.maybeWriteback(n, err)
 	return n, err
 }
 
