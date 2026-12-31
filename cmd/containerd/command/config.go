@@ -175,6 +175,13 @@ func streamProcessors() map[string]srvconfig.StreamProcessor {
 			Args:    ctdDecoderArgs,
 			Env:     ctdDecoderEnv,
 		},
+		basename + ".tar.zstd": {
+			Accepts: []string{images.MediaTypeImageLayerZstdEncrypted},
+			Returns: ocispec.MediaTypeImageLayerZstd,
+			Path:    ctdDecoder,
+			Args:    ctdDecoderArgs,
+			Env:     ctdDecoderEnv,
+		},
 		basename + ".tar": {
 			Accepts: []string{images.MediaTypeImageLayerEncrypted},
 			Returns: ocispec.MediaTypeImageLayer,
