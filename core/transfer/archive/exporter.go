@@ -18,6 +18,7 @@ package archive
 
 import (
 	"context"
+	"errors"
 	"io"
 
 	"github.com/containerd/typeurl/v2"
@@ -40,6 +41,10 @@ func init() {
 	plugins.Register(&transfertypes.ImageExportStream{}, &ImageExportStream{})
 	plugins.Register(&transfertypes.ImageImportStream{}, &ImageImportStream{})
 }
+
+// ExportCompletionTrailer signals that the server closes the byte stream when the export ends.
+// Older servers omit it and may leave the stream open after the RPC returns.
+const ExportCompletionTrailer = "containerd-export-stream-complete"
 
 type ExportOpt func(*ImageExportStream)
 
@@ -77,6 +82,10 @@ type ImageExportStream struct {
 	stream    io.WriteCloser
 	mediaType string
 
+	closeAfterExport bool
+	receiveDone      chan struct{}
+	receiveErr       error
+
 	platforms                 []v1.Platform
 	allPlatforms              bool
 	skipCompatibilityManifest bool
@@ -106,7 +115,11 @@ func (iis *ImageExportStream) Export(ctx context.Context, cs content.Store, imgs
 	if iis.skipNonDistributable {
 		opts = append(opts, archive.WithSkipNonDistributableBlobs())
 	}
-	return archive.Export(ctx, cs, iis.stream, opts...)
+	err := archive.Export(ctx, cs, iis.stream, opts...)
+	if iis.closeAfterExport {
+		return errors.Join(err, iis.stream.Close())
+	}
+	return err
 }
 
 func (iis *ImageExportStream) MarshalAny(ctx context.Context, sm streaming.StreamCreator) (typeurl.Any, error) {
@@ -116,12 +129,18 @@ func (iis *ImageExportStream) MarshalAny(ctx context.Context, sm streaming.Strea
 		return nil, err
 	}
 
-	// Receive stream and copy to writer
+	iis.receiveDone = make(chan struct{})
 	go func() {
-		if _, err := io.Copy(iis.stream, tstreaming.ReceiveStream(ctx, stream)); err != nil {
-			log.G(ctx).WithError(err).WithField("streamid", sid).Errorf("error copying stream")
+		defer close(iis.receiveDone)
+		reader := tstreaming.ReceiveStream(ctx, stream)
+		_, err := io.Copy(iis.stream, reader)
+		if closer, ok := reader.(io.Closer); ok {
+			closer.Close()
 		}
-		iis.stream.Close()
+		iis.receiveErr = errors.Join(err, iis.stream.Close())
+		if iis.receiveErr != nil {
+			log.G(ctx).WithError(iis.receiveErr).WithField("streamid", sid).Error("error writing export stream")
+		}
 	}()
 
 	var specified []*types.Platform
@@ -144,6 +163,16 @@ func (iis *ImageExportStream) MarshalAny(ctx context.Context, sm streaming.Strea
 	return typeurl.MarshalAny(s)
 }
 
+// WaitForExport waits until a marshaled export finishes writing and closing its destination.
+func (iis *ImageExportStream) WaitForExport(ctx context.Context) error {
+	select {
+	case <-iis.receiveDone:
+		return iis.receiveErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (iis *ImageExportStream) UnmarshalAny(ctx context.Context, sm streaming.StreamGetter, anyType typeurl.Any) error {
 	var s transfertypes.ImageExportStream
 	if err := typeurl.UnmarshalTo(anyType, &s); err != nil {
@@ -158,6 +187,7 @@ func (iis *ImageExportStream) UnmarshalAny(ctx context.Context, sm streaming.Str
 
 	specified := types.OCIPlatformFromProto(s.Platforms)
 	iis.stream = tstreaming.WriteByteStream(ctx, stream)
+	iis.closeAfterExport = true
 	iis.mediaType = s.MediaType
 	iis.platforms = specified
 	iis.allPlatforms = s.AllPlatforms

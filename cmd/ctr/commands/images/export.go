@@ -95,7 +95,11 @@ When '--all-platforms' is given all images in a manifest list must be available.
 		defer w.Close()
 
 		if !cmd.Bool("local") {
-			pf, done := ProgressHandler(ctx, os.Stdout)
+			progressOut := os.Stdout
+			if out == "-" {
+				progressOut = os.Stderr
+			}
+			pf, done := ProgressHandler(ctx, progressOut)
 			defer done()
 
 			exportOpts := []tarchive.ExportOpt{}
