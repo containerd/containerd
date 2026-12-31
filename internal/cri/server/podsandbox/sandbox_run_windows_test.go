@@ -28,7 +28,6 @@ import (
 	"github.com/containerd/containerd/v2/internal/cri/annotations"
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	"github.com/containerd/containerd/v2/internal/cri/opts"
-	sandboxstore "github.com/containerd/containerd/v2/internal/cri/store/sandbox"
 )
 
 func getRunPodSandboxTestData(criCfg criconfig.Config) (*runtime.PodSandboxConfig, *imagespec.ImageConfig, func(*testing.T, string, *runtimespec.Spec)) {
@@ -113,37 +112,47 @@ func TestSandboxWindowsNetworkNamespace(t *testing.T) {
 	assert.Equal(t, nsPath, spec.Windows.Network.NetworkNamespace)
 }
 
-func TestSandboxWindowsReadyOnCreateAnnotation(t *testing.T) {
+func TestSandboxWindowsSkipPauseContainer(t *testing.T) {
 	for _, testCase := range []struct {
-		name     string
-		nsPath   string
-		created  bool
-		allowRaw bool
-		want     string
+		name        string
+		nsPath      string
+		policy      string
+		hostProcess bool
+		passthrough bool
+		want        bool
 	}{
-		{name: "resolved decision without passthrough", nsPath: "test-cni", created: true, want: "true"},
-		{name: "unconfirmed passthrough", nsPath: "test-cni", allowRaw: true},
-		{name: "host network passthrough", allowRaw: true},
+		{name: "opt in without passthrough", nsPath: "test-cni", policy: "true", want: true},
+		{name: "opt in with passthrough", nsPath: "test-cni", policy: "true", passthrough: true, want: true},
+		{name: "real pause", nsPath: "test-cni", policy: "false", passthrough: true},
+		{name: "internal annotation alone", nsPath: "test-cni", passthrough: true},
+		{name: "no private namespace", policy: "true", passthrough: true},
+		{name: "host process", hostProcess: true, policy: "true", passthrough: true},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			c := newControllerService()
 			config, imageConfig, _ := getRunPodSandboxTestData(c.config)
-			config.Annotations[hcsshimannotations.WCOWReadyOnCreate] = "true"
+			config.Windows.SecurityContext.HostProcess = testCase.hostProcess
+			if testCase.policy != "" {
+				config.Annotations[annotations.WindowsSkipPauseContainer] = testCase.policy
+			}
 			var passthrough []string
-			if testCase.allowRaw {
-				passthrough = []string{hcsshimannotations.WCOWReadyOnCreate}
+			if testCase.passthrough {
+				config.Annotations[hcsshimannotations.WCOWReadyOnCreate] = "true"
+				passthrough = []string{hcsshimannotations.WCOWReadyOnCreate, annotations.WindowsSkipPauseContainer, "c"}
 			}
 			spec, err := c.sandboxContainerSpec("test-id", config, imageConfig, testCase.nsPath, "", passthrough)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if testCase.allowRaw {
-				assert.Equal(t, "true", spec.Annotations[hcsshimannotations.WCOWReadyOnCreate])
+			if testCase.passthrough {
+				assert.Equal(t, "d", spec.Annotations["c"])
 			}
-			setWindowsReadyOnCreateAnnotation(spec, sandboxstore.Metadata{NetNSPath: testCase.nsPath, WindowsReadyOnCreate: testCase.created})
-			value, present := spec.Annotations[hcsshimannotations.WCOWReadyOnCreate]
-			assert.Equal(t, testCase.want != "", present)
-			assert.Equal(t, testCase.want, value)
+			assert.NotContains(t, spec.Annotations, annotations.WindowsSkipPauseContainer)
+			if testCase.want {
+				assert.Equal(t, "true", spec.Annotations[hcsshimannotations.WCOWReadyOnCreate])
+			} else {
+				assert.NotContains(t, spec.Annotations, hcsshimannotations.WCOWReadyOnCreate)
+			}
 		})
 	}
 }

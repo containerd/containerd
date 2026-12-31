@@ -94,6 +94,12 @@ const (
 
 	// WindowsHostProcess is used by hcsshim to identify windows pods that are running HostProcesses
 	WindowsHostProcess = "microsoft.com/hostprocess-container"
+
+	// WindowsSkipPauseContainer opts a process-isolated Windows Pod out of running
+	// a real pause container. With "true", HNS (15.2+) must keep the Pod's network
+	// compartment alive instead. With "false" or no annotation, new Pods retain
+	// the existing pause container behavior. Existing sandboxes are not converted.
+	WindowsSkipPauseContainer = "io.containerd.cri/windows-skip-pause-container"
 )
 
 // DefaultCRIAnnotations are the default set of CRI annotations to

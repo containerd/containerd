@@ -20,12 +20,21 @@ import (
 	"errors"
 	"testing"
 
-	hcsshimannotations "github.com/Microsoft/hcsshim/pkg/annotations"
 	"github.com/containerd/errdefs"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
+
+	"github.com/containerd/containerd/v2/internal/cri/annotations"
 )
 
-func TestWindowsReadyOnCreateRequested(t *testing.T) {
+func TestWindowsSkipPauseContainerRequested(t *testing.T) {
+	service := newTestCRIService()
+	if err := service.initPlatform(); err != nil {
+		t.Fatal(err)
+	}
+	if service.createSandboxNetNS == nil {
+		t.Fatal("Windows CRI service did not register its namespace creator")
+	}
+
 	for _, testCase := range []struct {
 		name    string
 		value   string
@@ -40,18 +49,17 @@ func TestWindowsReadyOnCreateRequested(t *testing.T) {
 		{name: "empty", present: true, invalid: true},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			config := &runtime.PodSandboxConfig{}
+			var podAnnotations map[string]string
 			if testCase.present {
-				config.Annotations = map[string]string{hcsshimannotations.WCOWReadyOnCreate: testCase.value}
+				podAnnotations = map[string]string{annotations.WindowsSkipPauseContainer: testCase.value}
 			}
 			if testCase.invalid {
-				namespace, confirmed, err := createSandboxNetNS("unused", config)
-				if namespace != nil || confirmed || !errors.Is(err, errdefs.ErrInvalidArgument) {
-					t.Fatalf("invalid request returned namespace=%v, confirmed=%t, err=%v", namespace, confirmed, err)
+				if namespace, err := service.createSandboxNetNS("unused", podAnnotations); namespace != nil || !errors.Is(err, errdefs.ErrInvalidArgument) {
+					t.Fatalf("invalid request returned namespace=%v, err=%v", namespace, err)
 				}
 				return
 			}
-			if requested, err := windowsReadyOnCreateRequested(config); err != nil || requested != testCase.want {
+			if requested, err := windowsSkipPauseContainerRequested(podAnnotations); err != nil || requested != testCase.want {
 				t.Fatalf("requested=%t, err=%v, want %t", requested, err, testCase.want)
 			}
 		})

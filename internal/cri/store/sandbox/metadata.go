@@ -76,8 +76,6 @@ type Metadata struct {
 	Config *runtime.PodSandboxConfig
 	// NetNSPath is the network namespace used by the sandbox.
 	NetNSPath string
-	// WindowsReadyOnCreate records successful creation of a ReadyOnCreate namespace.
-	WindowsReadyOnCreate bool `json:",omitempty"`
 	// IP of Pod if it is attached to non host network
 	IP string
 	// AdditionalIPs of the Pod if it is attached to non host network
