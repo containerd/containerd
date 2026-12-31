@@ -28,7 +28,7 @@ import (
 )
 
 var (
-	regexCleanLine = lazyregexp.New("\x1b\\[[0-9]+m[\x1b]?")
+	regexCleanLine = lazyregexp.New("\x1b\\[[0-9]+m")
 )
 
 // Writer buffers writes until flush, at which time the last screen is cleared
