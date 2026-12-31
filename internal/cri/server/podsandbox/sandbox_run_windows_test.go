@@ -19,6 +19,7 @@ package podsandbox
 import (
 	"testing"
 
+	hcsshimannotations "github.com/Microsoft/hcsshim/pkg/annotations"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
 	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
@@ -109,4 +110,49 @@ func TestSandboxWindowsNetworkNamespace(t *testing.T) {
 	assert.NotNil(t, spec.Windows)
 	assert.NotNil(t, spec.Windows.Network)
 	assert.Equal(t, nsPath, spec.Windows.Network.NetworkNamespace)
+}
+
+func TestSandboxWindowsSkipPauseContainer(t *testing.T) {
+	for _, testCase := range []struct {
+		name        string
+		nsPath      string
+		policy      string
+		hostProcess bool
+		passthrough bool
+		want        bool
+	}{
+		{name: "opt in without passthrough", nsPath: "test-cni", policy: "true", want: true},
+		{name: "opt in with passthrough", nsPath: "test-cni", policy: "true", passthrough: true, want: true},
+		{name: "real pause", nsPath: "test-cni", policy: "false", passthrough: true},
+		{name: "internal annotation alone", nsPath: "test-cni", passthrough: true},
+		{name: "no private namespace", policy: "true", passthrough: true},
+		{name: "host process", hostProcess: true, policy: "true", passthrough: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			c := newControllerService()
+			config, imageConfig, _ := getRunPodSandboxTestData(c.config)
+			config.Windows.SecurityContext.HostProcess = testCase.hostProcess
+			if testCase.policy != "" {
+				config.Annotations[annotations.WindowsSkipPauseContainer] = testCase.policy
+			}
+			var passthrough []string
+			if testCase.passthrough {
+				config.Annotations[hcsshimannotations.WCOWReadyOnCreate] = "true"
+				passthrough = []string{hcsshimannotations.WCOWReadyOnCreate, annotations.WindowsSkipPauseContainer, "c"}
+			}
+			spec, err := c.sandboxContainerSpec("test-id", config, imageConfig, testCase.nsPath, "", passthrough)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if testCase.passthrough {
+				assert.Equal(t, "d", spec.Annotations["c"])
+			}
+			assert.NotContains(t, spec.Annotations, annotations.WindowsSkipPauseContainer)
+			if testCase.want {
+				assert.Equal(t, "true", spec.Annotations[hcsshimannotations.WCOWReadyOnCreate])
+			} else {
+				assert.NotContains(t, spec.Annotations, hcsshimannotations.WCOWReadyOnCreate)
+			}
+		})
+	}
 }

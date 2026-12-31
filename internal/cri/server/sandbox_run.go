@@ -249,7 +249,11 @@ func (c *criService) RunPodSandbox(ctx context.Context, r *runtime.RunPodSandbox
 		}
 
 		if !userNsEnabled {
-			sandbox.NetNS, err = netns.NewNetNS(netnsMountDir)
+			if c.createSandboxNetNS != nil {
+				sandbox.NetNS, err = c.createSandboxNetNS(netnsMountDir, config.GetAnnotations())
+			} else {
+				sandbox.NetNS, err = netns.NewNetNS(netnsMountDir)
+			}
 		} else {
 			usernsOpts := config.GetLinux().GetSecurityContext().GetNamespaceOptions().GetUsernsOptions()
 			sandbox.NetNS, err = c.setupNetnsWithinUserns(netnsMountDir, usernsOpts)

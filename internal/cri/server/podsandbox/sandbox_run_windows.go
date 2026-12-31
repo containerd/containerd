@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strconv"
 
+	hcsshimannotations "github.com/Microsoft/hcsshim/pkg/annotations"
 	apitypes "github.com/containerd/containerd/api/types"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -82,13 +83,27 @@ func (c *Controller) sandboxContainerSpec(id string, config *runtime.PodSandboxC
 		specOpts = append(specOpts, customopts.WithAnnotation(pKey, pValue))
 	}
 
-	specOpts = append(specOpts, customopts.WithAnnotation(annotations.WindowsHostProcess, strconv.FormatBool(config.GetWindows().GetSecurityContext().GetHostProcess())))
+	hostProcess := config.GetWindows().GetSecurityContext().GetHostProcess()
+	specOpts = append(specOpts, customopts.WithAnnotation(annotations.WindowsHostProcess, strconv.FormatBool(hostProcess)))
 
 	specOpts = append(specOpts,
 		oci.WithAnnotations(annotations.DefaultCRIAnnotations(id, "", c.getSandboxImageName(), config, true)),
 	)
 
-	return c.runtimeSpec(id, specOpts...)
+	spec, err := c.runtimeSpec(id, specOpts...)
+	if err != nil {
+		return nil, err
+	}
+
+	// RunPodSandbox fails an opt-in if it cannot create the ReadyOnCreate namespace.
+	// Never let annotation passthrough supply the runhcs decision, including for
+	// HostProcess Pods, which do not create a private namespace.
+	delete(spec.Annotations, annotations.WindowsSkipPauseContainer)
+	delete(spec.Annotations, hcsshimannotations.WCOWReadyOnCreate)
+	if !hostProcess && nsPath != "" && config.GetAnnotations()[annotations.WindowsSkipPauseContainer] == "true" {
+		spec.Annotations[hcsshimannotations.WCOWReadyOnCreate] = "true"
+	}
+	return spec, nil
 }
 
 // No sandbox container spec options for windows yet.

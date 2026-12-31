@@ -18,13 +18,42 @@ package server
 
 import (
 	"errors"
+	"fmt"
 
-	"github.com/containerd/containerd/v2/pkg/netns"
+	"github.com/containerd/errdefs"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
+
+	"github.com/containerd/containerd/v2/internal/cri/annotations"
+	"github.com/containerd/containerd/v2/pkg/netns"
 )
 
 func (c *criService) bringUpLoopback(string) error {
 	return nil
+}
+
+func windowsSkipPauseContainerRequested(podAnnotations map[string]string) (bool, error) {
+	value, present := podAnnotations[annotations.WindowsSkipPauseContainer]
+	if !present || value == "false" {
+		return false, nil
+	}
+	if value == "true" {
+		return true, nil
+	}
+	return false, fmt.Errorf("invalid %s annotation %q: expected true or false: %w", annotations.WindowsSkipPauseContainer, value, errdefs.ErrInvalidArgument)
+}
+
+// A real pause container normally keeps the Windows network compartment alive.
+// An opted-in Pod needs HNS to own it instead, so namespace creation must fail
+// rather than fall back to a legacy namespace if ReadyOnCreate is unavailable.
+func createWindowsSandboxNetNS(baseDir string, podAnnotations map[string]string) (*netns.NetNS, error) {
+	skipPause, err := windowsSkipPauseContainerRequested(podAnnotations)
+	if err != nil {
+		return nil, err
+	}
+	if skipPause {
+		return netns.NewNetNSWithReadyOnCreate()
+	}
+	return netns.NewNetNS(baseDir)
 }
 
 func (c *criService) setupNetnsWithinUserns(basedir string, cfg *runtime.UserNamespace) (*netns.NetNS, error) {

@@ -17,10 +17,54 @@
 package server
 
 import (
+	"errors"
 	"testing"
 
+	"github.com/containerd/errdefs"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
+
+	"github.com/containerd/containerd/v2/internal/cri/annotations"
 )
+
+func TestWindowsSkipPauseContainerRequested(t *testing.T) {
+	service := newTestCRIService()
+	if err := service.initPlatform(); err != nil {
+		t.Fatal(err)
+	}
+	if service.createSandboxNetNS == nil {
+		t.Fatal("Windows CRI service did not register its namespace creator")
+	}
+
+	for _, testCase := range []struct {
+		name    string
+		value   string
+		present bool
+		want    bool
+		invalid bool
+	}{
+		{name: "absent"},
+		{name: "false", value: "false", present: true},
+		{name: "true", value: "true", present: true, want: true},
+		{name: "uppercase", value: "TRUE", present: true, invalid: true},
+		{name: "empty", present: true, invalid: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			var podAnnotations map[string]string
+			if testCase.present {
+				podAnnotations = map[string]string{annotations.WindowsSkipPauseContainer: testCase.value}
+			}
+			if testCase.invalid {
+				if namespace, err := service.createSandboxNetNS("unused", podAnnotations); namespace != nil || !errors.Is(err, errdefs.ErrInvalidArgument) {
+					t.Fatalf("invalid request returned namespace=%v, err=%v", namespace, err)
+				}
+				return
+			}
+			if requested, err := windowsSkipPauseContainerRequested(podAnnotations); err != nil || requested != testCase.want {
+				t.Fatalf("requested=%t, err=%v, want %t", requested, err, testCase.want)
+			}
+		})
+	}
+}
 
 func TestWindowsHostNetwork(t *testing.T) {
 	tests := []struct {
