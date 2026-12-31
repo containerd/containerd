@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sync"
 	"time"
 
@@ -40,6 +41,11 @@ var bufPool = &sync.Pool{
 		buffer := make([]byte, maxRead)
 		return &buffer
 	},
+}
+
+// addCredit returns remaining plus update, capped at MaxInt32 so a peer cannot overflow it.
+func addCredit(remaining int64, update int32) int64 {
+	return min(remaining+int64(update), math.MaxInt32)
 }
 
 func SendStream(ctx context.Context, r io.Reader, stream streaming.Stream) {
@@ -67,6 +73,11 @@ func SendStream(ctx context.Context, r io.Reader, stream streaming.Stream) {
 			}
 			switch v := i.(type) {
 			case *transferapi.WindowUpdate:
+				// Only positive credit is valid; a negative update would make the [:max] bound negative.
+				if v.Update <= 0 {
+					log.G(ctx).Warnf("ignoring non-positive window update: %d", v.Update)
+					continue
+				}
 				select {
 				case <-ctx.Done():
 					return
@@ -83,7 +94,7 @@ func SendStream(ctx context.Context, r io.Reader, stream streaming.Stream) {
 		buf := bufPool.Get().(*[]byte)
 		defer bufPool.Put(buf)
 
-		var remaining int32
+		var remaining int64
 
 		for {
 			if remaining > 0 {
@@ -93,7 +104,7 @@ func SendStream(ctx context.Context, r io.Reader, stream streaming.Stream) {
 					// TODO: Send error message on stream before close to allow remote side to return error
 					return
 				case update := <-window:
-					remaining += update
+					remaining = addCredit(remaining, update)
 				default:
 				}
 			} else {
@@ -102,18 +113,21 @@ func SendStream(ctx context.Context, r io.Reader, stream streaming.Stream) {
 				case <-ctx.Done():
 					// TODO: Send error message on stream before close to allow remote side to return error
 					return
-				case update := <-window:
-					remaining = update
+				case update, ok := <-window:
+					if !ok {
+						return
+					}
+					remaining = int64(update)
 				}
 			}
 			var max int32 = maxRead
-			if max > remaining {
-				max = remaining
+			if int64(max) > remaining {
+				max = int32(remaining)
 			}
 			b := (*buf)[:max]
 			n, readErr := r.Read(b)
 			if n > 0 {
-				remaining = remaining - int32(n)
+				remaining = remaining - int64(n)
 
 				data := &transferapi.Data{
 					Data: b[:n],
