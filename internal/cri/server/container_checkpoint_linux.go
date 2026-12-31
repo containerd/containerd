@@ -28,7 +28,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 
 	crmetadata "github.com/checkpoint-restore/checkpointctl/lib"
@@ -356,30 +355,41 @@ func writeCriuCheckpointData(ctx context.Context, store content.Store, desc v1.D
 	if err := os.MkdirAll(checkpointDirectory, 0o700); err != nil {
 		return err
 	}
-	tr := tar.NewReader(content.NewReader(ra))
+	return extractCriuCheckpointTar(tar.NewReader(content.NewReader(ra)), checkpointDirectory)
+}
+
+func extractCriuCheckpointTar(tr *tar.Reader, checkpointDirectory string) error {
 	for {
 		header, err := tr.Next()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				break
+				return nil
 			}
 			return err
 		}
-		if strings.Contains(header.Name, "..") {
-			return errors.New("found illegal string '..' in checkpoint archive")
+		clean := filepath.Clean(header.Name)
+		if header.Typeflag == tar.TypeDir && clean == "." {
+			continue
 		}
-		destFile, err := os.Create(filepath.Join(checkpointDirectory, header.Name))
-		if err != nil {
-			return err
+		if !filepath.IsLocal(clean) || filepath.Base(clean) != clean {
+			return fmt.Errorf("invalid path %q in checkpoint archive", header.Name)
 		}
-		defer destFile.Close()
-
-		_, err = io.CopyN(destFile, tr, header.Size)
-		if err != nil {
+		if header.Typeflag != tar.TypeReg {
+			return fmt.Errorf("unsupported entry %q (type %q) in checkpoint archive", header.Name, header.Typeflag)
+		}
+		if err := writeCheckpointTarFile(filepath.Join(checkpointDirectory, clean), tr, header.Size); err != nil {
 			return err
 		}
 	}
-	return nil
+}
+
+func writeCheckpointTarFile(destPath string, r io.Reader, size int64) error {
+	destFile, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.CopyN(destFile, r, size)
+	return errors.Join(copyErr, destFile.Close())
 }
 
 func writeRootFsDiffTar(ctx context.Context, store content.Store, desc v1.Descriptor, cpPath string) error {
