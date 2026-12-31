@@ -136,7 +136,21 @@ func (m *Mount) mount(target string) (err error) {
 	//
 	// NOTE: 512 is a buffer during pagesize check.
 	if m.Type == "overlay" && optionsSize(options) >= pagesize-512 {
-		chdir, options = compactLowerdirOption(options)
+		compact := true
+		if _, dirs := findOverlayLowerdirs(options); slices.Contains(dirs, "") {
+			// with data-only layers, compact only options that do not fit
+			// as they are (the kernel keeps one byte of the page), and only
+			// for an absolute target, which does not depend on the working
+			// directory
+			cur, err := parseMountOptions(options)
+			if err != nil {
+				return err
+			}
+			compact = filepath.IsAbs(target) && len(strings.Join(cur.data, ",")) >= pagesize
+		}
+		if compact {
+			chdir, options = compactLowerdirOption(options)
+		}
 		// recalculate opt in case of lowerdirs have been replaced
 		// by idmapped ones OR idmapped mounts' not used/supported.
 		if recalcOpt || (opt.uidmap == "" || opt.gidmap == "") {
@@ -163,7 +177,8 @@ func (m *Mount) mount(target string) (err error) {
 	}
 
 	dataInStr := strings.Join(opt.data, ",")
-	if len(dataInStr) > pagesize {
+	// the kernel keeps the last byte of the page for the terminator
+	if len(dataInStr) >= pagesize {
 		return errors.New("mount options is too long")
 	}
 
@@ -308,7 +323,7 @@ func doPrepareIDMappedOverlay(tmpDir string, lowerDirs []string, usernsFd int) (
 // getCommonDirectory finds the common directory among the lowerDirs passed in.
 // "/" and "." are considered invalid common directories and are treated as error
 func getCommonDirectory(lowerDirs []string) (string, error) {
-	commonPrefix := longestCommonPrefix(lowerDirs)
+	commonPrefix := longestCommonPrefix(lowerdirPaths(lowerDirs))
 	if commonPrefix == "" {
 		return "", errors.New("no common prefix found")
 	}
@@ -330,6 +345,11 @@ func buildIDMappedPaths(lowerDirs []string, commonDir, idMappedDir string) []str
 	tmpLowerDirs := make([]string, 0, len(lowerDirs))
 
 	for _, lowerDir := range lowerDirs {
+		if lowerDir == "" {
+			// the "::" data-only separator, not a path
+			tmpLowerDirs = append(tmpLowerDirs, "")
+			continue
+		}
 		relativePath := strings.TrimPrefix(lowerDir, commonDir)
 		tmpLowerDirs = append(tmpLowerDirs, filepath.Join(idMappedDir, relativePath))
 	}
@@ -417,8 +437,17 @@ func compactLowerdirOption(opts []string) (string, []string) {
 		return "", opts
 	}
 
+	if slices.Contains(dirs, "") && !compactsWithDataOnly(opts) {
+		return "", opts
+	}
+
+	if hasEscapedColon(opts[idx]) {
+		// splitting on ":" also splits escaped colons
+		return "", opts
+	}
+
 	// find out common dir
-	commondir := longestCommonPrefix(dirs)
+	commondir := longestCommonPrefix(lowerdirPaths(dirs))
 	if commondir == "" {
 		return "", opts
 	}
@@ -430,14 +459,26 @@ func compactLowerdirOption(opts []string) (string, []string) {
 	if commondir == "/" || commondir == "." {
 		return "", opts
 	}
+	if strings.Contains(commondir, `\`) {
+		// chdir does not decode mount-option escapes
+		return "", opts
+	}
 	commondir = commondir + "/"
 
 	newdirs := make([]string, 0, len(dirs))
 	for _, dir := range dirs {
-		if len(dir) <= len(commondir) {
+		if dir == "" {
+			// the "::" data-only separator, not a path
+			newdirs = append(newdirs, "")
+			continue
+		}
+		// path.Dir cleans repeated slashes, which can prevent prefix matching
+		// or leave a leading "/"; an escaped leading "/" also becomes absolute
+		rel, ok := strings.CutPrefix(dir, commondir)
+		if !ok || rel == "" || rel[0] == '/' || strings.HasPrefix(rel, `\/`) {
 			return "", opts
 		}
-		newdirs = append(newdirs, dir[len(commondir):])
+		newdirs = append(newdirs, rel)
 	}
 
 	newopts := copyOptions(opts)
@@ -446,8 +487,8 @@ func compactLowerdirOption(opts []string) (string, []string) {
 	return commondir, newopts
 }
 
-// findOverlayLowerdirs returns the index of lowerdir in mount's options and
-// all the lowerdir target.
+// findOverlayLowerdirs returns the lowerdir option's index and its value
+// split on ":". Data-only separators ("::") produce empty elements.
 func findOverlayLowerdirs(opts []string) (int, []string) {
 	var (
 		idx    = -1
@@ -465,6 +506,75 @@ func findOverlayLowerdirs(opts []string) (int, []string) {
 		return -1, nil
 	}
 	return idx, strings.Split(opts[idx][len(prefix):], ":")
+}
+
+// compactsWithDataOnly reports whether a lowerdir with data-only layers can
+// be moved to the end of opts without changing what the options mean.
+func compactsWithDataOnly(opts []string) bool {
+	lowerdirs := 0
+	for _, o := range opts {
+		for _, key := range []string{"upperdir=", "workdir="} {
+			if val, ok := strings.CutPrefix(o, key); ok && !strings.HasPrefix(val, "/") {
+				// a relative path would be resolved from the common dir
+				return false
+			}
+		}
+		switch {
+		case strings.HasPrefix(o, "lowerdir+="), strings.HasPrefix(o, "datadir+="):
+			// these depend on the position of lowerdir
+			return false
+		case strings.HasPrefix(o, "uidmap="), strings.HasPrefix(o, "gidmap="):
+			// commas separate mapping ranges, not mount options
+			continue
+		case strings.HasPrefix(o, "lowerdir="):
+			lowerdirs++
+		}
+		if joinsOptions(o) {
+			return false
+		}
+	}
+	return lowerdirs == 1
+}
+
+// joinsOptions reports whether s contains an unescaped comma or ends with an
+// unescaped backslash.
+func joinsOptions(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			if i == len(s)-1 {
+				return true
+			}
+			i++ // skip the escaped character
+		case ',':
+			return true
+		}
+	}
+	return false
+}
+
+// hasEscapedColon reports whether s has a ":" escaped by a backslash.
+func hasEscapedColon(s string) bool {
+	for i := 0; i < len(s)-1; i++ {
+		if s[i] == '\\' {
+			if s[i+1] == ':' {
+				return true
+			}
+			i++ // skip the escaped character
+		}
+	}
+	return false
+}
+
+// lowerdirPaths returns the nonempty elements of a split lowerdir option.
+func lowerdirPaths(dirs []string) []string {
+	paths := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		if dir != "" {
+			paths = append(paths, dir)
+		}
+	}
+	return paths
 }
 
 // longestCommonPrefix finds the longest common prefix in the string slice.

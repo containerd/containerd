@@ -98,6 +98,150 @@ func TestCompactLowerdirOption(t *testing.T) {
 			"",
 			[]string{"lowerdir=a:aaa"},
 		},
+
+		// data-only lower layers, introduced by "::"
+		{
+			[]string{"lowerdir=/snapshots/1/fs:/snapshots/10/fs::/snapshots/objects"},
+			"/snapshots/",
+			[]string{"lowerdir=1/fs:10/fs::objects"},
+		},
+
+		// keep escapes in relative paths; skip compaction for escapes in the
+		// common directory or escaped colons
+		{
+			[]string{`lowerdir=/snapshots/1\,x/fs:/snapshots/10\,x/fs`},
+			"/snapshots/",
+			[]string{`lowerdir=1\,x/fs:10\,x/fs`},
+		},
+		{
+			[]string{`lowerdir=/snap\,shots/1/fs:/snap\,shots/10/fs`},
+			"",
+			[]string{`lowerdir=/snap\,shots/1/fs:/snap\,shots/10/fs`},
+		},
+		{
+			[]string{`lowerdir=/snap\,shots/1/fs:/snap\,shots/10/fs::/snap\,shots/objects`},
+			"",
+			[]string{`lowerdir=/snap\,shots/1/fs:/snap\,shots/10/fs::/snap\,shots/objects`},
+		},
+		{
+			[]string{`lowerdir=/snapshots/lower2\:with\:\:colons/1:/snapshots/lower2\:with\:\:colons/2`},
+			"",
+			[]string{`lowerdir=/snapshots/lower2\:with\:\:colons/1:/snapshots/lower2\:with\:\:colons/2`},
+		},
+		{
+			// an escaped colon followed by a layer separator
+			[]string{`lowerdir=/snapshots/1\::/snapshots/2`},
+			"",
+			[]string{`lowerdir=/snapshots/1\::/snapshots/2`},
+		},
+		{
+			// an escaped backslash followed by a layer separator
+			[]string{`lowerdir=/snapshots/1\\:/snapshots/10\\`},
+			"/snapshots/",
+			[]string{`lowerdir=1\\:10\\`},
+		},
+		{
+			[]string{"lowerdir=/snapshots/1/fs:/snapshots/10/fs::/snapshots/objects1::/snapshots/objects2"},
+			"/snapshots/",
+			[]string{"lowerdir=1/fs:10/fs::objects1::objects2"},
+		},
+		// a repeated "/" after or inside the common dir: not compacted
+		{
+			[]string{"lowerdir=/snapshots//1/fs:/snapshots//10/fs::/snapshots//objects"},
+			"",
+			[]string{"lowerdir=/snapshots//1/fs:/snapshots//10/fs::/snapshots//objects"},
+		},
+		{
+			[]string{"lowerdir=/var//snapshots/1/fs:/var//snapshots/10/fs"},
+			"",
+			[]string{"lowerdir=/var//snapshots/1/fs:/var//snapshots/10/fs"},
+		},
+		// a relative upperdir or workdir only prevents data-only compaction
+		{
+			[]string{"lowerdir=/snapshots/1/fs:/snapshots/10/fs", "upperdir=upper", "workdir=/work"},
+			"/snapshots/",
+			[]string{"upperdir=upper", "workdir=/work", "lowerdir=1/fs:10/fs"},
+		},
+		{
+			[]string{"lowerdir=/snapshots/1/fs:/snapshots/10/fs", "upperdir=/upper", "workdir=work"},
+			"/snapshots/",
+			[]string{"upperdir=/upper", "workdir=work", "lowerdir=1/fs:10/fs"},
+		},
+		{
+			[]string{"lowerdir=/snapshots/1/fs:/snapshots/10/fs::/snapshots/objects", "upperdir=upper", "workdir=/work"},
+			"",
+			[]string{"lowerdir=/snapshots/1/fs:/snapshots/10/fs::/snapshots/objects", "upperdir=upper", "workdir=/work"},
+		},
+		// data-only layers: not compacted if moving lowerdir to the end
+		// could change what the options mean
+		{
+			[]string{"lowerdir=/snapshots/1/fs::/snapshots/objects", "lowerdir=/other/1/fs:/other/2/fs"},
+			"",
+			[]string{"lowerdir=/snapshots/1/fs::/snapshots/objects", "lowerdir=/other/1/fs:/other/2/fs"},
+		},
+		{
+			[]string{"lowerdir+=/other/1/fs", "lowerdir=/snapshots/1/fs::/snapshots/objects"},
+			"",
+			[]string{"lowerdir+=/other/1/fs", "lowerdir=/snapshots/1/fs::/snapshots/objects"},
+		},
+		{
+			[]string{"lowerdir=/snapshots/1/fs::/snapshots/objects", "datadir+=/other/objects"},
+			"",
+			[]string{"lowerdir=/snapshots/1/fs::/snapshots/objects", "datadir+=/other/objects"},
+		},
+		{
+			[]string{"lowerdir=/snapshots/1/fs::/snapshots/objects", "upperdir=/upper,workdir=work"},
+			"",
+			[]string{"lowerdir=/snapshots/1/fs::/snapshots/objects", "upperdir=/upper,workdir=work"},
+		},
+		{
+			[]string{"lowerdir=/snapshots/1/fs::/snapshots/objects,upperdir=/upper,workdir=work"},
+			"",
+			[]string{"lowerdir=/snapshots/1/fs::/snapshots/objects,upperdir=/upper,workdir=work"},
+		},
+		{
+			[]string{"lowerdir=/snapshots/1/fs::/snapshots/objects", "upperdir=/upper", "workdir=work"},
+			"",
+			[]string{"lowerdir=/snapshots/1/fs::/snapshots/objects", "upperdir=/upper", "workdir=work"},
+		},
+		// an unescaped trailing backslash escapes the next option separator
+		{
+			[]string{"metacopy=on", `lowerdir=/snapshots/1/fs::/snapshots/objects\`, "index=off"},
+			"",
+			[]string{"metacopy=on", `lowerdir=/snapshots/1/fs::/snapshots/objects\`, "index=off"},
+		},
+		{
+			[]string{"metacopy=on", `lowerdir=/snapshots/1/fs::/snapshots/objects\\`, "index=off"},
+			"/snapshots/",
+			[]string{"metacopy=on", "index=off", `lowerdir=1/fs::objects\\`},
+		},
+		// an escaped "/" right after the common dir: not compacted
+		{
+			[]string{`lowerdir=/snapshots/1/fs::/snapshots/\/objects`},
+			"",
+			[]string{`lowerdir=/snapshots/1/fs::/snapshots/\/objects`},
+		},
+		{
+			[]string{`lowerdir=/snapshots/1/fs:/snapshots/\/2/fs`},
+			"",
+			[]string{`lowerdir=/snapshots/1/fs:/snapshots/\/2/fs`},
+		},
+		// data-only layers with id map ranges or escapes below the common dir
+		{
+			[]string{"lowerdir=/snapshots/1/fs::/snapshots/objects", "uidmap=0:1000:1,1:2000:1", "gidmap=0:1000:1,1:2000:1"},
+			"/snapshots/",
+			[]string{"uidmap=0:1000:1,1:2000:1", "gidmap=0:1000:1,1:2000:1", "lowerdir=1/fs::objects"},
+		},
+		{
+			[]string{`lowerdir=/snapshots/1\,x/fs::/snapshots/objects`},
+			"/snapshots/",
+			[]string{`lowerdir=1\,x/fs::objects`},
+		},
+		{
+			[]string{"lowerdir=/snap  shots/1/fs:/snap  shots/10/fs::/snap  shots/objects"},
+			"/snap  shots/",
+			[]string{"lowerdir=1/fs:10/fs::objects"},
+		},
 	}
 
 	for i, tc := range tcases {
@@ -110,6 +254,99 @@ func TestCompactLowerdirOption(t *testing.T) {
 			t.Fatalf("[%d case] expected options (%v), but got (%v)", i+1, tc.newopts, opts)
 		}
 	}
+}
+
+func TestMountCompactsLongOptions(t *testing.T) {
+	// the layers do not exist, so every mount fails: a compacted one
+	// before mounting, a direct one in the mount call
+	root := filepath.Join(t.TempDir(), "missing")
+	if !filepath.IsAbs(root) || strings.ContainsAny(root, `,:\`) {
+		t.Skip("the temp dir is relative or needs escaping in mount options")
+	}
+	// lowerdir returns a lowerdir option of size bytes, padding the last
+	// path, or a longer one if the temp dir path leaves no room.
+	lowerdir := func(size int, dataOnly bool) string {
+		opt := "lowerdir=" + filepath.Join(root, "000/fs")
+		suffix := ""
+		if dataOnly {
+			suffix = "::" + filepath.Join(root, "objects")
+		}
+		for i := 1; ; i++ {
+			next := opt + ":" + filepath.Join(root, fmt.Sprintf("%03d/fs", i))
+			if len(next)+len(suffix) > size {
+				opt += suffix
+				return opt + strings.Repeat("x", max(0, size-len(opt)))
+			}
+			opt = next
+		}
+	}
+	const (
+		tooLong   = "too long"
+		direct    = "direct"
+		compacted = "compacted"
+	)
+	absolute := filepath.Join(root, "target")
+
+	for _, tc := range []struct {
+		name     string
+		size     int
+		dataOnly bool
+		target   string
+		expected string
+	}{
+		{"plain, fits", pagesize - 16, false, absolute, compacted},
+		{"plain, relative target", 2 * pagesize, false, "relative/target", compacted},
+		{"data-only, fits", pagesize - 1, true, absolute, direct},
+		{"data-only, one page", pagesize, true, absolute, compacted},
+		{"data-only", 2 * pagesize, true, absolute, compacted},
+		{"data-only, relative target", 2 * pagesize, true, "relative/target", tooLong},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opt := lowerdir(tc.size, tc.dataOnly)
+			if len(opt) != tc.size {
+				t.Skip("the temp dir path is too long for this case")
+			}
+			m := Mount{Type: "overlay", Source: "overlay", Options: []string{opt}}
+			err := m.mount(tc.target)
+			require.Error(t, err)
+
+			var actual string
+			switch {
+			case err.Error() == "mount options is too long":
+				actual = tooLong
+			case strings.HasPrefix(err.Error(), "mount source:"):
+				actual = direct
+			case err == unix.ENOENT, err == unix.EPERM:
+				// the common dir is missing, or unshare is not permitted
+				actual = compacted
+			default:
+				t.Fatalf("unexpected error: %v", err)
+			}
+			assert.Equal(t, tc.expected, actual, "error: %v", err)
+		})
+	}
+
+	t.Run("data-only, one page after compaction", func(t *testing.T) {
+		rel := "000/fs"
+		const suffix = "::objects"
+		for i := 1; ; i++ {
+			next := rel + fmt.Sprintf(":%03d/fs", i)
+			if len("lowerdir=")+len(next)+len(suffix) > pagesize {
+				break
+			}
+			rel = next
+		}
+		rel += suffix
+		rel += strings.Repeat("x", pagesize-len("lowerdir=")-len(rel))
+		paths := strings.Split(rel, ":")
+		for i, p := range paths {
+			if p != "" {
+				paths[i] = filepath.Join(root, p)
+			}
+		}
+		m := Mount{Type: "overlay", Source: "overlay", Options: []string{"lowerdir=" + strings.Join(paths, ":")}}
+		require.EqualError(t, m.mount(absolute), "mount options is too long")
+	})
 }
 
 func TestReplaceOverlayLowerdir(t *testing.T) {
@@ -581,6 +818,23 @@ func TestBuildIDMappedPaths(t *testing.T) {
 			},
 		},
 		{
+			name: "data-only lower layers",
+			lowerDirs: []string{
+				"/mnt/containerd/io.containerd.snapshotter.v1.erofs/snapshots/2/fs",
+				"/mnt/containerd/io.containerd.snapshotter.v1.erofs/snapshots/1/fs",
+				"",
+				"/mnt/containerd/io.containerd.snapshotter.v1.erofs/objects",
+			},
+			commonDir:   "/mnt/containerd/io.containerd.snapshotter.v1.erofs",
+			idMappedDir: "/tmp/idmapped456",
+			expected: []string{
+				"/tmp/idmapped456/snapshots/2/fs",
+				"/tmp/idmapped456/snapshots/1/fs",
+				"",
+				"/tmp/idmapped456/objects",
+			},
+		},
+		{
 			name: "single layer",
 			lowerDirs: []string{
 				"/mnt/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/1/fs",
@@ -680,6 +934,16 @@ func TestGetCommonDirectory(t *testing.T) {
 				"/mnt/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/16585/fs",
 			},
 			expected: "/mnt/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/16585",
+		},
+		{
+			name: "data-only lower layers",
+			lowerDirs: []string{
+				"/mnt/containerd/io.containerd.snapshotter.v1.erofs/snapshots/2/fs",
+				"/mnt/containerd/io.containerd.snapshotter.v1.erofs/snapshots/1/fs",
+				"",
+				"/mnt/containerd/io.containerd.snapshotter.v1.erofs/objects",
+			},
+			expected: "/mnt/containerd/io.containerd.snapshotter.v1.erofs",
 		},
 		{
 			name: "snapshots with common prefix in snapshot id",
