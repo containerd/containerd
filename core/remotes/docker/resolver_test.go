@@ -990,6 +990,135 @@ func TestDoWithTransportRetries(t *testing.T) {
 			t.Errorf("expected 1 call before cancellation, got %d", calls)
 		}
 	})
+
+	// An upload destination is whatever the registry's Location header returned,
+	// so an opaque path has to be treated like /v2/<name>/blobs/uploads/<uuid>.
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"timeout", fakeTimeoutErr{}},
+		{"EOF", io.EOF},
+		{"unexpected EOF", io.ErrUnexpectedEOF},
+	} {
+		t.Run("upload body not replayed after partial "+tc.name, func(t *testing.T) {
+			var calls int
+			var appended []byte
+			attempts := 3
+			const payload = "layer-bytes"
+			r := newBodyRetryRequest(newAppendingRT(t, []error{tc.err}, &calls, &appended),
+				http.MethodPut, "/upload/opaque-session", true, payload)
+			_, err := r.doWithTransportRetries(context.Background(), &attempts, true)
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("expected %v to propagate, got %v", tc.err, err)
+			}
+			if calls != 1 {
+				t.Errorf("upload body must not be replayed, got %d calls", calls)
+			}
+			if string(appended) != payload {
+				t.Errorf("server holds %q, want exactly one copy of %q", appended, payload)
+			}
+			if attempts != 2 {
+				t.Errorf("expected 1 attempt consumed (2 remaining), got %d", attempts)
+			}
+		})
+	}
+
+	t.Run("manifest PUT still retries on transient", func(t *testing.T) {
+		var calls int
+		var appended []byte
+		attempts := 3
+		// A repository literally named blobs/uploads/cache must not be mistaken
+		// for a blob upload session.
+		r := newBodyRetryRequest(newAppendingRT(t, []error{fakeTimeoutErr{}, nil}, &calls, &appended),
+			http.MethodPut, "/v2/blobs/uploads/cache/manifests/sha256:abc", false, "manifest")
+		resp, err := r.doWithTransportRetries(context.Background(), &attempts, true)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		resp.Body.Close()
+		if calls != 2 {
+			t.Errorf("expected manifest PUT to retry, got %d calls", calls)
+		}
+		if attempts != 1 {
+			t.Errorf("expected 2 attempts consumed (1 remaining), got %d", attempts)
+		}
+	})
+}
+
+// newAppendingRT models a registry that appends every upload body it receives
+// before answering with the queued result. Accumulating the bytes lets a test
+// assert that a replay would have duplicated content rather than merely counting
+// attempts.
+func newAppendingRT(t *testing.T, results []error, calls *int, appended *[]byte) http.RoundTripper {
+	t.Helper()
+	return rtFunc(func(req *http.Request) (*http.Response, error) {
+		i := *calls
+		(*calls)++
+		if i >= len(results) {
+			t.Fatalf("RoundTrip called %d times, only %d results queued", i+1, len(results))
+		}
+		if req.Body != nil {
+			b, err := io.ReadAll(req.Body)
+			req.Body.Close()
+			if err != nil {
+				t.Fatalf("reading request body: %v", err)
+			}
+			*appended = append(*appended, b...)
+		}
+		if err := results[i]; err != nil {
+			return nil, err
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader("ok")),
+			Header:     http.Header{},
+			Request:    req,
+		}, nil
+	})
+}
+
+func newBodyRetryRequest(rt http.RoundTripper, method, path string, appendOnly bool, payload string) *request {
+	r := newTransportRetryRequest(rt)
+	r.method = method
+	r.path = path
+	r.appendOnlyBody = appendOnly
+	r.body = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(payload)), nil }
+	r.size = int64(len(payload))
+	return r
+}
+
+func TestRetryRequestReplaySafety(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		method     string
+		path       string
+		appendOnly bool
+		status     int
+		wantRetry  bool
+	}{
+		{"opaque upload location 408", http.MethodPut, "/upload/opaque-session", true, http.StatusRequestTimeout, false},
+		{"opaque upload location 429", http.MethodPut, "/upload/opaque-session", true, http.StatusTooManyRequests, false},
+		{"opaque upload location 503", http.MethodPut, "/upload/opaque-session", true, http.StatusServiceUnavailable, false},
+		{"opaque upload location 500", http.MethodPut, "/upload/opaque-session", true, http.StatusInternalServerError, false},
+		{"standard upload location 503", http.MethodPut, "/v2/foo/bar/blobs/uploads/uuid", true, http.StatusServiceUnavailable, false},
+		{"upload PATCH 503", http.MethodPatch, "/upload/opaque-session", true, http.StatusServiceUnavailable, false},
+		{"manifest in blobs/uploads/cache repo 503", http.MethodPut, "/v2/blobs/uploads/cache/manifests/sha256:abc", false, http.StatusServiceUnavailable, true},
+		{"manifest PUT 408", http.MethodPut, "/v2/foo/bar/manifests/latest", false, http.StatusRequestTimeout, true},
+		{"GET 503", http.MethodGet, "/v2/", false, http.StatusServiceUnavailable, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &request{method: tc.method, path: tc.path, header: http.Header{}, appendOnlyBody: tc.appendOnly}
+			resp := &http.Response{StatusCode: tc.status, Header: http.Header{}}
+			retry, err := r.retryRequest(context.Background(), []*http.Response{resp}, true)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if retry != tc.wantRetry {
+				t.Errorf("retry = %v, want %v", retry, tc.wantRetry)
+			}
+		})
+	}
 }
 
 func flipLocalhost(host string) string {

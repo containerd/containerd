@@ -300,6 +300,7 @@ func (p dockerPusher) push(ctx context.Context, desc ocispec.Descriptor, ref str
 		req = p.request(lhost, http.MethodPut)
 		req.header.Set("Content-Type", "application/octet-stream")
 		req.path = lurl.Path + "?" + q.Encode()
+		req.appendOnlyBody = true
 		if err := req.addNamespace(p.refspec.Hostname()); err != nil {
 			return nil, err
 		}
