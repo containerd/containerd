@@ -46,7 +46,7 @@ const (
 // caller to convert to the host's separators. explicit is false for a bare
 // path that merely defaults to Unix.
 func Parse(address string) (network Network, path string, explicit bool) {
-	if rest, ok := strings.CutPrefix(address, "unix:"); ok {
+	if rest, ok := cutPrefixFold(address, "unix:"); ok {
 		rest = strings.TrimPrefix(rest, "//")
 		// Also accept "unix:///C:/<path>", as in a file URL, and gRPC's
 		// "unix:/C:/<path>".
@@ -56,7 +56,7 @@ func Parse(address string) (network Network, path string, explicit bool) {
 		return Unix, rest, true
 	}
 	slashed := strings.ReplaceAll(address, `\`, "/")
-	if rest, ok := strings.CutPrefix(slashed, "npipe://"); ok {
+	if rest, ok := cutPrefixFold(slashed, "npipe://"); ok {
 		// The authority of "npipe://./pipe/<name>" is ".".
 		if hasPrefixFold(rest, "./pipe/") {
 			rest = "//" + rest
@@ -72,4 +72,12 @@ func Parse(address string) (network Network, path string, explicit bool) {
 // hasPrefixFold is strings.HasPrefix ignoring case, as the pipe namespace is.
 func hasPrefixFold(s, prefix string) bool {
 	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
+
+// cutPrefixFold is strings.CutPrefix ignoring ASCII case.
+func cutPrefixFold(s, prefix string) (rest string, ok bool) {
+	if hasPrefixFold(s, prefix) {
+		return s[len(prefix):], true
+	}
+	return s, false
 }

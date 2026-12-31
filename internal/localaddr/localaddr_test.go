@@ -45,6 +45,10 @@ func TestParse(t *testing.T) {
 		{name: "unix opaque absolute", address: "unix:/tmp/containerd.sock", wantNetwork: Unix, wantPath: "/tmp/containerd.sock", wantExplicit: true},
 		// The scheme is authoritative, whatever the path looks like.
 		{name: "unix scheme wins over pipe path", address: "unix:////./pipe/containerd", wantNetwork: Unix, wantPath: "//./pipe/containerd", wantExplicit: true},
+		{name: "unix scheme is case insensitive", address: "UNIX:///tmp/containerd.sock", wantNetwork: Unix, wantPath: "/tmp/containerd.sock", wantExplicit: true},
+		{name: "unix scheme case insensitive wins over pipe path", address: "Unix:////./pipe/containerd", wantNetwork: Unix, wantPath: "//./pipe/containerd", wantExplicit: true},
+		{name: "npipe scheme is case insensitive", address: "NPIPE://./pipe/containerd", wantNetwork: NamedPipe, wantPath: "//./pipe/containerd", wantExplicit: true},
+		{name: "npipe mixed case canonical", address: "Npipe:////./pipe/containerd", wantNetwork: NamedPipe, wantPath: "//./pipe/containerd", wantExplicit: true},
 
 		// Bare paths default to AF_UNIX.
 		{name: "bare absolute", address: "/tmp/containerd.sock", wantNetwork: Unix, wantPath: "/tmp/containerd.sock"},
