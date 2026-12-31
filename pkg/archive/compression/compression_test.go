@@ -29,6 +29,9 @@ import (
 	"testing"
 
 	kgzip "github.com/klauspost/compress/gzip"
+
+	// required for `-test.root` flag not to fail
+	_ "github.com/containerd/containerd/v2/pkg/testutil"
 )
 
 func TestMain(m *testing.M) {
