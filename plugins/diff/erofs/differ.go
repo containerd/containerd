@@ -230,25 +230,50 @@ func (s erofsDiff) Apply(ctx context.Context, desc ocispec.Descriptor, mounts []
 		return desc, nil
 	}
 
-	processor := diff.NewProcessorChain(diffLayerType, content.NewReader(ra))
-	for {
-		if processor, err = diff.GetProcessor(ctx, processor, config.ProcessorPayloads); err != nil {
-			return emptyDesc, fmt.Errorf("failed to get stream processor for %s: %w", desc.MediaType, err)
+	newProcessor := func(r io.Reader) (diff.StreamProcessor, error) {
+		processor := diff.NewProcessorChain(diffLayerType, r)
+		for {
+			next, err := diff.GetProcessor(ctx, processor, config.ProcessorPayloads)
+			if err != nil {
+				processor.Close()
+				return nil, fmt.Errorf("failed to get stream processor for %s: %w", desc.MediaType, err)
+			}
+			if next.MediaType() == ocispec.MediaTypeImageLayer {
+				return next, nil
+			}
+			processor = next
 		}
-		if processor.MediaType() == ocispec.MediaTypeImageLayer {
-			break
+	}
+
+	var mkfsDiffID digest.Digest
+	var mkfsUUID string
+	if !native && s.useMkfs {
+		// mkfs needs the UUID before reading the tar. Hash the decoded stream
+		// first so UUIDs use the same layer identity as snapshot reuse.
+		processor, err := newProcessor(io.NewSectionReader(ra, 0, ra.Size()))
+		if err != nil {
+			return emptyDesc, err
 		}
+		mkfsDiffID, err = digest.FromReader(&readCounter{ctx: ctx, r: processor})
+		processor.Close()
+		if err != nil {
+			return emptyDesc, fmt.Errorf("failed to compute layer diff ID for mkfs.erofs: %w", err)
+		}
+		mkfsUUID = uuid.NewSHA1(uuid.NameSpaceURL, []byte("erofs:blobs/"+mkfsDiffID)).String()
+	}
+
+	processor, err := newProcessor(content.NewReader(ra))
+	if err != nil {
+		return emptyDesc, err
 	}
 	defer processor.Close()
 
 	digester := digest.Canonical.Digester()
 	rc := &readCounter{
-		r: io.TeeReader(processor, digester.Hash()),
+		ctx: ctx,
+		r:   io.TeeReader(processor, digester.Hash()),
 	}
 
-	// Choose between tar index or tar conversion mode
-	// Generate deterministic UUID from layer digest
-	u := uuid.NewSHA1(uuid.NameSpaceURL, []byte("erofs:blobs/"+desc.Digest))
 	if native {
 		f, err := os.Create(layerBlobPath)
 		if err != nil {
@@ -262,7 +287,7 @@ func (s erofsDiff) Apply(ctx context.Context, desc ocispec.Descriptor, mounts []
 		log.G(ctx).WithField("path", layerBlobPath).Debug("Applied layer with compressed EROFS blob")
 	} else if s.enableTarIndex && s.useMkfs {
 		// Use the tar index method: generate tar index and append tar
-		err = erofsutils.MkfsGenerateTarIndex(ctx, rc, layerBlobPath, u.String(), s.mkfsExtraOpts)
+		err = erofsutils.MkfsGenerateTarIndex(ctx, rc, layerBlobPath, mkfsUUID, s.mkfsExtraOpts)
 		if err != nil {
 			return emptyDesc, fmt.Errorf("failed to generate tar index: %w", err)
 		}
@@ -270,7 +295,7 @@ func (s erofsDiff) Apply(ctx context.Context, desc ocispec.Descriptor, mounts []
 	} else if s.enableTarIndex {
 		// Use the tar index method: a metadata image whose file data lives in
 		// a separate data device
-		err = erofsutils.ConvertTarErofsIndex(ctx, rc, layerBlobPath, erofsutils.DevicePath(layer, 0), u.String())
+		err = erofsutils.ConvertTarErofsIndex(ctx, rc, layerBlobPath, erofsutils.DevicePath(layer, 0), "")
 		if err != nil {
 			return emptyDesc, fmt.Errorf("failed to generate tar index: %w", err)
 		}
@@ -278,9 +303,9 @@ func (s erofsDiff) Apply(ctx context.Context, desc ocispec.Descriptor, mounts []
 	} else {
 		// Use the tar method: fully convert tar to EROFS
 		if s.useMkfs {
-			err = erofsutils.MkfsConvertTar(ctx, rc, layerBlobPath, u.String(), s.mkfsExtraOpts)
+			err = erofsutils.MkfsConvertTar(ctx, rc, layerBlobPath, mkfsUUID, s.mkfsExtraOpts)
 		} else {
-			err = erofsutils.ConvertTarErofs(ctx, rc, layerBlobPath, u.String())
+			err = erofsutils.ConvertTarErofs(ctx, rc, layerBlobPath, "")
 		}
 		if err != nil {
 			return emptyDesc, fmt.Errorf("failed to convert tar to erofs: %w", err)
@@ -291,6 +316,10 @@ func (s erofsDiff) Apply(ctx context.Context, desc ocispec.Descriptor, mounts []
 	// Read any trailing data
 	if _, err := io.Copy(io.Discard, rc); err != nil {
 		return emptyDesc, err
+	}
+	diffID := digester.Digest()
+	if mkfsDiffID != "" && mkfsDiffID != diffID {
+		return emptyDesc, fmt.Errorf("decoded layer changed during mkfs.erofs conversion: expected %s, got %s", mkfsDiffID, diffID)
 	}
 
 	// Format with dm-verity if enabled
@@ -310,22 +339,26 @@ func (s erofsDiff) Apply(ctx context.Context, desc ocispec.Descriptor, mounts []
 		return ocispec.Descriptor{
 			MediaType: erofsLayerType,
 			Size:      rc.c,
-			Digest:    digester.Digest(),
+			Digest:    diffID,
 		}, nil
 	}
 	return ocispec.Descriptor{
 		MediaType: ocispec.MediaTypeImageLayer,
 		Size:      rc.c,
-		Digest:    digester.Digest(),
+		Digest:    diffID,
 	}, nil
 }
 
 type readCounter struct {
-	r io.Reader
-	c int64
+	ctx context.Context
+	r   io.Reader
+	c   int64
 }
 
 func (rc *readCounter) Read(p []byte) (n int, err error) {
+	if err := rc.ctx.Err(); err != nil {
+		return 0, err
+	}
 	n, err = rc.r.Read(p)
 	rc.c += int64(n)
 	return

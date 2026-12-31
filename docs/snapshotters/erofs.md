@@ -185,6 +185,10 @@ With mkfs.erofs selected and `enable_tar_index`, mkfs.erofs writes a single laye
 with the tar index followed by the original tar, rather than a separate data
 device.
 
+New layers built with mkfs.erofs derive their filesystem UUID from the
+uncompressed layer digest (DiffID). Existing snapshots retain their original
+UUIDs and dm-verity root hashes while containerd continues to reuse them.
+
 ### Running a container
 
 To run a container using the EROFS snapshotter, it needs to be explicitly
