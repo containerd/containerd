@@ -155,15 +155,17 @@ func TestBuildLabels(t *testing.T) {
 		"a": "b",
 		"c": "d",
 		// reserved namespaces are only filtered for image config labels, not
-		// for labels from the CRI request
-		"containerd.io/restart.status": "stopped",
+		// for labels from the CRI request, except for restart monitor labels
+		"containerd.io/example":        "kept",
+		"containerd.io/restart.status": "running",
 	}
 	newLabels := BuildLabels(configLabels, imageConfigLabels, crilabels.ContainerKindSandbox)
 	assert.Len(t, newLabels, 5)
 	assert.Equal(t, "b", newLabels["a"])
 	assert.Equal(t, "d", newLabels["c"])
 	assert.Equal(t, "y", newLabels["d"])
-	assert.Equal(t, "stopped", newLabels["containerd.io/restart.status"])
+	assert.Equal(t, "kept", newLabels["containerd.io/example"])
+	assert.NotContains(t, newLabels, "containerd.io/restart.status")
 	assert.Equal(t, crilabels.ContainerKindSandbox, newLabels[crilabels.ContainerKindLabel])
 	assert.NotContains(t, newLabels, "long-label")
 	assert.NotContains(t, newLabels, "containerd.io/restart.policy")

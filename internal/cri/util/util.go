@@ -19,7 +19,6 @@ package util
 import (
 	"context"
 	"fmt"
-	"maps"
 	"path"
 	"strconv"
 	"strings"
@@ -82,10 +81,17 @@ func GetPassthroughAnnotations(podAnnotations map[string]string,
 	return passthroughAnnotations
 }
 
+// restartLabelPrefix is the prefix of the labels that control containerd's
+// restart monitor (see core/runtime/restart).
+const restartLabelPrefix = "containerd.io/restart."
+
 // BuildLabels builds the labels from config to be passed to containerd.
 // Image config labels in the namespaces reserved for containerd
 // (containerd.io/) and the CRI plugin (io.cri-containerd) are not copied
 // to the container.
+// Restart monitor labels are not copied from the CRI request either. The CRI
+// client owns the lifecycle of these containers, and the restart monitor would
+// restart them after the client has stopped them.
 func BuildLabels(configLabels, imageConfigLabels map[string]string, containerType string) map[string]string {
 	labels := make(map[string]string)
 
@@ -106,7 +112,13 @@ func BuildLabels(configLabels, imageConfigLabels map[string]string, containerTyp
 		}
 	}
 	// labels from the CRI request (config) will override labels in the image config
-	maps.Copy(labels, configLabels)
+	for k, v := range configLabels {
+		if strings.HasPrefix(k, restartLabelPrefix) {
+			log.L.Warnf("skipping label %q from the CRI request: the restart monitor does not manage CRI containers", k)
+			continue
+		}
+		labels[k] = v
+	}
 	labels[crilabels.ContainerKindLabel] = containerType
 	return labels
 }
