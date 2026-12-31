@@ -29,14 +29,6 @@ import (
 	"github.com/containerd/containerd/api/services/tasks/v1"
 	"github.com/containerd/containerd/api/types"
 	"github.com/containerd/containerd/api/types/runc/options"
-	"github.com/containerd/errdefs"
-	"github.com/containerd/errdefs/pkg/errgrpc"
-	"github.com/containerd/typeurl/v2"
-	digest "github.com/opencontainers/go-digest"
-	is "github.com/opencontainers/image-spec/specs-go"
-	v1 "github.com/opencontainers/image-spec/specs-go/v1"
-	specs "github.com/opencontainers/runtime-spec/specs-go"
-
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/diff"
 	"github.com/containerd/containerd/v2/core/images"
@@ -48,6 +40,14 @@ import (
 	"github.com/containerd/containerd/v2/pkg/rootfs"
 	"github.com/containerd/containerd/v2/pkg/tracing"
 	"github.com/containerd/containerd/v2/plugins"
+	"github.com/containerd/errdefs"
+	"github.com/containerd/errdefs/pkg/errgrpc"
+	"github.com/containerd/log"
+	"github.com/containerd/typeurl/v2"
+	digest "github.com/opencontainers/go-digest"
+	is "github.com/opencontainers/image-spec/specs-go"
+	v1 "github.com/opencontainers/image-spec/specs-go/v1"
+	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
 // UnknownExitStatus is returned when containerd is unable to
@@ -56,8 +56,9 @@ import (
 const UnknownExitStatus = 255
 
 const (
-	checkpointDateFormat = "01-02-2006-15:04:05"
-	checkpointNameFormat = "containerd.io/checkpoint/%s:%s"
+	checkpointDateFormat    = "01-02-2006-15:04:05"
+	checkpointNameFormat    = "containerd.io/checkpoint/%s:%s"
+	checkpointResumeTimeout = time.Minute
 )
 
 // Status returns process status and exit information
@@ -121,6 +122,8 @@ type CheckpointTaskInfo struct {
 	Options any
 
 	runtime string
+
+	CritState string
 }
 
 // Runtime name for the container
@@ -548,7 +551,7 @@ func (t *task) Resize(ctx context.Context, w, h uint32) error {
 
 // NOTE: Checkpoint supports to dump task information to a directory, in this way, an empty
 // OCI Index will be returned.
-func (t *task) Checkpoint(ctx context.Context, opts ...CheckpointTaskOpts) (Image, error) {
+func (t *task) Checkpoint(ctx context.Context, opts ...CheckpointTaskOpts) (_ Image, retErr error) {
 	ctx, done, err := t.client.WithLease(ctx)
 	if err != nil {
 		return nil, err
@@ -574,7 +577,9 @@ func (t *task) Checkpoint(ctx context.Context, opts ...CheckpointTaskOpts) (Imag
 	if i.Name == "" {
 		i.Name = fmt.Sprintf(checkpointNameFormat, t.id, time.Now().Format(checkpointDateFormat))
 	}
+	request.CriuState = i.CritState
 	request.ParentCheckpoint = i.ParentCheckpoint.String()
+	log.G(ctx).Infof("task checkpoint, id: %s, runtime: %s, parent: %s", t.id, cr.Runtime.Name, request.ParentCheckpoint)
 	if i.Options != nil {
 		o, err := typeurl.MarshalAnyToProto(i.Options)
 		if err != nil {
@@ -593,7 +598,16 @@ func (t *task) Checkpoint(ctx context.Context, opts ...CheckpointTaskOpts) (Imag
 		if err := t.Pause(ctx); err != nil {
 			return nil, err
 		}
-		defer t.Resume(ctx)
+		defer func() {
+			// The caller may have canceled while the runtime was still checkpointing.
+			// Keep its namespace and values, but give source recovery its own deadline.
+			resumeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkpointResumeTimeout)
+			defer cancel()
+			if err := t.Resume(resumeCtx); err != nil {
+				log.G(resumeCtx).WithError(err).WithField("task", t.id).Error("failed to resume task after checkpoint")
+				retErr = errors.Join(retErr, fmt.Errorf("resume task %q after checkpoint: %w", t.id, err))
+			}
+		}()
 	}
 
 	index := v1.Index{
@@ -605,12 +619,10 @@ func (t *task) Checkpoint(ctx context.Context, opts ...CheckpointTaskOpts) (Imag
 	if err := t.checkpointTask(ctx, &index, request); err != nil {
 		return nil, err
 	}
-	// if checkpoint image path passed, jump checkpoint image,
-	// return an empty image
-	if isCheckpointPathExist(cr.Runtime.Name, i.Options) {
+	log.G(ctx).Infof("task Checkpoint get criuState: %s", request.GetCriuState())
+	if state := request.GetCriuState(); state != "" && state != "FIRST_CKPT" {
 		return NewImage(t.client, images.Image{}), nil
 	}
-
 	if cr.Image != "" {
 		if err := t.checkpointImage(ctx, &index, cr.Image); err != nil {
 			return nil, err
@@ -798,20 +810,4 @@ func writeContent(ctx context.Context, store content.Ingester, mediaType, ref st
 		Digest:    writer.Digest(),
 		Size:      size,
 	}, nil
-}
-
-// isCheckpointPathExist only suitable for runc runtime now
-func isCheckpointPathExist(runtime string, v any) bool {
-	if v == nil {
-		return false
-	}
-
-	switch runtime {
-	case plugins.RuntimeRuncV2:
-		if opts, ok := v.(*options.CheckpointOptions); ok && opts.ImagePath != "" {
-			return true
-		}
-	}
-
-	return false
 }

@@ -31,6 +31,7 @@ import (
 	"github.com/containerd/errdefs"
 	"github.com/containerd/errdefs/pkg/errgrpc"
 	"github.com/containerd/fifo"
+	"github.com/containerd/log"
 	"github.com/containerd/typeurl/v2"
 	ver "github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -115,7 +116,7 @@ type Container interface {
 	Checkpoint(context.Context, string, ...CheckpointOpts) (Image, error)
 	// Restore restores a container and returns the PID of the
 	// restored containers init process.
-	Restore(context.Context, cio.Creator, string) (int, error)
+	Restore(context.Context, cio.Creator, string, ...NewTaskOpts) (int, error)
 }
 
 func containerFromRecord(client *Client, c containers.Container) *container {
@@ -315,6 +316,7 @@ func (c *container) NewTask(ctx context.Context, ioCreate cio.Creator, opts ...N
 		c:      c,
 	}
 	if info.Checkpoint != nil {
+		log.G(ctx).Debugf("NewTask Create, checkpoint: %+x, id: %s", info.Checkpoint, c.id)
 		request.Checkpoint = info.Checkpoint
 	}
 
@@ -395,7 +397,8 @@ func (c *container) handleMounts(ctx context.Context, request *tasks.CreateTaskR
 	return nil
 }
 
-func (c *container) Restore(ctx context.Context, ioCreate cio.Creator, rootDir string) (_ int, retErr error) {
+func (c *container) Restore(ctx context.Context, ioCreate cio.Creator, rootDir string, opts ...NewTaskOpts) (_ int, retErr error) {
+	log.G(ctx).Debugf("container Restore rootDir: %s", rootDir)
 	errorPid := -1
 	i, err := ioCreate(c.id)
 	if err != nil {
@@ -421,13 +424,26 @@ func (c *container) Restore(ctx context.Context, ioCreate cio.Creator, rootDir s
 		return errorPid, err
 	}
 
-	request.Checkpoint = &types.Descriptor{
-		Annotations: map[string]string{
-			// The following annotation is used to restore a checkpoint
-			// via CRI. This is mainly used to restore a container
-			// in Kubernetes.
-			"RestoreFromPath": rootDir,
-		},
+	info, err := restoreTaskInfo(ctx, c.client, rootDir, opts...)
+	if err != nil {
+		return errorPid, err
+	}
+	request.Checkpoint = info.Checkpoint
+	request.RuntimePath = info.RuntimePath
+	if info.Options != nil {
+		o, err := typeurl.MarshalAny(info.Options)
+		if err != nil {
+			return errorPid, err
+		}
+		request.Options = typeurl.MarshalProto(o)
+	}
+	for _, m := range info.RootFS {
+		request.Rootfs = append(request.Rootfs, &types.Mount{
+			Type:    m.Type,
+			Source:  m.Source,
+			Target:  m.Target,
+			Options: m.Options,
+		})
 	}
 	// (adrianreber): it is not totally clear to me, but it seems the only
 	// way to restore a container in containerd is going through Create().
@@ -439,6 +455,19 @@ func (c *container) Restore(ctx context.Context, ioCreate cio.Creator, rootDir s
 	}
 
 	return int(response.GetPid()), nil
+}
+
+func restoreTaskInfo(ctx context.Context, client *Client, rootDir string, opts ...NewTaskOpts) (TaskInfo, error) {
+	info := TaskInfo{}
+	if err := WithRestoreFromPath(rootDir)(ctx, client, &info); err != nil {
+		return TaskInfo{}, err
+	}
+	for _, o := range opts {
+		if err := o(ctx, client, &info); err != nil {
+			return TaskInfo{}, err
+		}
+	}
+	return info, nil
 }
 
 func (c *container) Checkpoint(ctx context.Context, ref string, opts ...CheckpointOpts) (Image, error) {

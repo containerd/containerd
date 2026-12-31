@@ -41,6 +41,21 @@ func (c *CRIImageService) CheckImages(ctx context.Context) error {
 	var wg sync.WaitGroup
 	for _, i := range cImages {
 		wg.Go(func() {
+			// Checkpoint images (CRIU/VM snapshot payloads) are OCI indexes with
+			// no OCI config, so images.Check fails for them and they would never
+			// reach UpdateImage — leaving them out of the CRI cache and making
+			// kubelet report ErrImageNeverPull for a restore workload. Their
+			// content is validated by the resolve/verify path, and UpdateImage
+			// already knows how to derive a checkpoint image's id, so register
+			// them directly instead of gating on the ordinary content check.
+			if isCheckpointImage(ctx, i) {
+				if err := c.UpdateImage(ctx, i.Name()); err != nil {
+					log.G(ctx).WithError(err).Warnf("Failed to update reference for checkpoint image %q", i.Name())
+					return
+				}
+				log.G(ctx).Debugf("Loaded checkpoint image %q", i.Name())
+				return
+			}
 			name := i.Name()
 			platform, err := imagePlatformFromLabels(i.Labels())
 			if err != nil {

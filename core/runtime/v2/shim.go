@@ -35,6 +35,7 @@ import (
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
 
+	crmetadata "github.com/checkpoint-restore/checkpointctl/lib"
 	eventstypes "github.com/containerd/containerd/api/events"
 	bootapi "github.com/containerd/containerd/api/runtime/bootstrap/v1"
 	task "github.com/containerd/containerd/api/runtime/task/v3"
@@ -65,11 +66,6 @@ const (
 	loadTimeout     = "io.containerd.timeout.shim.load"
 	cleanupTimeout  = "io.containerd.timeout.shim.cleanup"
 	shutdownTimeout = "io.containerd.timeout.shim.shutdown"
-
-	// rootFsDiffTar is the name of the rootfs diff archive written next to a
-	// checkpoint. It is part of the checkpoint layout produced by CRIU tooling,
-	// so it must stay in sync with github.com/checkpoint-restore/checkpointctl/lib.RootFsDiffTar.
-	rootFsDiffTar = "rootfs-diff.tar"
 )
 
 func init() {
@@ -419,6 +415,10 @@ func makeConnection(ctx context.Context, id string, params *bootapi.BootstrapRes
 		}
 		return grpcDialContext(params.Address, onClose, gopts...)
 	default:
+		shimPlugin, exist := GetShimPlugin(params.Protocol)
+		if exist {
+			return shimPlugin, nil
+		}
 		return nil, fmt.Errorf("unexpected protocol: %q", params.Protocol)
 	}
 }
@@ -744,6 +744,7 @@ func (s *shimTask) Create(ctx context.Context, bundle string, opts runtime.Creat
 	if topts == nil || topts.GetValue() == nil {
 		topts = opts.RuntimeOptions
 	}
+	log.G(ctx).Debugf("shimTask Create, id: %s, Bundle: %s", s.ID(), s.Bundle())
 	request := &task.CreateTaskRequest{
 		ID:         s.ID(),
 		Bundle:     bundle,
@@ -763,18 +764,27 @@ func (s *shimTask) Create(ctx context.Context, bundle string, opts runtime.Creat
 		})
 	}
 
+	// 调用containerd-shim的Create
 	_, err := s.task.Create(ctx, request)
 	if err != nil {
+		log.G(ctx).Errorf("shimTask Create, err: %v", errgrpc.ToNative(err))
 		return nil, errgrpc.ToNative(err)
 	}
 
 	if opts.RestoreFromPath {
+		log.G(ctx).Infof("shimTask Create RestoreFromPath, Checkpoint: %s", opts.Checkpoint)
 		// Unpack rootfs-diff.tar if it exists.
 		// This needs to happen between the 'Create()' from above and before the 'Start()' from below.
-		rootfsDiff := filepath.Join(opts.Checkpoint, "..", rootFsDiffTar)
+		rootfsDiff := filepath.Join(opts.Checkpoint, "../..", crmetadata.RootFsDiffTar)
 
-		_, err = os.Stat(rootfsDiff)
-		if err == nil {
+		// A missing rootfs-diff.tar is the normal kata restore layout (the
+		// shim stages per-drive rootfs-diff.drive_N instead), so the stat
+		// result must not leak into err: with defer-start the Start below
+		// is skipped and a stale ENOENT would fail an otherwise successful
+		// Create.
+		_, statErr := os.Stat(rootfsDiff)
+		if statErr == nil {
+			log.G(ctx).Infof("shimTask Create, rootfsDiff: %s", rootfsDiff)
 			rootfsDiffTar, err := os.Open(rootfsDiff)
 			if err != nil {
 				return nil, fmt.Errorf("failed to open rootfs-diff archive %s for import: %w", rootfsDiffTar.Name(), err)
@@ -806,13 +816,22 @@ func (s *shimTask) Create(ctx context.Context, bundle string, opts runtime.Creat
 		// This is probably connected to my misunderstanding why
 		// restoring a container goes through Create().
 		log.G(ctx).Infof("About to start with opts.Checkpoint %s", opts.Checkpoint)
-		err = s.Start(ctx)
+
+		// 调用init_state.go中的Start
+		if shouldAutoStartRestore(opts) {
+			err = s.Start(ctx)
+		}
 		if err != nil {
+			log.G(ctx).Errorf("shimTask Create start err: %v", err)
 			return nil, err
 		}
 	}
 
 	return s, nil
+}
+
+func shouldAutoStartRestore(opts runtime.CreateOpts) bool {
+	return !opts.RestoreFromPath || !opts.DeferStart || !opts.RestorePhase.Valid()
 }
 
 func (s *shimTask) Pause(ctx context.Context) error {

@@ -23,6 +23,8 @@ ifeq ($(GOARCH),amd64)
 endif
 
 WINDOWS_SHIM=bin/containerd-shim-runhcs-v1.exe
+# Linux-only shims are not built for Windows.
+BINARIES := $(filter-out bin/containerd-shim-runc-v2 bin/containerd-shim-shimless-v2,$(BINARIES))
 BINARIES := $(addsuffix .exe,$(BINARIES)) $(WINDOWS_SHIM)
 
 $(WINDOWS_SHIM): script/setup/install-runhcs-shim go.mod

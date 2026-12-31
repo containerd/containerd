@@ -160,9 +160,10 @@ func (s *createdCheckpointState) Start(ctx context.Context) error {
 		s.opts.ConsoleSocket = socket
 	}
 
-	if _, err := s.p.runtime.Restore(ctx, p.id, p.Bundle, s.opts); err != nil {
+	if _, err := p.runtime.Restore(ctx, p.id, p.Bundle, s.opts); err != nil {
 		return p.runtimeError(err, "OCI runtime restore failed")
 	}
+
 	if sio.Stdin != "" {
 		if err := p.openStdin(sio.Stdin); err != nil {
 			return fmt.Errorf("failed to open stdin fifo %s: %w", sio.Stdin, err)
@@ -183,11 +184,13 @@ func (s *createdCheckpointState) Start(ctx context.Context) error {
 			return fmt.Errorf("failed to start io pipe copy: %w", err)
 		}
 	}
+
 	pid, err := runc.ReadPidFile(s.opts.PidFile)
 	if err != nil {
 		return fmt.Errorf("failed to retrieve OCI runtime container pid: %w", err)
 	}
 	p.pid = pid
+
 	return s.transition("running")
 }
 

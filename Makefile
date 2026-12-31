@@ -15,7 +15,10 @@
 
 # Go command to use for build
 GO ?= go
-INSTALL ?= install
+INSTALL ?= install -C
+CLANG ?= clang
+LLVM_STRIP ?= llvm-strip
+ARCH := $(shell uname -m | sed 's/x86_64/x86/' | sed 's/aarch64/arm64/')
 
 # Root directory of the project (absolute path).
 ROOTDIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
@@ -84,7 +87,7 @@ CRICNIRELEASE=cri-containerd-cni-$(VERSION:v%=%)-${GOOS}-${GOARCH}
 PKG=github.com/containerd/containerd/v2
 
 # Project binaries.
-COMMANDS=ctr containerd containerd-stress
+COMMANDS=ctr containerd containerd-stress containerd-shim-runc-v2 containerd-shim-shimless-v2
 MANPAGES=ctr.8 containerd.8 containerd-config.8 containerd-config.toml.5
 
 ifdef BUILDTAGS
@@ -97,7 +100,7 @@ ifneq ($(STATIC),)
 	GO_BUILDTAGS += osusergo netgo static_build
 endif
 
-SHIM_GO_BUILDTAGS := $(GO_BUILDTAGS) no_grpc
+SHIM_GO_BUILDTAGS := $(GO_BUILDTAGS)
 
 GO_TAGS=$(if $(GO_BUILDTAGS),-tags "$(strip $(GO_BUILDTAGS))",)
 SHIM_GO_TAGS=$(if $(SHIM_GO_BUILDTAGS),-tags "$(strip $(SHIM_GO_BUILDTAGS))",)
@@ -330,6 +333,9 @@ bin/containerd-shim-sandboxed-runc-v2: cmd/containerd-shim-sandboxed-runc-v2 FOR
 bin/containerd-sandbox-init: cmd/containerd-sandbox-init FORCE # PID 1 of a shared pod PID namespace for the sandboxed shim, static like the shims
 	@echo "$(WHALE) $@"
 	CGO_ENABLED=${SHIM_CGO_ENABLED} $(GO) build ${GO_BUILD_FLAGS} -o $@ ${SHIM_GO_LDFLAGS} ${SHIM_GO_TAGS} ./cmd/containerd-sandbox-init
+bin/containerd-shim-shimless-v2: cmd/containerd-shimless-runc-v2 FORCE
+	@echo "$(WHALE) $@"
+	CGO_ENABLED=${SHIM_CGO_ENABLED} $(GO) build ${GO_BUILD_FLAGS} -o $@ ${SHIM_GO_LDFLAGS} ${SHIM_GO_TAGS} ./cmd/containerd-shimless-runc-v2
 
 binaries: $(BINARIES) ## build binaries
 	@echo "$(WHALE) $@"
@@ -374,7 +380,6 @@ define pack_release
 	@$(INSTALL) -d releases/$(1)/bin
 	@$(INSTALL) $(BINARIES) releases/$(1)/bin
 	@tar -czf releases/$(1).tar.gz -C releases/$(1) bin
-	@rm -rf releases/$(1)
 endef
 
 

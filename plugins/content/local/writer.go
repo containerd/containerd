@@ -69,11 +69,43 @@ func (w *writer) Digest() digest.Digest {
 // Note that writes are unbuffered to the backing file. When writing, it is
 // recommended to wrap in a bufio.Writer or, preferably, use io.CopyBuffer.
 func (w *writer) Write(p []byte) (n int, err error) {
+	// All-zero buffers are stored as holes: seek over them instead of
+	// writing zeros to disk. Large VM checkpoint payloads (Kata rootfs
+	// diffs, Firecracker memory) arrive as multi-GB sparse byte streams
+	// whose logical size is mostly zero. Materialising every zero block
+	// inflates the on-disk content store to the full logical size (e.g.
+	// a 23GB blob backed by a few hundred MB of real data) and makes
+	// every subsequent read of the blob disk-bound. The digester still
+	// hashes the original bytes, so content identity and digest are
+	// unchanged; Commit truncates to the logical size.
+	if isZeroBuffer(p) {
+		if _, err = w.fp.Seek(int64(len(p)), io.SeekCurrent); err != nil {
+			return 0, err
+		}
+		w.digester.Hash().Write(p)
+		w.offset += int64(len(p))
+		w.updatedAt = time.Now()
+		return len(p), nil
+	}
 	n, err = w.fp.Write(p)
 	w.digester.Hash().Write(p[:n])
 	w.offset += int64(len(p))
 	w.updatedAt = time.Now()
 	return n, err
+}
+
+// isZeroBuffer reports whether p consists entirely of zero bytes. Empty
+// buffers are treated as non-zero so the normal write path is taken.
+func isZeroBuffer(p []byte) bool {
+	if len(p) == 0 {
+		return false
+	}
+	for _, b := range p {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func (w *writer) Commit(ctx context.Context, size int64, expected digest.Digest, opts ...content.Opt) error {
@@ -92,6 +124,22 @@ func (w *writer) Commit(ctx context.Context, size int64, expected digest.Digest,
 
 	if fp == nil {
 		return fmt.Errorf("cannot commit on closed writer: %w", errdefs.ErrFailedPrecondition)
+	}
+
+	// Sparse writes (see Write) seek over all-zero buffers, so the file's
+	// logical size may be shorter than the committed offset when the stream
+	// ends in a run of zero bytes. Extend the file to the logical size via
+	// Truncate so Stat, the size check below and the final blob length match
+	// the content definition. This is a no-op when the last write ended on
+	// real data.
+	if cur, serr := fp.Seek(0, io.SeekCurrent); serr != nil {
+		fp.Close()
+		return fmt.Errorf("seek ingest file: %w", serr)
+	} else if cur < w.offset {
+		if terr := fp.Truncate(w.offset); terr != nil {
+			fp.Close()
+			return fmt.Errorf("truncate ingest file to logical size: %w", terr)
+		}
 	}
 
 	if err := fp.Sync(); err != nil {

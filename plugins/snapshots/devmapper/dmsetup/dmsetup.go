@@ -133,8 +133,24 @@ func CreateDevice(poolName string, deviceID uint32) error {
 // ActivateDevice activates the given thin-device using the 'thin' target
 func ActivateDevice(poolName string, deviceName string, deviceID uint32, size uint64, external string) error {
 	mapping := makeThinMapping(poolName, deviceID, size, external)
-	_, err := dmsetup("create", deviceName, "--table", mapping)
+	_, err := dmsetup("create", deviceName, "--uuid", SnapshotDeviceUUID(poolName, deviceID), "--table", mapping)
 	return err
+}
+
+// SnapshotDeviceUUID returns the stable device-mapper UUID recorded on a thin
+// device containerd activates for a snapshot.
+//
+// A devmapper thin device carries no kernel DM UUID unless one is passed to
+// `dmsetup create --uuid`, so devices activated without it report an empty
+// /sys/dev/block/<maj>:<min>/dm/uuid. Consumers that bind ownership to a real
+// kernel DM UUID (for example the OSEP-0015 checkpoint agent, which refuses to
+// publish a checkpoint whose source device has no DM UUID) then cannot
+// distinguish two devices created from the same pool slot. Deriving the UUID
+// from the thin-pool name and the device's thin ID keeps it stable across
+// suspend/resume of the same device and distinct between devices, without
+// changing any consumer.
+func SnapshotDeviceUUID(poolName string, deviceID uint32) string {
+	return fmt.Sprintf("containerd-snapshot-%s-%d", poolName, deviceID)
 }
 
 // makeThinMapping makes thin target table entry

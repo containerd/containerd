@@ -53,6 +53,7 @@ func init() {
 		Requires: []plugin.Type{
 			plugins.ShimPlugin,
 			plugins.EventPlugin,
+			plugins.ShimLessPlugin,
 		},
 		InitFn: func(ic *plugin.InitContext) (any, error) {
 			shimPlugin, err := ic.GetSingle(plugins.ShimPlugin)

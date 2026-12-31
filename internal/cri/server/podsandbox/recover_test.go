@@ -200,7 +200,7 @@ func (f *fakeContainer) Checkpoint(ctx context.Context, s string, opts ...contai
 	return nil, errdefs.ErrNotImplemented
 }
 
-func (f *fakeContainer) Restore(context.Context, cio.Creator, string) (int, error) {
+func (f *fakeContainer) Restore(context.Context, cio.Creator, string, ...containerd.NewTaskOpts) (int, error) {
 	return -1, errdefs.ErrNotImplemented
 }
 
