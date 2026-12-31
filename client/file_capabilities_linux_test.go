@@ -168,7 +168,7 @@ func TestChownPreservesFileCapabilities(t *testing.T) {
 	setTestCapability(t, path)
 	info, err := os.Lstat(path)
 	require.NoError(t, err)
-	require.NoError(t, chown(context.Background(), testCapabilityMap())(path, info, nil))
+	require.NoError(t, chown(context.Background(), testCapabilityMap(), make(map[inode]struct{}))(path, info, nil))
 	checkCaps := func() {
 		t.Helper()
 		caps, err := sysx.LGetxattr(path, fileCapabilityXattr)
@@ -190,13 +190,13 @@ func TestChownPreservesFileCapabilities(t *testing.T) {
 	require.NoError(t, os.Symlink(path, link))
 	info, err = os.Lstat(link)
 	require.NoError(t, err)
-	require.NoError(t, chown(context.Background(), testCapabilityMap())(link, info, nil))
+	require.NoError(t, chown(context.Background(), testCapabilityMap(), make(map[inode]struct{}))(link, info, nil))
 	checkCaps()
 	plain := filepath.Join(root, "plain")
 	require.NoError(t, os.WriteFile(plain, nil, 0644))
 	info, err = os.Lstat(plain)
 	require.NoError(t, err)
-	require.NoError(t, chown(context.Background(), testCapabilityMap())(plain, info, nil))
+	require.NoError(t, chown(context.Background(), testCapabilityMap(), make(map[inode]struct{}))(plain, info, nil))
 	_, err = sysx.LGetxattr(plain, fileCapabilityXattr)
 	require.ErrorIs(t, err, unix.ENODATA)
 }
@@ -229,7 +229,7 @@ func TestRemappedFileCapabilitiesExec(t *testing.T) {
 	setTestCapability(t, path)
 	info, err := os.Lstat(path)
 	require.NoError(t, err)
-	require.NoError(t, chown(context.Background(), testCapabilityMap())(path, info, nil))
+	require.NoError(t, chown(context.Background(), testCapabilityMap(), make(map[inode]struct{}))(path, info, nil))
 	supported, err := kernelversion.GreaterEqualThan(kernelversion.KernelVersion{Kernel: 4, Major: 14})
 	require.NoError(t, err)
 	var mappedCaps uint64
@@ -302,7 +302,7 @@ func TestChownDropsUnmappedFileCapabilities(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, caps, before)
 
-	require.NoError(t, filepath.Walk(root, chown(context.Background(), testCapabilityMap())))
+	require.NoError(t, filepath.Walk(root, chown(context.Background(), testCapabilityMap(), make(map[inode]struct{}))))
 	info, err := os.Lstat(path)
 	require.NoError(t, err)
 	require.Equal(t, uint32(100000), info.Sys().(*syscall.Stat_t).Uid)
@@ -332,7 +332,7 @@ func TestFileCapabilityRemapWarnings(t *testing.T) {
 		t.Run(fmt.Sprint(remap), func(t *testing.T) {
 			output.Reset()
 			root := t.TempDir()
-			walk := chown(ctx, testCapabilityMap())
+			walk := chown(ctx, testCapabilityMap(), make(map[inode]struct{}))
 			for _, name := range []string{"plain", "first", "second", "mapped"} {
 				path := filepath.Join(root, name)
 				require.NoError(t, os.WriteFile(path, nil, 0755))
