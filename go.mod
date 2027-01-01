@@ -56,7 +56,7 @@ require (
 	github.com/moby/sys/userns v0.2.1 //gosocialcheck:trusted
 	github.com/opencontainers/go-digest v1.0.0 //gosocialcheck:trusted
 	github.com/opencontainers/image-spec v1.1.1 //gosocialcheck:trusted
-	github.com/opencontainers/runtime-spec v1.3.0 //gosocialcheck:trusted
+	github.com/opencontainers/runtime-spec v1.3.1-0.20270101202549-e8fbc39f8235 //gosocialcheck:trusted
 	github.com/opencontainers/selinux v1.15.1 //gosocialcheck:trusted
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/prometheus/client_golang v1.25.0
@@ -92,6 +92,7 @@ require (
 	k8s.io/cri-streaming v0.38.0
 	k8s.io/klog/v2 v2.140.0
 	k8s.io/streaming v0.38.0
+	sigs.k8s.io/security-profiles-merger v0.7.1
 	tags.cncf.io/container-device-interface v1.1.2
 )
 
