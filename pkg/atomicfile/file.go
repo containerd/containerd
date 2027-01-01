@@ -63,7 +63,7 @@ var ErrClosed = errors.New("file is closed")
 // Note: Take care to call Close and handle any errors that are returned.  Errors returned from Close may indicate that
 // the file was not written with its final name.
 func New(name string, mode os.FileMode) (File, error) {
-	return newFile(name, mode)
+	return NewWithTempPattern(name, mode, "")
 }
 
 type atomicFile struct {
@@ -73,9 +73,11 @@ type atomicFile struct {
 	closedMu sync.RWMutex
 }
 
-func newFile(name string, mode os.FileMode) (File, error) {
+// NewWithTempPattern is like New but passes pattern to os.CreateTemp so callers
+// can identify abandoned writes in the destination directory.
+func NewWithTempPattern(name string, mode os.FileMode, pattern string) (File, error) {
 	dir := filepath.Dir(name)
-	f, err := os.CreateTemp(dir, "")
+	f, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create temp file: %w", err)
 	}
