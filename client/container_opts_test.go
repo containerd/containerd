@@ -23,8 +23,10 @@ import (
 
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/content"
+	"github.com/containerd/typeurl/v2"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -32,6 +34,36 @@ import (
 	// file_capabilities_linux_test.go.
 	_ "github.com/containerd/containerd/v2/pkg/testutil"
 )
+
+func TestWithSpecSeccompFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		flags []specs.LinuxSeccompFlag
+	}{
+		{"runtime default", nil},
+		{"explicitly empty", []specs.LinuxSeccompFlag{}},
+		{"explicit flag", []specs.LinuxSeccompFlag{specs.LinuxSeccompFlagLog}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := &specs.Spec{
+				Version: specs.Version,
+				Linux: &specs.Linux{
+					MaskedPaths: []string{"/proc/kcore"},
+					Seccomp: &specs.LinuxSeccomp{
+						DefaultAction: specs.ActErrno,
+						Flags:         tc.flags,
+						Syscalls:      []specs.LinuxSyscall{{Names: []string{"read"}, Action: specs.ActAllow}},
+					},
+				},
+			}
+			var c containers.Container
+			require.NoError(t, WithSpec(spec)(t.Context(), nil, &c))
+			var decoded specs.Spec
+			require.NoError(t, typeurl.UnmarshalTo(c.Spec, &decoded))
+			require.Equal(t, spec, &decoded)
+		})
+	}
+}
 
 // fakeImage implements the subset of Image used by WithImageConfigLabels:
 // Config returns a descriptor with the config blob inlined in Data, so the

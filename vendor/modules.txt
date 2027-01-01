@@ -484,8 +484,8 @@ github.com/opencontainers/go-digest/digestset
 github.com/opencontainers/image-spec/identity
 github.com/opencontainers/image-spec/specs-go
 github.com/opencontainers/image-spec/specs-go/v1
-# github.com/opencontainers/runtime-spec v1.3.0
-## explicit
+# github.com/opencontainers/runtime-spec v1.3.1-0.20270101202549-e8fbc39f8235
+## explicit; go 1.24
 github.com/opencontainers/runtime-spec/specs-go
 github.com/opencontainers/runtime-spec/specs-go/features
 # github.com/opencontainers/selinux v1.15.1
