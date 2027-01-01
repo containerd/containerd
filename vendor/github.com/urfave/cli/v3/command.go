@@ -127,7 +127,7 @@ type Command struct {
 	// single-character bool arguments into one
 	// i.e. foobar -o -v -> foobar -ov
 	UseShortOptionHandling bool `json:"useShortOptionHandling"`
-	// Enable suggestions for commands and flags
+	// Enable suggestions for commands and flags, also in subcommands
 	Suggest bool `json:"suggest"`
 	// Allows global flags set by libraries which use flag.XXXVar(...) directly
 	// to be parsed through this library
@@ -138,7 +138,11 @@ type Command struct {
 	// cli.go uses text/template to render templates. You can
 	// render custom help text by setting this variable.
 	CustomHelpTemplate string `json:"-"`
-	// Use longest prefix match for commands
+	// Run the command whose name or alias starts with the given argument. An
+	// exact name or alias always wins. If several commands match, none of them
+	// runs and Run returns an error. Hidden commands count only if no visible
+	// command matches. Set SuggestCommandFunc to SuggestCommand to match
+	// similar names instead.
 	PrefixMatchCommands bool `json:"prefixMatchCommands"`
 	// Custom suggest command for matching
 	SuggestCommandFunc SuggestCommandFunc `json:"-"`
@@ -205,21 +209,47 @@ func (cmd *Command) Command(name string) *Command {
 	return nil
 }
 
+// findCommand returns the subcommand that the argument arg selects, or nil if
+// there is none. Unlike Command, it also applies SuggestCommandFunc and
+// PrefixMatchCommands. It returns an error if arg is an ambiguous prefix.
+func (cmd *Command) findCommand(arg string) (*Command, error) {
+	if arg == "--" {
+		return cmd.Command(arg), nil
+	}
+	if cmd.SuggestCommandFunc != nil {
+		name := cmd.SuggestCommandFunc(cmd.Commands, arg)
+		tracef("suggested command name=%[1]q (cmd=%[2]q)", name, cmd.Name)
+		return cmd.Command(name), nil
+	}
+	if subCmd := cmd.Command(arg); subCmd != nil || !cmd.PrefixMatchCommands {
+		return subCmd, nil
+	}
+	return matchCommandPrefix(cmd.Commands, arg)
+}
+
 func (cmd *Command) checkHelp() bool {
 	tracef("checking if help is wanted (cmd=%[1]q)", cmd.Name)
 
-	helpFlag := cmd.helpFlag
-	if helpFlag == nil && HelpFlag != nil {
-		// A user flag that took the name of the help flag, such as
-		// HelpFlag itself listed in Flags (including a persistent flag on an
-		// ancestor), still shows help.
-		helpName := HelpFlag.Names()[0]
-		helpFlag = cmd.lookupAppliedFlag(helpName)
-		if helpFlag == nil {
-			helpFlag = cmd.lFlag(helpName)
-		}
-	}
+	helpFlag := cmd.resolveHelpFlag()
 	return helpFlag != nil && slices.ContainsFunc(helpFlag.Names(), cmd.Bool)
+}
+
+// resolveHelpFlag returns the flag that asks for help on cmd, if any.
+func (cmd *Command) resolveHelpFlag() Flag {
+	if cmd.helpFlag != nil {
+		return cmd.helpFlag
+	}
+	if HelpFlag == nil {
+		return nil
+	}
+	// A user flag that took the name of the help flag, such as
+	// HelpFlag itself listed in Flags (including a persistent flag on an
+	// ancestor), still shows help.
+	helpName := HelpFlag.Names()[0]
+	if helpFlag := cmd.lookupAppliedFlag(helpName); helpFlag != nil {
+		return helpFlag
+	}
+	return cmd.lFlag(helpName)
 }
 
 func (cmd *Command) checkDuplicateFlagNames() error {
@@ -256,6 +286,17 @@ func (cmd *Command) allFlags() []Flag {
 func (cmd *Command) useShortOptionHandling() bool {
 	for _, pCmd := range cmd.Lineage() {
 		if pCmd.UseShortOptionHandling {
+			return true
+		}
+	}
+
+	return false
+}
+
+// suggestEnabled reports whether cmd or one of its ancestors sets Suggest.
+func (cmd *Command) suggestEnabled() bool {
+	for _, pCmd := range cmd.Lineage() {
+		if pCmd.Suggest {
 			return true
 		}
 	}
@@ -525,6 +566,10 @@ func (cmd *Command) checkAllRequiredFlags() requiredFlagsErr {
 }
 
 func (cmd *Command) checkRequiredFlags() requiredFlagsErr {
+	if cmd.SkipFlagParsing {
+		return nil
+	}
+
 	tracef("checking for required flags (cmd=%[1]q)", cmd.Name)
 
 	missingFlags := []string{}
@@ -707,10 +752,18 @@ func (cmd *Command) FlagNames() []string {
 // Lineage returns *this* command and all of its ancestor commands
 // in order from child to parent
 func (cmd *Command) Lineage() []*Command {
-	lineage := []*Command{cmd}
+	if cmd.parent == nil {
+		return []*Command{cmd}
+	}
 
-	if cmd.parent != nil {
-		lineage = append(lineage, cmd.parent.Lineage()...)
+	depth := 1
+	for c := cmd.parent; c != nil; c = c.parent {
+		depth++
+	}
+
+	lineage := make([]*Command, 0, depth)
+	for c := cmd; c != nil; c = c.parent {
+		lineage = append(lineage, c)
 	}
 
 	return lineage

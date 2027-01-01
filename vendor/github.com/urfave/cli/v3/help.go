@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -22,17 +23,18 @@ type HelpPrinterFunc func(w io.Writer, templ string, data any)
 type HelpPrinterCustomFunc func(w io.Writer, templ string, data any, customFunc map[string]any)
 
 // HelpPrinter is a function that writes the help output. If not set explicitly,
-// this calls HelpPrinterCustom using only the default template functions.
+// this calls HelpPrinterCustom with the default template functions, and with
+// ExtraInfo if the Command sets it.
 //
 // If custom logic for printing help is required, this function can be
-// overridden. If the ExtraInfo field is defined on a Command, this function
-// should not be modified, as HelpPrinterCustom will be used directly in order
-// to capture the extra information.
+// overridden. If the ExtraInfo field is defined on the root Command, this
+// function should not be modified, as HelpPrinterCustom will be used directly
+// in order to capture the extra information.
 var HelpPrinter HelpPrinterFunc = DefaultPrintHelp
 
 // HelpPrinterCustom is a function that writes the help output. It is used as
 // the default implementation of HelpPrinter, and may be called directly if
-// the ExtraInfo field is set on a Command.
+// the ExtraInfo field is set on the root Command.
 //
 // In the default implementation, if the customFuncs argument contains a
 // "wrapAt" key, which is a function which takes no arguments and returns
@@ -83,7 +85,7 @@ func helpCommandAction(ctx context.Context, cmd *Command) error {
 	firstArg := args.First()
 	helpFromFlag := ctx.Value(helpFlagKey{}) != nil
 
-	tracef("doing help for cmd %[1]q with args %[2]q", cmd, args)
+	tracef("doing help for cmd %[1]q with args %[2]q", cmd.Name, args)
 
 	// helpCommandAction is triggered in several ways:
 	//
@@ -277,9 +279,10 @@ func printFlagSuggestions(lastArg string, flags []Flag, writer io.Writer) {
 }
 
 // completionNames returns the names to suggest for flag: its first name, or
-// after "--" its first long name, since "--v" is not a flag, and for a
-// BoolWithInverseFlag also the inverse of that name. These are the long names
-// the fish completion offers too.
+// after "--" its first long name, since a short name is written "-v". For a
+// BoolWithInverseFlag it also returns the inverse of that name, or after "--"
+// only the inverse of its first name if it has no long name. The fish
+// completion offers these long names too.
 func completionNames(flag Flag, lastArg string) []string {
 	names := flag.Names()
 	bif, isInverse := flag.(*BoolWithInverseFlag)
@@ -297,6 +300,10 @@ func completionNames(flag Flag, lastArg string) []string {
 			}
 		}
 		if name == "" {
+			// A short flag like -v can still have a long inverse, --no-v.
+			if isInverse {
+				return []string{bif.inversePrefix() + bif.Name}
+			}
 			return nil
 		}
 	}
@@ -309,8 +316,12 @@ func completionNames(flag Flag, lastArg string) []string {
 
 // isCompleteFlag reports whether arg is a flag that needs nothing more: one
 // that takes no value, or one given its value after "=".
-func isCompleteFlag(arg string, flags []Flag) bool {
-	name, _, hasValue := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+func isCompleteFlag(arg string, flags []Flag, allowGroup bool) bool {
+	name, value, hasValue := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+	// Bash sends "--flag=" while the value is still being typed.
+	if hasValue && value == "" {
+		return false
+	}
 	for _, flag := range flags {
 		if !slices.Contains(flag.Names(), name) {
 			continue
@@ -321,12 +332,29 @@ func isCompleteFlag(arg string, flags []Flag) bool {
 		docFlag, ok := flag.(DocGenerationFlag)
 		return ok && !docFlag.TakesValue()
 	}
-	return false
+	// As in parseFlags, an exact name takes precedence over a group.
+	if !allowGroup || utf8.RuneCountInString(name) < 2 {
+		return false
+	}
+	for i, r := range name {
+		part := string(r)
+		if hasValue && i+len(part) == len(name) {
+			part += "=" + value
+		}
+		if !isCompleteFlag(part, flags, false) {
+			return false
+		}
+	}
+	return true
 }
 
 func DefaultCompleteWithFlags(ctx context.Context, cmd *Command) {
+	if cmd == nil {
+		return
+	}
+
 	args := os.Args
-	if cmd != nil && cmd.parent != nil {
+	if cmd.parent != nil {
 		args = cmd.Args().Slice()
 		tracef("running default complete with flags[%v] on command %[2]q", args, cmd.Name)
 	} else if runArgs, ok := ctx.Value(runArgsKey{}).([]string); ok {
@@ -351,7 +379,7 @@ func DefaultCompleteWithFlags(ctx context.Context, cmd *Command) {
 	}
 
 	if strings.HasPrefix(lastArg, "-") {
-		tracef("printing flag suggestion for flag[%v] on command %[1]q", lastArg, cmd.Name)
+		tracef("printing flag suggestion for flag[%v] on command %[2]q", lastArg, cmd.Name)
 		flags := cmd.allFlags()
 		if !cmd.SkipFlagParsing {
 			for _, fl := range cmd.VisiblePersistentFlags() {
@@ -365,16 +393,15 @@ func DefaultCompleteWithFlags(ctx context.Context, cmd *Command) {
 		// or one before the cursor, as in "app --debug <TAB>". The bash, zsh and
 		// fish scripts keep only the suggestions that match the word being typed,
 		// so after a complete flag, suggest the subcommands too.
-		if !isCompleteFlag(lastArg, flags) {
+		// As in parseFlags, only a single dash starts a group.
+		allowGroup := cmd.useShortOptionHandling() && !strings.HasPrefix(lastArg, "--")
+		if !isCompleteFlag(lastArg, flags, allowGroup) {
 			return
 		}
 	}
 
-	if cmd != nil {
-		tracef("printing command suggestions on command %[1]q", cmd.Name)
-		printCommandSuggestions(cmd.Commands, cmd.Root().Writer)
-		return
-	}
+	tracef("printing command suggestions on command %[1]q", cmd.Name)
+	printCommandSuggestions(cmd.Commands, cmd.Root().Writer)
 }
 
 // ShowCommandHelpAndExit exits with code after showing help via ShowCommandHelp.
@@ -413,7 +440,7 @@ func DefaultShowCommandHelp(ctx context.Context, cmd *Command, commandName strin
 	if cmd.CommandNotFound == nil {
 		errMsg := fmt.Sprintf("No help topic for '%v'", commandName)
 
-		if cmd.Suggest {
+		if cmd.suggestEnabled() {
 			// Hidden commands must not be suggested, as in shell completion.
 			var commands []*Command
 			for _, subCmd := range cmd.Commands {
@@ -480,7 +507,11 @@ func handleTemplateError(err error) {
 
 // DefaultPrintHelp is the default implementation of HelpPrinter.
 func DefaultPrintHelp(out io.Writer, templ string, data any) {
-	HelpPrinterCustom(out, templ, data, nil)
+	var customFuncs map[string]any
+	if cmd, ok := data.(*Command); ok && cmd.ExtraInfo != nil {
+		customFuncs = map[string]any{"ExtraInfo": cmd.ExtraInfo}
+	}
+	HelpPrinterCustom(out, templ, data, customFuncs)
 }
 
 func checkVersion(cmd *Command) bool {
@@ -593,6 +624,12 @@ func wrap(input string, offset int, wrapAt int) string {
 	}
 
 	return strings.Join(ss, "\n")
+}
+
+// hangingIndent indents every line of input after the first one, without
+// wrapping long lines.
+func hangingIndent(input string, offset int) string {
+	return wrap(input, offset, math.MaxInt)
 }
 
 func wrapLine(input string, offset int, wrapAt int, padding string) string {

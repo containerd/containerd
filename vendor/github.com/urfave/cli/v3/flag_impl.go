@@ -93,11 +93,19 @@ type FlagBase[T any, C any, VC ValueCreator[T, C]] struct {
 	stringer   FlagStringFunc // optional per-flag override of FlagStringer
 
 	multiValueConfig *multiValueParsingConfig // last parsing config passed to value
+
+	// text of the default Value of an interface type, as of a TextFlag or
+	// GenericFlag, which parsing changes in place
+	savedDefault    string
+	hasSavedDefault bool
 }
 
 // GetValue returns the flags value as string representation and an empty
 // string if the flag takes no value at all.
 func (f *FlagBase[T, C, V]) GetValue() string {
+	if f.hasSavedDefault {
+		return f.savedDefault
+	}
 	var v V
 	// Format through a value created with the flag's Config, so that e.g.
 	// IntegerConfig.Base is honored, and given its parsing config, so that a
@@ -120,15 +128,13 @@ func (f *FlagBase[T, C, V]) TypeName() string {
 	}
 	// convert the typename to generic type
 	convertToGenericType := func(name string) string {
-		prefixMap := map[string]string{
-			"float": "float",
-			"int":   "int",
-			"uint":  "uint",
-		}
-		for prefix, genericType := range prefixMap {
-			if strings.HasPrefix(name, prefix) {
-				return genericType
-			}
+		switch name {
+		case "float32", "float64":
+			return "float"
+		case "int8", "int16", "int32", "int64":
+			return "int"
+		case "uint8", "uint16", "uint32", "uint64", "uintptr":
+			return "uint"
 		}
 		return strings.ToLower(name)
 	}
@@ -181,18 +187,8 @@ func (f *FlagBase[T, C, V]) PostParse() error {
 
 		for _, source := range f.Sources.Chain {
 			val, found := source.Lookup()
-			// A list from a map or struct value source arrives in the
-			// serialized form only a slice flag can decode. A scalar flag
-			// gets the elements comma-joined, never the internal prefix.
 			if kind != reflect.Slice && kind != reflect.Array {
-				if s, ok := strings.CutPrefix(val, slPfx()); ok {
-					if elems, err := serializedListElements(s); err == nil {
-						for i, tok := range elems {
-							elems[i] = listTokenText(tok)
-						}
-						val = strings.Join(elems, defaultSliceFlagSeparator)
-					}
-				}
+				val = scalarSourceText(val)
 			}
 			if trimSpace {
 				val = strings.TrimSpace(val)
@@ -231,10 +227,16 @@ func (f *FlagBase[T, C, V]) setMultiValueParsingConfig(c multiValueParsingConfig
 
 // newValue creates the flag's value holding the default Value.
 func (f *FlagBase[T, C, V]) newValue() Value {
-	if f.Destination == nil {
-		return f.creator.Create(f.Value, new(T), f.Config)
+	dest := f.Destination
+	if dest == nil {
+		dest = new(T)
 	}
-	return f.creator.Create(f.Value, f.Destination, f.Config)
+	value := f.creator.Create(f.Value, dest, f.Config)
+	// Command.Set can supply the separators before the first value exists.
+	if cf, ok := value.(multiValueParsingConfigSetter); ok && f.multiValueConfig != nil {
+		cf.setMultiValueParsingConfig(*f.multiValueConfig)
+	}
+	return value
 }
 
 func (f *FlagBase[T, C, V]) getTypedValue() T {
@@ -260,6 +262,7 @@ func (f *FlagBase[T, C, V]) PreParse() error {
 	f.count = 0
 	f.hasBeenSet = false
 	f.fromSource = false
+	f.hasSavedDefault = false
 
 	// Validate the given default or values set from external sources as well
 	if f.Validator != nil && f.ValidateDefaults {
@@ -288,11 +291,29 @@ func (f *FlagBase[T, C, V]) Set(_ string, val string) error {
 		f.applied = true
 	}
 
-	// A value from Sources is only a fallback, so a value set afterwards
-	// replaces it rather than being added to it or counted as a duplicate.
-	// This happens for a persistent flag: its command reads the Sources
-	// before a subcommand parses the flag from the command line.
+	// save the text of the default before the first value changes it; on
+	// later calls GetValue returns the saved text
+	if reflect.TypeFor[T]().Kind() == reflect.Interface {
+		f.savedDefault = f.GetValue()
+		f.hasSavedDefault = true
+	}
+
+	// A successful override replaces the source value, even for OnlyOnce
+	// flags. Parse it from scratch so slices and maps don't accumulate.
 	if f.fromSource {
+		// newValue also writes the default to the caller's destination.
+		var saved T
+		if f.Destination != nil {
+			saved = *f.Destination
+		}
+		value := f.newValue()
+		if err := value.Set(val); err != nil {
+			if f.Destination != nil {
+				*f.Destination = saved
+			}
+			return err
+		}
+		f.value = value
 		f.fromSource = false
 		// the value from Sources was counted in Config as well, e.g. in
 		// BoolConfig.Count, so it is taken back out of there too
@@ -300,18 +321,13 @@ func (f *FlagBase[T, C, V]) Set(_ string, val string) error {
 			u.uncount(f.count)
 		}
 		f.count = 0
-		f.value = f.newValue()
-		if f.multiValueConfig != nil {
-			f.setMultiValueParsingConfig(*f.multiValueConfig)
+	} else {
+		if f.count == 1 && f.OnlyOnce {
+			return fmt.Errorf("can't duplicate this flag")
 		}
-	}
-
-	if f.count == 1 && f.OnlyOnce {
-		return fmt.Errorf("can't duplicate this flag")
-	}
-
-	if err := f.value.Set(val); err != nil {
-		return err
+		if err := f.value.Set(val); err != nil {
+			return err
+		}
 	}
 	f.count++
 	f.hasBeenSet = true
@@ -402,8 +418,14 @@ func (f *FlagBase[T, C, V]) GetEnvVars() []string {
 
 // TakesValue returns true if the flag takes a value, otherwise false
 func (f *FlagBase[T, C, V]) TakesValue() bool {
-	var t T
-	return reflect.TypeOf(t) == nil || reflect.TypeOf(t).Kind() != reflect.Bool
+	// ask a value created like the parser's, so that help and parsing agree;
+	// Create may write to the destination, so give it a copy
+	p := new(T)
+	if f.Destination != nil {
+		*p = *f.Destination
+	}
+	bf, ok := f.creator.Create(f.Value, p, f.Config).(boolFlag)
+	return !ok || !bf.IsBoolFlag()
 }
 
 // takesFile returns true if the flag's value is a file path, for shell completion
