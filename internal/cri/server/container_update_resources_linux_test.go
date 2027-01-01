@@ -32,12 +32,17 @@ import (
 )
 
 func TestUpdateOCIResourcePreservesSeccompFlags(t *testing.T) {
+	config := criconfig.Config{
+		RuntimeConfig: criconfig.RuntimeConfig{
+			TolerateMissingHugetlbController: true,
+		},
+	}
 	for _, flags := range [][]runtimespec.LinuxSeccompFlag{nil, {}, {runtimespec.LinuxSeccompFlagLog}} {
 		spec := &runtimespec.Spec{Linux: &runtimespec.Linux{
 			Seccomp: &runtimespec.LinuxSeccomp{DefaultAction: runtimespec.ActErrno, Flags: flags},
 		}}
 		req := &runtime.UpdateContainerResourcesRequest{Linux: &runtime.LinuxContainerResources{CpuShares: 512}}
-		updated, err := updateOCIResource(t.Context(), spec, req, criconfig.Config{})
+		updated, err := updateOCIResource(t.Context(), spec, req, config)
 		require.NoError(t, err)
 		encoded, err := typeurl.MarshalAny(updated)
 		require.NoError(t, err)
