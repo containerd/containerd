@@ -367,6 +367,10 @@ type fakeImageService struct {
 	imageStore *imagestore.Store
 }
 
+func (s *fakeImageService) LoadSecurityProfile(string) (*specs.LinuxSeccomp, error) {
+	return nil, errors.New("not implemented")
+}
+
 func (s *fakeImageService) RuntimeSnapshotter(ctx context.Context, ociRuntime criconfig.Runtime) string {
 	return ""
 }
