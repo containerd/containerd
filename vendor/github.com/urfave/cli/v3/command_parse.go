@@ -23,9 +23,7 @@ func flagFromError(err error) (string, error) {
 	return trimmed, nil
 }
 
-func (cmd *Command) parseFlags(args Args, resolveFirstCommand func(string) *Command) (Args, error) {
-	tracef("parsing flags from arguments %[1]q (cmd=%[2]q)", args, cmd.Name)
-
+func (cmd *Command) initAppliedFlags() {
 	cmd.setFlags = map[Flag]struct{}{}
 	cmd.appliedFlags = cmd.allFlags()
 
@@ -71,6 +69,12 @@ func (cmd *Command) parseFlags(args Args, resolveFirstCommand func(string) *Comm
 			cmd.appliedFlags = append(cmd.appliedFlags, fl)
 		}
 	}
+}
+
+func (cmd *Command) parseFlags(args Args, resolveFirstCommand func(string) (*Command, error)) (Args, error) {
+	tracef("parsing flags from arguments %[1]q (cmd=%[2]q)", args, cmd.Name)
+
+	cmd.initAppliedFlags()
 
 	tracef("parsing flags iteratively tail=%[1]q (cmd=%[2]q)", args.Tail(), cmd.Name)
 	defer tracef("done parsing flags (cmd=%[1]q)", cmd.Name)
@@ -103,12 +107,10 @@ func (cmd *Command) parseFlags(args Args, resolveFirstCommand func(string) *Comm
 			hasDefault := cmd.DefaultCommand != "" && cmd.Command(cmd.DefaultCommand) != nil
 			subCmdNext := false
 			if len(posArgs) == 0 && len(rargs) > 1 {
-				// resolve the name the way the dispatch in run does
-				name := rargs[1]
-				if cmd.SuggestCommandFunc != nil && name != "--" {
-					name = cmd.SuggestCommandFunc(cmd.Commands, name)
-				}
-				subCmdNext = cmd.Command(name) != nil
+				// resolve the name the way the dispatch in run does, which
+				// also reports an ambiguous prefix
+				subCmd, err := cmd.findCommand(rargs[1])
+				subCmdNext = subCmd != nil || err != nil
 			}
 			if cmd.Root().shellCompletion || (hasDefault && !subCmdNext) {
 				posArgs = append(posArgs, firstArg)
@@ -158,7 +160,7 @@ func (cmd *Command) parseFlags(args Args, resolveFirstCommand func(string) *Comm
 			return &stringSliceArgs{posArgs}, nil
 		}
 
-		tracef("parseFlags (shortOptionHandling=%[1]q)", shortOptionHandling)
+		tracef("parseFlags (shortOptionHandling=%[1]v)", shortOptionHandling)
 
 		flagName := firstArg[numMinuses:]
 		flagVal := ""
@@ -304,7 +306,7 @@ func (cmd *Command) parseFlags(args Args, resolveFirstCommand func(string) *Comm
 	return &stringSliceArgs{posArgs}, nil
 }
 
-func (cmd *Command) matchesCommandPrefix(arg string, resolve func(string) *Command) bool {
+func (cmd *Command) matchesCommandPrefix(arg string, resolve func(string) (*Command, error)) bool {
 	if !cmd.PrefixMatchCommands || cmd.Root().shellCompletion {
 		return false
 	}
@@ -328,8 +330,10 @@ func (cmd *Command) matchesCommandPrefix(arg string, resolve func(string) *Comma
 	if cmd.checkHelp() || (cmd.parent == nil && !cmd.HideVersion && checkVersion(cmd)) {
 		return false
 	}
-	child := resolve(arg)
-	return child != nil && hasPrefix(child)
+	// The flags after an ambiguous prefix are not for this command either.
+	// Leave them alone, so that the dispatch in run reports the prefix.
+	child, err := resolve(arg)
+	return err != nil || (child != nil && hasPrefix(child))
 }
 
 // startsWithAppliedFlag reports whether a single-dash argument, given without
