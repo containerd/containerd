@@ -179,6 +179,46 @@ to tolerate it.
 selected containers to a directory. The `shim` controller forwards it to the
 shim via `SandboxService.CheckpointSandbox`.
 
+The sandbox and its containers keep running after a checkpoint. A client that
+wants the sandbox to end with the checkpoint, for example to move it to another
+host, sets `stop` in the request. The containers then do not run again after
+their state is saved: the runtime terminates them without a grace period and
+reports their exits as usual. The sandbox is left in the state it has after
+`SandboxController.Stop`, and the client still calls
+`SandboxController.Shutdown`.
+
+A checkpoint succeeds only when it is complete and, with `stop`, the sandbox is
+stopped. After any error, the client MUST NOT restore from the directory, even
+if the files in it look complete. It calls `SandboxController.Status`, whatever
+the error code is, because the transport can also produce an error:
+
+- `SANDBOX_READY`: the client can retry the whole checkpoint with a new, empty
+  directory.
+- `SANDBOX_NOTREADY` or `ErrNotFound`: the client calls
+  `SandboxController.Shutdown`. Neither the sandbox nor the checkpoint is
+  usable.
+
+The shim makes this answer reliable:
+
+| Failure | Shim |
+|---------|------|
+| The state cannot be saved | Keeps the sandbox running when it can, with or without `stop`, and returns an error |
+| The state is saved, but `stop` fails and all containers still run | Returns an error. The client retries the checkpoint, not only the stop: the containers ran on, so the saved state is stale |
+| The checkpoint ended the sandbox or any of its containers, and then failed | MUST stop the sandbox and return `codes.Internal`. From then on it MUST report `SANDBOX_NOTREADY`, even if the stop did not complete |
+| The client timed out or lost the connection | Can still be working on the checkpoint. With `stop`, the sandbox can still stop after the client has read its status |
+
+With `stop`, a shim should save the state of all containers before it terminates
+any of them, if the runtime can do so without letting a saved container run
+again.
+
+A shim runs one checkpoint of a sandbox at a time. While one is in progress, it
+MUST return `codes.FailedPrecondition` for another. A client that retries after
+a timeout and gets this status waits, reads the status of the sandbox again, and
+then retries.
+
+A retry does not help when the request is invalid or the runtime does not
+support checkpoints.
+
 `SandboxController.Restore` starts a created sandbox from a checkpoint. A client
 calls it in place of `SandboxController.Start`. The `shim` controller forwards it
 to the shim via `SandboxService.RestoreSandbox`.

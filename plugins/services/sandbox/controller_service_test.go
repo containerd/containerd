@@ -520,6 +520,7 @@ func TestCheckpoint(t *testing.T) {
 			Containers:  []*apitypes.CheckpointSandboxContainer{{ID: "c1", Name: "app"}},
 			Annotations: map[string]string{"key": "value"},
 			Extensions:  map[string]*anypb.Any{"io.example.feature": feature},
+			Stop:        true,
 		})
 		require.NoError(t, err)
 		assert.Equal(t, "sb-1", ctrl.lastCheckpointID)
@@ -528,6 +529,7 @@ func TestCheckpoint(t *testing.T) {
 			Containers:  []sandbox.CheckpointContainer{{ID: "c1", Name: "app"}},
 			Annotations: map[string]string{"key": "value"},
 			Extensions:  map[string]typeurl.Any{"io.example.feature": feature},
+			Stop:        true,
 		}, ctrl.lastCheckpointOpts)
 
 		assert.Equal(t, map[string]string{"runtime": "test"}, resp.GetAnnotations())

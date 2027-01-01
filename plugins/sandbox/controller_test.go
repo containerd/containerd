@@ -22,10 +22,12 @@ import (
 
 	"github.com/containerd/errdefs"
 	"github.com/containerd/ttrpc"
+	"github.com/containerd/typeurl/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/anypb"
 
 	"github.com/containerd/containerd/v2/core/events/exchange"
 	v2 "github.com/containerd/containerd/v2/core/runtime/v2"
@@ -62,4 +64,25 @@ func TestShimError(t *testing.T) {
 	err = shimError(status.Error(codes.Unimplemented, "not supported"))
 	require.ErrorIs(t, err, errdefs.ErrNotImplemented)
 	require.NotErrorIs(t, err, errdefs.ErrNotFound)
+}
+
+func TestCheckpointRequest(t *testing.T) {
+	req := checkpointRequest("sb", sandbox.CheckpointOptions{
+		Path:        "/checkpoints/sb",
+		Containers:  []sandbox.CheckpointContainer{{ID: "c1", Name: "app"}},
+		Annotations: map[string]string{"key": "value"},
+		Extensions:  map[string]typeurl.Any{"io.example.feature": &anypb.Any{TypeUrl: "feature"}},
+		Stop:        true,
+	})
+	assert.Equal(t, "sb", req.GetSandboxID())
+	assert.Equal(t, "/checkpoints/sb", req.GetPath())
+	require.Len(t, req.GetContainers(), 1)
+	assert.Equal(t, "c1", req.GetContainers()[0].GetID())
+	assert.Equal(t, "app", req.GetContainers()[0].GetName())
+	assert.Equal(t, map[string]string{"key": "value"}, req.GetAnnotations())
+	assert.Equal(t, "feature", req.GetExtensions()["io.example.feature"].GetTypeUrl())
+	assert.True(t, req.GetStop())
+
+	// The sandbox keeps running unless the caller asks for a stop.
+	assert.False(t, checkpointRequest("sb", sandbox.CheckpointOptions{}).GetStop())
 }
