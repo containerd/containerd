@@ -158,8 +158,8 @@ github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.1.0 h1:pRhl55Yx1eC7BZ1N+BBWwn
 github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.1.0/go.mod h1:XKMd7iuf/RGPSMJ/U4HP0zS2Z9Fh8Ps9a+6X26m/tmI=
 github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 h1:vzlTzzi4tHLa/JQdIE5LeXw6SEX5EVVhq/VPqKHnKOk=
 github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0/go.mod h1:FHXQZnW5pA0txiMr3jApv9uNJzZ+7mYZd+u+PPenCFU=
-github.com/intel/goresctrl v0.14.0 h1:8XFCIjDGxo2atZfehrrg6JasbeSLjpxie19mxQXYONY=
-github.com/intel/goresctrl v0.14.0/go.mod h1:NwQ5romFcqqTKkUS/yxdirNdrPA+LAAHdXO+Jxb86zI=
+github.com/intel/goresctrl v0.15.0 h1:IlDshR0HTfheBEYjLRFeWcgJIJyq2cGP+kF89D56N9s=
+github.com/intel/goresctrl v0.15.0/go.mod h1:SwawhbNe1kfaLpJEPglfWBixhug5Oi78QLnsPBKQpB8=
 github.com/jsimonetti/rtnetlink/v2 v2.0.1 h1:xda7qaHDSVOsADNouv7ukSuicKZO7GgVUCXxpaIEIlM=
 github.com/jsimonetti/rtnetlink/v2 v2.0.1/go.mod h1:7MoNYNbb3UaDHtF8udiJo/RH6VsTKP1pqKLUTVCvToE=
 github.com/klauspost/compress v1.21.0 h1:sGk6j2IOVftytfzKQhHFlCqk29knNsn5S4tp4k0vNGw=
