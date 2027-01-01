@@ -313,30 +313,49 @@ func (manager) Start(ctx context.Context, opts *bootapi.BootstrapParams) (_ *boo
 }
 
 func (manager) Stop(ctx context.Context, id string) (shim.StopStatus, error) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return shim.StopStatus{}, err
+	// containerd runs "delete" with its cwd set to the bundle, which is already
+	// absolute on Linux. Prefer the cwd because containerd may pass -bundle as
+	// a relative path when state/root is relative, and resolving that against
+	// this cwd would join it onto itself. Older callers omit -bundle and rely
+	// on the cwd. Fall back to an absolute -bundle when the cwd is already gone.
+	var (
+		path       string
+		haveBundle bool
+	)
+	if cwd, err := os.Getwd(); err == nil {
+		path = cwd
+		haveBundle = true
+	} else if opts, ok := ctx.Value(shim.OptsKey{}).(shim.Opts); ok && filepath.IsAbs(opts.BundlePath) {
+		path = filepath.Clean(opts.BundlePath)
+		haveBundle = true
 	}
 
-	path := filepath.Join(filepath.Dir(cwd), id)
 	ns, err := namespaces.NamespaceRequired(ctx)
 	if err != nil {
 		return shim.StopStatus{}, err
 	}
-	runtime, err := runc.ReadRuntime(path)
-	if err != nil && !os.IsNotExist(err) {
-		return shim.StopStatus{}, err
-	}
-	opts, err := runc.ReadOptions(path)
-	if err != nil {
-		return shim.StopStatus{}, err
-	}
+	runtime := ""
 	root := process.RuncRoot
-	if opts != nil && opts.Root != "" {
-		root = opts.Root
+	if haveBundle {
+		runtime, err = runc.ReadRuntime(path)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				log.G(ctx).WithError(err).Warn("failed to read runtime")
+			}
+			runtime = ""
+		}
+		opts, err := runc.ReadOptions(path)
+		if err != nil {
+			log.G(ctx).WithError(err).Warn("failed to read runtime options")
+		} else if opts != nil && opts.Root != "" {
+			root = opts.Root
+		}
 	}
 
 	r := process.NewRunc(root, path, ns, runtime, false)
+	// The log file lives inside the bundle, which may already be removed, so
+	// let runc use its default and log any failed delete below instead.
+	r.Log = ""
 	if err := r.Delete(ctx, id, &runcC.DeleteOpts{
 		Force: true,
 	}); err != nil {
@@ -346,6 +365,13 @@ func (manager) Stop(ctx context.Context, id string) (shim.StopStatus, error) {
 	// Use the time immediately after the forced runc deletion attempt as the
 	// fallback when no recorded exit time is available.
 	fallbackExitedAt := time.Now()
+
+	if !haveBundle {
+		return shim.StopStatus{
+			ExitedAt:   fallbackExitedAt,
+			ExitStatus: 128 + int(unix.SIGKILL),
+		}, nil
+	}
 
 	if err := mount.UnmountRecursive(filepath.Join(path, "rootfs"), 0); err != nil {
 		log.G(ctx).WithError(err).Warn("failed to cleanup rootfs mount")
