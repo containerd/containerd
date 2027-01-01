@@ -74,9 +74,21 @@ func TestResolverWithHostsDir(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			testResolverWithHostsDir(t, "testname", tt.enableMirror, tt.enableServer)
+			testResolverWithHostsDir(t, "testname", tt.enableMirror, tt.enableServer, HostDirFromRoot)
 		})
 	}
+}
+
+// TestResolverWithHostDirRoots ensures a hosts.toml stored in the second root
+// of a multi-root host directory lookup is honored, as needed for a
+// config_path list like the CRI default "/etc/containerd/certs.d:/etc/docker/certs.d".
+func TestResolverWithHostDirRoots(t *testing.T) {
+	// no configuration in the first root
+	firstRoot := t.TempDir()
+
+	testResolverWithHostsDir(t, "testname", true, false, func(root string) func(string) (string, error) {
+		return HostDirFromRoots([]string{firstRoot, root})
+	})
 }
 
 // testResolverWithHostsDir tests the resolver with a hosts.toml file in the host directory.
@@ -93,7 +105,7 @@ func TestResolverWithHostsDir(t *testing.T) {
 // 3. Requests (only) contain the expected header overrides from the hosts.toml
 // e.g., mirror header overrides are not applied to server requests, and vice versa
 // 4. Header overrides are applied to both registry and token server.
-func testResolverWithHostsDir(t *testing.T, name string, enableMirror, enableServer bool) {
+func testResolverWithHostsDir(t *testing.T, name string, enableMirror, enableServer bool, hostDirFn func(root string) func(string) (string, error)) {
 	const hostTOMLTemplate = `
 server = "%s"
 [header]
@@ -189,7 +201,7 @@ server = "%s"
 		assert.NoError(t, err)
 
 		hostOptions := HostOptions{
-			HostDir: HostDirFromRoot(dir),
+			HostDir: hostDirFn(dir),
 			DefaultTLS: &tls.Config{
 				RootCAs: capool,
 			},
