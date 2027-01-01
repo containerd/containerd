@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -594,4 +595,71 @@ server = "https://upstream.example.invalid"
 	assert.Equal(t, int32(1), mirrorDescHits.Load(), "unscreened OCIRegistry must keep mirror-origin layer URL on mirror client")
 	require.NotNil(t, seenAuth.Load())
 	assert.Equal(t, "Bearer lib-caller", *seenAuth.Load())
+}
+
+// TestOCIRegistryHostDirRoots ensures that a hosts.toml stored in the second
+// root of a host directory list is honored by the registry resolver, both when
+// the registry is created directly and when it is decoded from its serialized
+// form. This matches the CRI default config_path, a list like
+// "/etc/containerd/certs.d:/etc/docker/certs.d".
+func TestOCIRegistryHostDirRoots(t *testing.T) {
+	manifest := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json"}`)
+	manifestDigest := digest.FromBytes(manifest)
+
+	newServer := func(triggered *atomic.Bool) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			triggered.Store(true)
+			w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+			w.Header().Set("Content-Length", strconv.Itoa(len(manifest)))
+			w.Header().Set("Docker-Content-Digest", manifestDigest.String())
+			w.WriteHeader(http.StatusOK)
+			w.Write(manifest)
+		}))
+	}
+
+	var upstreamHits, mirrorHits atomic.Bool
+	upstream := newServer(&upstreamHits)
+	defer upstream.Close()
+	mirror := newServer(&mirrorHits)
+	defer mirror.Close()
+
+	base := strings.TrimPrefix(upstream.URL, "http://")
+	ref := base + "/testname:latest"
+
+	// host configuration only in the second root; use the underscore form of
+	// the host directory name so the test also runs on Windows
+	roots := []string{t.TempDir(), t.TempDir()}
+	hostDirectory := base
+	if idx := strings.LastIndex(base, ":"); idx > 0 {
+		hostDirectory = base[:idx] + "_" + base[idx+1:] + "_"
+	}
+	hostDir := filepath.Join(roots[1], hostDirectory)
+	require.NoError(t, os.MkdirAll(hostDir, 0o755))
+	hostTOML := fmt.Sprintf(`
+server = "%s"
+
+[host."%s"]
+  capabilities = ["pull", "resolve"]
+`, upstream.URL, mirror.URL)
+	require.NoError(t, os.WriteFile(filepath.Join(hostDir, "hosts.toml"), []byte(hostTOML), 0o600))
+
+	reg, err := NewOCIRegistry(t.Context(), ref, WithHostDir(strings.Join(roots, string(filepath.ListSeparator))))
+	require.NoError(t, err)
+
+	_, desc, err := reg.resolver.Resolve(t.Context(), ref)
+	require.NoError(t, err, "resolver should honor hosts.toml from the second root")
+	assert.Equal(t, manifestDigest, desc.Digest)
+	assert.True(t, mirrorHits.Load(), "mirror from the second root should have been used")
+	assert.False(t, upstreamHits.Load(), "upstream should not have been contacted")
+
+	// the host directory list must survive the serialization round trip
+	any, err := reg.MarshalAny(t.Context(), nil)
+	require.NoError(t, err)
+	decoded := &OCIRegistry{}
+	require.NoError(t, decoded.UnmarshalAny(t.Context(), nil, any))
+
+	_, _, err = decoded.resolver.Resolve(t.Context(), ref)
+	require.NoError(t, err, "resolver should honor hosts.toml from the second root after round trip")
+	assert.True(t, mirrorHits.Load(), "mirror from the second root should have been used after round trip")
+	assert.False(t, upstreamHits.Load(), "upstream should not have been contacted after round trip")
 }

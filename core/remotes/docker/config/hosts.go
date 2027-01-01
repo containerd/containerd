@@ -487,6 +487,27 @@ func HostDirFromRoot(root string) func(string) (string, error) {
 	}
 }
 
+// HostDirFromRoots returns a function which finds a host directory
+// based at any of the given roots, searching the roots in order.
+// The first root providing a configuration for the host wins. When
+// no root provides a configuration, the directory is empty and the
+// last lookup error, typically ErrNotFound, is returned.
+func HostDirFromRoots(roots []string) func(string) (string, error) {
+	rootfn := make([]func(string) (string, error), len(roots))
+	for i := range roots {
+		rootfn[i] = HostDirFromRoot(roots[i])
+	}
+	return func(host string) (dir string, err error) {
+		for _, fn := range rootfn {
+			dir, err = fn(host)
+			if (err != nil && !errdefs.IsNotFound(err)) || (dir != "") {
+				break
+			}
+		}
+		return
+	}
+}
+
 // hostDirectory converts ":port" to "_port_" in directory names
 func hostDirectory(host string) string {
 	idx := strings.LastIndex(host, ":")

@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -74,7 +75,10 @@ func WithCredentials(creds CredentialHelper) Opt {
 	}
 }
 
-// WithHostDir specifies the host configuration directory.
+// WithHostDir specifies the host configuration directory. The value may
+// also be a list of directories separated by the OS path list separator,
+// as used by the CRI registry.config_path, in which case each root is
+// searched in order for the host configuration.
 func WithHostDir(hostDir string) Opt {
 	return func(o *registryOpts) error {
 		o.hostDir = hostDir
@@ -126,7 +130,7 @@ func NewOCIRegistry(ctx context.Context, ref string, opts ...Opt) (*OCIRegistry,
 
 	hostOptions := config.HostOptions{}
 	if ropts.hostDir != "" {
-		hostOptions.HostDir = config.HostDirFromRoot(ropts.hostDir)
+		hostOptions.HostDir = config.HostDirFromRoots(filepath.SplitList(ropts.hostDir))
 	}
 	if ropts.creds != nil {
 		// TODO: Support bearer
@@ -374,7 +378,7 @@ func (r *OCIRegistry) UnmarshalAny(ctx context.Context, sm streaming.StreamGette
 	hostOptions := config.HostOptions{}
 	if s.Resolver != nil {
 		if s.Resolver.HostDir != "" {
-			hostOptions.HostDir = config.HostDirFromRoot(s.Resolver.HostDir)
+			hostOptions.HostDir = config.HostDirFromRoots(filepath.SplitList(s.Resolver.HostDir))
 		}
 		if s.Resolver.DefaultScheme != "" {
 			hostOptions.DefaultScheme = s.Resolver.DefaultScheme

@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/containerd/errdefs"
 	"github.com/containerd/log/logtest"
 
 	"github.com/containerd/containerd/v2/core/remotes/docker"
@@ -243,6 +244,48 @@ ca = "/etc/path/default"
 		if !compareHostConfig(hosts[i], expected[i]) {
 			t.Fatalf("Mismatch at host %d", i)
 		}
+	}
+}
+
+func TestHostDirFromRoots(t *testing.T) {
+	firstRoot := t.TempDir()
+	secondRoot := t.TempDir()
+
+	hostDir := func(root, host string) string {
+		return filepath.Join(root, host)
+	}
+
+	lookup := HostDirFromRoots([]string{firstRoot, secondRoot})
+
+	// configuration only in the second root
+	if err := os.MkdirAll(hostDir(secondRoot, "docker.io"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	dir, err := lookup("docker.io")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir != hostDir(secondRoot, "docker.io") {
+		t.Fatalf("expected host directory from the second root %q, got %q", hostDir(secondRoot, "docker.io"), dir)
+	}
+
+	// configuration in both roots: the first root wins
+	if err := os.MkdirAll(hostDir(firstRoot, "docker.io"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	dir, err = lookup("docker.io")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir != hostDir(firstRoot, "docker.io") {
+		t.Fatalf("expected host directory from the first root %q, got %q", hostDir(firstRoot, "docker.io"), dir)
+	}
+
+	// no configuration for the host in any root
+	if _, err := lookup("ghcr.io"); !errdefs.IsNotFound(err) {
+		t.Fatalf("expected not found error, got %v", err)
 	}
 }
 
