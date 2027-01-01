@@ -18,6 +18,7 @@ package pprof
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -95,7 +96,7 @@ var pprofProfileCommand = &cli.Command{
 		&cli.DurationFlag{
 			Name:    "seconds",
 			Aliases: []string{"s"},
-			Usage:   "Duration for collection (seconds)",
+			Usage:   "Duration for collection (positive whole seconds)",
 			Value:   30 * time.Second,
 		},
 		&cli.UintFlag{
@@ -201,13 +202,16 @@ func HeapProfile(cmd *cli.Command, clientFunc Client) error {
 
 // CPUProfile dumps CPU profile
 func CPUProfile(cmd *cli.Command, clientFunc Client) error {
+	duration := cmd.Duration("seconds")
+	if duration <= 0 || duration%time.Second != 0 {
+		return errors.New("--seconds must be a positive whole number of seconds")
+	}
 	client, err := clientFunc(cmd)
 	if err != nil {
 		return err
 	}
-	seconds := cmd.Duration("seconds").Seconds()
 	debug := cmd.Uint("debug")
-	output, err := httpGetRequest(client, fmt.Sprintf("/debug/pprof/profile?seconds=%v&debug=%d", seconds, debug))
+	output, err := httpGetRequest(client, fmt.Sprintf("/debug/pprof/profile?seconds=%d&debug=%d", duration/time.Second, debug))
 	if err != nil {
 		return err
 	}
