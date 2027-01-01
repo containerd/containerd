@@ -20,14 +20,38 @@ import (
 	"context"
 	"testing"
 
+	"github.com/containerd/typeurl/v2"
 	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
 	criopts "github.com/containerd/containerd/v2/internal/cri/opts"
 )
+
+func TestUpdateOCIResourcePreservesSeccompFlags(t *testing.T) {
+	config := criconfig.Config{
+		RuntimeConfig: criconfig.RuntimeConfig{
+			TolerateMissingHugetlbController: true,
+		},
+	}
+	for _, flags := range [][]runtimespec.LinuxSeccompFlag{nil, {}, {runtimespec.LinuxSeccompFlagLog}} {
+		spec := &runtimespec.Spec{Linux: &runtimespec.Linux{
+			Seccomp: &runtimespec.LinuxSeccomp{DefaultAction: runtimespec.ActErrno, Flags: flags},
+		}}
+		req := &runtime.UpdateContainerResourcesRequest{Linux: &runtime.LinuxContainerResources{CpuShares: 512}}
+		updated, err := updateOCIResource(t.Context(), spec, req, config)
+		require.NoError(t, err)
+		encoded, err := typeurl.MarshalAny(updated)
+		require.NoError(t, err)
+		var stored runtimespec.Spec
+		require.NoError(t, typeurl.UnmarshalTo(encoded, &stored))
+		require.Equal(t, spec.Linux.Seccomp, stored.Linux.Seccomp)
+		require.Nil(t, spec.Linux.Resources)
+	}
+}
 
 func TestUpdateOCILinuxResource(t *testing.T) {
 	oomscoreadj := new(int)
