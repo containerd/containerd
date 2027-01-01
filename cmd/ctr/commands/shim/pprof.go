@@ -85,7 +85,7 @@ var pprofProfileCommand = &cli.Command{
 		&cli.DurationFlag{
 			Name:    "seconds",
 			Aliases: []string{"s"},
-			Usage:   "Duration for collection (seconds)",
+			Usage:   "Duration for collection (positive whole seconds)",
 			Value:   30 * time.Second,
 		},
 		&cli.UintFlag{
