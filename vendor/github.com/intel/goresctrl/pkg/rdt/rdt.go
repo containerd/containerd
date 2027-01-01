@@ -395,9 +395,9 @@ func (c *control) pruneMonGroups() error {
 	if err != nil {
 		return err
 	}
-	for name, cls := range classes {
+	for _, cls := range classes {
 		if err := cls.pruneMonGroups(); err != nil {
-			return fmt.Errorf("failed to prune stale monitoring groups of %q: %v", name, err)
+			return fmt.Errorf("failed to prune stale monitoring groups of %q: %v", cls.Name(), err)
 		}
 	}
 	return nil
