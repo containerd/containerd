@@ -19,6 +19,7 @@ package streaming
 import (
 	"errors"
 	"io"
+	"sync"
 
 	api "github.com/containerd/containerd/api/services/streaming/v1"
 	"github.com/containerd/errdefs/pkg/errgrpc"
@@ -106,8 +107,9 @@ func (s *service) Stream(srv api.Streaming_StreamServer) error {
 }
 
 type serviceStream struct {
-	s  api.Streaming_StreamServer
-	cc chan struct{}
+	s         api.Streaming_StreamServer
+	cc        chan struct{}
+	closeOnce sync.Once
 }
 
 func (ss *serviceStream) Send(a typeurl.Any) (err error) {
@@ -127,10 +129,8 @@ func (ss *serviceStream) Recv() (a typeurl.Any, err error) {
 }
 
 func (ss *serviceStream) Close() error {
-	select {
-	case <-ss.cc:
-	default:
+	ss.closeOnce.Do(func() {
 		close(ss.cc)
-	}
+	})
 	return nil
 }

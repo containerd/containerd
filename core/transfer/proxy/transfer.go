@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -151,8 +152,26 @@ func (p *proxyTransferrer) Transfer(ctx context.Context, src any, dst any, opts 
 		},
 		Options: apiOpts,
 	}
-	_, err = p.client.Transfer(ctx, req)
-	return errgrpc.ToNative(err)
+
+	// A failed dst cancels only the request, since progress may still arrive
+	rctx, cancel := context.WithCancelCause(ctx)
+	var wg sync.WaitGroup
+	if w, ok := dst.(streamWaiter); ok {
+		wg.Go(func() {
+			if err := w.Wait(rctx); err != nil {
+				cancel(err)
+			}
+		})
+	}
+
+	_, err = p.client.Transfer(rctx, req)
+	err = errgrpc.ToNative(err)
+	if cause := context.Cause(rctx); cause != nil && ctx.Err() == nil {
+		err = cause
+	}
+	cancel(nil)
+	wg.Wait()
+	return err
 }
 func (p *proxyTransferrer) marshalAny(ctx context.Context, i any) (typeurl.Any, error) {
 	switch m := i.(type) {
@@ -164,4 +183,8 @@ func (p *proxyTransferrer) marshalAny(ctx context.Context, i any) (typeurl.Any, 
 
 type streamMarshaler interface {
 	MarshalAny(context.Context, streaming.StreamCreator) (typeurl.Any, error)
+}
+
+type streamWaiter interface {
+	Wait(context.Context) error
 }
