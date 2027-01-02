@@ -62,6 +62,7 @@ import (
 )
 
 const (
+	startTimeout    = "io.containerd.timeout.shim.start"
 	loadTimeout     = "io.containerd.timeout.shim.load"
 	cleanupTimeout  = "io.containerd.timeout.shim.cleanup"
 	shutdownTimeout = "io.containerd.timeout.shim.shutdown"
@@ -73,6 +74,7 @@ const (
 )
 
 func init() {
+	timeout.Set(startTimeout, 30*time.Second)
 	timeout.Set(loadTimeout, 5*time.Second)
 	timeout.Set(cleanupTimeout, 5*time.Second)
 	timeout.Set(shutdownTimeout, 3*time.Second)
