@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"time"
 
 	"github.com/containerd/containerd/v2/core/mount"
 	"github.com/containerd/containerd/v2/core/snapshots"
@@ -113,11 +114,12 @@ func withViewHookHelper(fn viewHookHelper) Opt {
 }
 
 type snapshotter struct {
-	root    string
-	scratch string
-	fsType  string
-	options []string
-	ms      *storage.MetaStore
+	root               string
+	scratch            string
+	fsType             string
+	options            []string
+	ms                 *storage.MetaStore
+	unmountWaitTimeout time.Duration
 
 	testViewHookHelper viewHookHelper
 }
@@ -175,11 +177,12 @@ func NewSnapshotter(root string, opts ...Opt) (snapshots.Snapshotter, error) {
 	}
 
 	return &snapshotter{
-		root:    root,
-		scratch: scratch,
-		fsType:  config.fsType,
-		options: config.mountOptions,
-		ms:      ms,
+		root:               root,
+		scratch:            scratch,
+		fsType:             config.fsType,
+		options:            config.mountOptions,
+		ms:                 ms,
+		unmountWaitTimeout: defaultUnmountWaitTimeout,
 
 		testViewHookHelper: config.testViewHookHelper,
 	}, nil
@@ -300,13 +303,31 @@ func (o *snapshotter) Mounts(ctx context.Context, key string) (_ []mount.Mount, 
 }
 
 func (o *snapshotter) Commit(ctx context.Context, name, key string, opts ...snapshots.Opt) error {
+	var activeID string
+	if err := o.ms.WithTransaction(ctx, false, func(ctx context.Context) error {
+		var err error
+		activeID, _, _, err = storage.GetInfo(ctx, key)
+		return err
+	}); err != nil {
+		return err
+	}
+
+	if err := waitForBlockFileClean(ctx, o.getBlockFile(activeID), o.unmountWaitTimeout); err != nil {
+		return fmt.Errorf("cannot commit snapshot: %w", err)
+	}
+
 	return o.ms.WithTransaction(ctx, true, func(ctx context.Context) error {
 		id, _, _, err := storage.GetInfo(ctx, key)
 		if err != nil {
 			return err
 		}
 
-		st, err := os.Stat(o.getBlockFile(id))
+		blockFile := o.getBlockFile(id)
+		if err := ensureBlockFileClean(blockFile); err != nil {
+			return fmt.Errorf("cannot commit snapshot: %w", err)
+		}
+
+		st, err := os.Stat(blockFile)
 		if err != nil {
 			return err
 		}
@@ -377,6 +398,19 @@ func (o *snapshotter) Walk(ctx context.Context, fn snapshots.WalkFunc, fs ...str
 }
 
 func (o *snapshotter) createSnapshot(ctx context.Context, kind snapshots.Kind, key, parent string, opts []snapshots.Opt) (_ []mount.Mount, err error) {
+	if kind == snapshots.KindActive && parent != "" {
+		var parentID string
+		if err := o.ms.WithTransaction(ctx, false, func(ctx context.Context) error {
+			var err error
+			parentID, _, _, err = storage.GetInfo(ctx, parent)
+			return err
+		}); err == nil {
+			if err := waitForBlockFileClean(ctx, o.getBlockFile(parentID), o.unmountWaitTimeout); err != nil {
+				return nil, fmt.Errorf("parent snapshot is not cleanly unmounted: %w", err)
+			}
+		}
+	}
+
 	var s storage.Snapshot
 
 	err = o.ms.WithTransaction(ctx, true, func(ctx context.Context) error {
@@ -390,7 +424,11 @@ func (o *snapshotter) createSnapshot(ctx context.Context, kind snapshots.Kind, k
 			path = o.getBlockFile(s.ID)
 
 			if len(s.ParentIDs) > 0 {
-				if err = copyFileWithSync(path, o.getBlockFile(s.ParentIDs[0])); err != nil {
+				parentPath := o.getBlockFile(s.ParentIDs[0])
+				if err = ensureBlockFileClean(parentPath); err != nil {
+					return fmt.Errorf("parent snapshot is not cleanly unmounted: %w", err)
+				}
+				if err = copyFileWithSync(path, parentPath); err != nil {
 					return fmt.Errorf("copying of parent failed: %w", err)
 				}
 			} else {
