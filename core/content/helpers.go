@@ -60,11 +60,12 @@ type nopCloserBytesReader struct {
 
 func (*nopCloserBytesReader) Close() error { return nil }
 
-type nopCloserSectionReader struct {
+// sectionReadCloser reads a blob through an [io.SectionReader] and closes the
+// [ReaderAt] behind it.
+type sectionReadCloser struct {
 	*io.SectionReader
+	io.Closer
 }
-
-func (*nopCloserSectionReader) Close() error { return nil }
 
 func useDescriptorData(desc ocispec.Descriptor) (bool, error) {
 	if int64(len(desc.Data)) != desc.Size {
@@ -77,6 +78,7 @@ func useDescriptorData(desc ocispec.Descriptor) (bool, error) {
 }
 
 // BlobReadSeeker returns a read seeker for the blob from the provider.
+// Closing it closes the blob.
 func BlobReadSeeker(ctx context.Context, provider Provider, desc ocispec.Descriptor) (io.ReadSeekCloser, error) {
 	useData, err := useDescriptorData(desc)
 	if err != nil {
@@ -90,7 +92,7 @@ func BlobReadSeeker(ctx context.Context, provider Provider, desc ocispec.Descrip
 	if err != nil {
 		return nil, err
 	}
-	return &nopCloserSectionReader{io.NewSectionReader(ra, 0, ra.Size())}, nil
+	return &sectionReadCloser{io.NewSectionReader(ra, 0, ra.Size()), ra}, nil
 }
 
 // ReadBlob retrieves the entire contents of the blob from the provider.
