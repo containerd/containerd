@@ -120,6 +120,17 @@ chomp:
 			return pos, tokenIllegal, s.input[pos:s.ppos]
 		}
 		return pos, tokenQuoted, s.input[pos:s.ppos]
+	case unicode.IsSpace(ch):
+		// chomp
+		ch = s.next()
+		pos = s.pos
+		goto chomp
+	case s.value && isValueRune(ch):
+		// An unquoted value may start with any non-whitespace rune, including
+		// '.', '=', '!' and '~'. Check this before separators and operators.
+		s.scanValue()
+		s.value = false
+		return pos, tokenValue, s.input[pos:s.ppos]
 	case isSeparatorRune(ch):
 		s.value = false
 		return pos, tokenSeparator, s.input[pos:s.ppos]
@@ -127,15 +138,6 @@ chomp:
 		s.scanOperator()
 		s.value = true
 		return pos, tokenOperator, s.input[pos:s.ppos]
-	case unicode.IsSpace(ch):
-		// chomp
-		ch = s.next()
-		pos = s.pos
-		goto chomp
-	case s.value:
-		s.scanValue()
-		s.value = false
-		return pos, tokenValue, s.input[pos:s.ppos]
 	case isFieldRune(ch):
 		s.scanField()
 		return pos, tokenField, s.input[pos:s.ppos]
@@ -155,14 +157,13 @@ func (s *scanner) scanField() {
 }
 
 func (s *scanner) scanOperator() {
-	for {
-		ch := s.peek()
-		switch ch {
-		case '=', '!', '~':
-			s.next()
-		default:
-			return
-		}
+	// The first operator rune is already consumed by scan(). Operators are
+	// exactly two runes ("==", "!=", "~="), so consume at most one more; a
+	// third rune is the start of an unquoted value such as "!bang".
+	ch := s.peek()
+	switch ch {
+	case '=', '!', '~':
+		s.next()
 	}
 }
 

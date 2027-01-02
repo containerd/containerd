@@ -318,6 +318,33 @@ func TestFilters(t *testing.T) {
 	}
 }
 
+func TestParseValueStartingWithOperatorOrSeparatorRune(t *testing.T) {
+	for _, testcase := range []struct {
+		input string
+		value string
+	}{
+		{"labels.foo==.bar", ".bar"},
+		{"labels.foo==!bang", "!bang"},
+		{"labels.foo==~tilde", "~tilde"},
+		{"labels.foo===equals", "=equals"},
+	} {
+		filter, err := Parse(testcase.input)
+		if err != nil {
+			t.Errorf("Parse(%q): %v", testcase.input, err)
+			continue
+		}
+		adaptor := AdapterFunc(func(fieldpath []string) (string, bool) {
+			if len(fieldpath) == 2 && fieldpath[0] == "labels" && fieldpath[1] == "foo" {
+				return testcase.value, true
+			}
+			return "", false
+		})
+		if !filter.Match(adaptor) {
+			t.Errorf("Parse(%q) should match value %q", testcase.input, testcase.value)
+		}
+	}
+}
+
 func TestOperatorStrings(t *testing.T) {
 	for _, testcase := range []struct {
 		op       operator
