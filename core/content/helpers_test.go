@@ -459,15 +459,20 @@ func TestUseDescriptorData(t *testing.T) {
 // fakeReaderAt implements ReaderAt for testing.
 type fakeReaderAt struct {
 	*bytes.Reader
-	size int64
+	size   int64
+	closed bool
 }
 
 func (f *fakeReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	return f.Reader.ReadAt(p, off)
 }
 
-func (f *fakeReaderAt) Close() error { return nil }
-func (f *fakeReaderAt) Size() int64  { return f.size }
+func (f *fakeReaderAt) Close() error {
+	f.closed = true
+	return nil
+}
+
+func (f *fakeReaderAt) Size() int64 { return f.size }
 
 // fakeProvider implements Provider for testing. It records whether
 // ReaderAt was called so tests can verify that desc.Data was (or was
@@ -476,6 +481,7 @@ type fakeProvider struct {
 	content []byte
 	called  bool
 	err     error
+	ra      *fakeReaderAt // the last one returned
 }
 
 func (f *fakeProvider) ReaderAt(_ context.Context, _ ocispec.Descriptor) (ReaderAt, error) {
@@ -483,10 +489,11 @@ func (f *fakeProvider) ReaderAt(_ context.Context, _ ocispec.Descriptor) (Reader
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &fakeReaderAt{
+	f.ra = &fakeReaderAt{
 		Reader: bytes.NewReader(f.content),
 		size:   int64(len(f.content)),
-	}, nil
+	}
+	return f.ra, nil
 }
 
 func TestBlobReadSeeker_WithDescriptorData(t *testing.T) {
@@ -575,6 +582,25 @@ func TestBlobReadSeeker_WithDescriptorData(t *testing.T) {
 			assert.Equal(t, tt.wantProviderUsed, provider.called)
 		})
 	}
+}
+
+func TestBlobReadSeeker_CloseClosesBlob(t *testing.T) {
+	data := []byte("from provider")
+	provider := &fakeProvider{content: data}
+
+	rsc, err := BlobReadSeeker(context.Background(), provider, ocispec.Descriptor{
+		Size:   int64(len(data)),
+		Digest: digest.FromBytes(data),
+	})
+	assert.NoError(t, err)
+
+	got, err := io.ReadAll(rsc)
+	assert.NoError(t, err)
+	assert.Equal(t, data, got)
+	assert.False(t, provider.ra.closed)
+
+	assert.NoError(t, rsc.Close())
+	assert.True(t, provider.ra.closed)
 }
 
 func TestReadBlob_WithDescriptorData(t *testing.T) {
