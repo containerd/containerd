@@ -96,6 +96,35 @@ func TestRegistryConfigMigration(t *testing.T) {
 	})
 }
 
+func TestContainerdImageConfigMigration(t *testing.T) {
+	for name, runtimes := range map[string]map[string]any{
+		"missing runtimes": nil,
+		"empty runtimes":   {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			containerd := map[string]any{
+				"snapshotter":                  "zfs",
+				"disable_snapshot_annotations": false,
+				"discard_unpacked_layers":      true,
+			}
+			if runtimes != nil {
+				containerd["runtimes"] = runtimes
+			}
+			pluginConfigs := map[string]any{
+				string(plugins.GRPCPlugin) + ".cri": map[string]any{"containerd": containerd},
+			}
+			require.NoError(t, configMigration(t.Context(), 2, pluginConfigs))
+
+			images, ok := pluginConfigs[string(plugins.CRIServicePlugin)+".images"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, "zfs", images["snapshotter"])
+			assert.Equal(t, false, images["disable_snapshot_annotations"])
+			assert.Equal(t, true, images["discard_unpacked_layers"])
+			assert.NotContains(t, images, "runtime_platforms")
+		})
+	}
+}
+
 func TestRuntimePlatformsConfigMigration(t *testing.T) {
 	snapshotter := "devmapper"
 	grpcCri := map[string]any{

@@ -245,6 +245,16 @@ func migrateConfig(dst, src map[string]any) {
 		return
 	}
 	containerdConfMap := containerdConf.(map[string]any)
+	for _, key := range []string{
+		"snapshotter",
+		"disable_snapshot_annotations",
+		"discard_unpacked_layers",
+	} {
+		if val, ok := containerdConfMap[key]; ok {
+			dst[key] = val
+		}
+	}
+
 	runtimesConf, ok := containerdConfMap["runtimes"]
 	if !ok {
 		return
@@ -267,15 +277,5 @@ func migrateConfig(dst, src map[string]any) {
 	}
 	if len(runtimePlatforms) > 0 {
 		dst["runtime_platforms"] = runtimePlatforms
-	}
-
-	for _, key := range []string{
-		"snapshotter",
-		"disable_snapshot_annotations",
-		"discard_unpacked_layers",
-	} {
-		if val, ok := containerdConfMap[key]; ok {
-			dst[key] = val
-		}
 	}
 }
