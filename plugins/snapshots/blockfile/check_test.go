@@ -57,7 +57,15 @@ func setFakeExt4Incompat(t *testing.T, path string, incompat uint32) {
 	}
 }
 
+func stubLoopAttachmentCheck(t *testing.T) {
+	t.Helper()
+	orig := checkLoopAttachment
+	checkLoopAttachment = func(string) error { return nil }
+	t.Cleanup(func() { checkLoopAttachment = orig })
+}
+
 func TestCheckExt4Clean(t *testing.T) {
+	stubLoopAttachmentCheck(t)
 	dir := t.TempDir()
 
 	cleanPath := filepath.Join(dir, "clean.img")
@@ -95,6 +103,7 @@ func TestCheckExt4Clean(t *testing.T) {
 }
 
 func TestWaitForBlockFileClean(t *testing.T) {
+	stubLoopAttachmentCheck(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "transient.img")
 	writeFakeExt4Image(t, path, 0x2c2|ext4FeatureIncompatRecover)
@@ -136,6 +145,7 @@ func TestWaitForBlockFileClean(t *testing.T) {
 }
 
 func TestSnapshotterRejectsDirtyExt4OnCommitAndPrepare(t *testing.T) {
+	stubLoopAttachmentCheck(t)
 	ctx := context.Background()
 	dir := t.TempDir()
 

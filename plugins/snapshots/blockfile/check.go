@@ -81,11 +81,13 @@ func waitForBlockFileClean(ctx context.Context, path string, timeout time.Durati
 	}
 }
 
+var checkLoopAttachment = checkWritableLoopAttachment
+
 // ensureBlockFileClean verifies that a block file is not actively attached to a
 // writable loop device and does not have an unclean ext4 superblock requiring
 // journal recovery before committing or copying it into a child snapshot.
 func ensureBlockFileClean(path string) error {
-	if err := checkWritableLoopAttachment(path); err != nil {
+	if err := checkLoopAttachment(path); err != nil {
 		return err
 	}
 	return checkExt4Clean(path)
