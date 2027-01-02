@@ -148,6 +148,24 @@ func inspectLoopDevice(loopDev, sysfsROPath, sysfsBackingPath string, fromSysfs 
 		return false, false, fmt.Errorf("failed to inspect loop device %s: %w", loopDev, err)
 	}
 
+	return inspectLoopInfo(loopDev, info, sysfsROPath, sysfsBackingPath, fromSysfs, targetDev, targetIno)
+}
+
+func inspectLoopInfo(loopDev string, info *unix.LoopInfo64, sysfsROPath, sysfsBackingPath string, fromSysfs bool, targetDev, targetIno uint64) (bool, bool, error) {
+	if info.Device == 0 && info.Inode == 0 {
+		// Kernel could not stat the backing file; only skip if provably read-only
+		// or backed by a different live file in sysfs. Otherwise fail closed.
+		if info.Flags&unix.LO_FLAGS_READ_ONLY != 0 || isSysfsLoopReadOnly(sysfsROPath) {
+			return false, true, nil
+		}
+		if fromSysfs {
+			if definitelyDifferent, checkErr := isLoopBackedByDifferentFile(sysfsBackingPath, targetDev, targetIno); checkErr == nil && definitelyDifferent {
+				return false, false, nil
+			}
+		}
+		return false, false, fmt.Errorf("loop device %s has unknown backing file identity: %w", loopDev, errdefs.ErrFailedPrecondition)
+	}
+
 	if info.Device != targetDev || info.Inode != targetIno {
 		return false, false, nil
 	}

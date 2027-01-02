@@ -353,3 +353,95 @@ func TestCheckWritableLoopAttachmentEnumerationErrors(t *testing.T) {
 		t.Fatalf("expected missing backing file target to return error, got (%v, %v)", diff, err)
 	}
 }
+
+func TestInspectLoopInfoUnknownIdentity(t *testing.T) {
+	dir := t.TempDir()
+	targetImg := filepath.Join(dir, "target.img")
+	otherImg := filepath.Join(dir, "other.img")
+	if err := os.WriteFile(targetImg, make([]byte, 4096), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherImg, make([]byte, 4096), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var st unix.Stat_t
+	if err := unix.Stat(targetImg, &st); err != nil {
+		t.Fatal(err)
+	}
+	// Stat_t.Dev is uint32 on Linux MIPS architectures.
+	targetDev := uint64(st.Dev) //nolint:unconvert
+	targetIno := st.Ino
+
+	roFile := filepath.Join(dir, "ro")
+	backingFile := filepath.Join(dir, "backing_file")
+
+	setSysfs := func(roVal, backingVal string) {
+		if err := os.WriteFile(roFile, []byte(roVal), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(backingFile, []byte(backingVal), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Unknown identity, writable, no sysfs -> fail closed.
+	attached, ro, err := inspectLoopInfo("/dev/loop0", &unix.LoopInfo64{}, filepath.Join(dir, "no-ro"), filepath.Join(dir, "no-backing"), false, targetDev, targetIno)
+	if !errors.Is(err, errdefs.ErrFailedPrecondition) || attached || ro {
+		t.Fatalf("case 1: expected (false, false, ErrFailedPrecondition), got (%v, %v, %v)", attached, ro, err)
+	}
+
+	// 2. Unknown identity, LO_FLAGS_READ_ONLY, no sysfs -> skip as read-only.
+	attached, ro, err = inspectLoopInfo("/dev/loop0", &unix.LoopInfo64{Flags: unix.LO_FLAGS_READ_ONLY}, filepath.Join(dir, "no-ro"), filepath.Join(dir, "no-backing"), false, targetDev, targetIno)
+	if err != nil || attached || !ro {
+		t.Fatalf("case 2: expected (false, true, nil), got (%v, %v, %v)", attached, ro, err)
+	}
+
+	// 3. Unknown identity, writable flags, sysfs ro=1 -> skip as read-only.
+	setSysfs("1\n", targetImg+"\n")
+	attached, ro, err = inspectLoopInfo("/dev/loop0", &unix.LoopInfo64{}, roFile, backingFile, true, targetDev, targetIno)
+	if err != nil || attached || !ro {
+		t.Fatalf("case 3: expected (false, true, nil), got (%v, %v, %v)", attached, ro, err)
+	}
+
+	// 4. Unknown identity, writable, sysfs backing_file points to different live file -> skip.
+	setSysfs("0\n", otherImg+"\n")
+	attached, ro, err = inspectLoopInfo("/dev/loop0", &unix.LoopInfo64{}, roFile, backingFile, true, targetDev, targetIno)
+	if err != nil || attached || ro {
+		t.Fatalf("case 4: expected (false, false, nil), got (%v, %v, %v)", attached, ro, err)
+	}
+
+	// 5. Unknown identity, writable, sysfs backing_file points to target image -> fail closed.
+	setSysfs("0\n", targetImg+"\n")
+	attached, ro, err = inspectLoopInfo("/dev/loop0", &unix.LoopInfo64{}, roFile, backingFile, true, targetDev, targetIno)
+	if !errors.Is(err, errdefs.ErrFailedPrecondition) || attached || ro {
+		t.Fatalf("case 5: expected (false, false, ErrFailedPrecondition), got (%v, %v, %v)", attached, ro, err)
+	}
+
+	// 6a. Unknown identity, writable, sysfs backing_file deleted -> fail closed.
+	setSysfs("0\n", otherImg+" (deleted)\n")
+	attached, ro, err = inspectLoopInfo("/dev/loop0", &unix.LoopInfo64{}, roFile, backingFile, true, targetDev, targetIno)
+	if !errors.Is(err, errdefs.ErrFailedPrecondition) || attached || ro {
+		t.Fatalf("case 6a: expected (false, false, ErrFailedPrecondition), got (%v, %v, %v)", attached, ro, err)
+	}
+
+	// 6b. Unknown identity, writable, sysfs backing_file missing -> fail closed.
+	setSysfs("0\n", filepath.Join(dir, "missing.img")+"\n")
+	attached, ro, err = inspectLoopInfo("/dev/loop0", &unix.LoopInfo64{}, roFile, backingFile, true, targetDev, targetIno)
+	if !errors.Is(err, errdefs.ErrFailedPrecondition) || attached || ro {
+		t.Fatalf("case 6b: expected (false, false, ErrFailedPrecondition), got (%v, %v, %v)", attached, ro, err)
+	}
+
+	// 7. Known matching writable identity -> (true, false, nil).
+	setSysfs("0\n", targetImg+"\n")
+	attached, ro, err = inspectLoopInfo("/dev/loop0", &unix.LoopInfo64{Device: targetDev, Inode: targetIno}, roFile, backingFile, true, targetDev, targetIno)
+	if err != nil || !attached || ro {
+		t.Fatalf("case 7: expected (true, false, nil), got (%v, %v, %v)", attached, ro, err)
+	}
+
+	// 8. Known non-matching identity -> (false, false, nil).
+	attached, ro, err = inspectLoopInfo("/dev/loop0", &unix.LoopInfo64{Device: targetDev, Inode: targetIno + 1}, roFile, backingFile, true, targetDev, targetIno)
+	if err != nil || attached || ro {
+		t.Fatalf("case 8: expected (false, false, nil), got (%v, %v, %v)", attached, ro, err)
+	}
+}
