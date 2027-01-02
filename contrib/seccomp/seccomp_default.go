@@ -596,6 +596,28 @@ func DefaultProfile(sp *specs.Spec) *specs.LinuxSeccomp {
 		},
 	}...)
 
+	// The kernel enforces the privileged paths of the NUMA memory-policy
+	// syscalls itself: mbind(2) only requires CAP_SYS_NICE for the
+	// MPOL_MF_MOVE_ALL flag, and migrate_pages(2)/move_pages(2) are not
+	// allowed by this profile at all. Restricting the calling process to its
+	// own memory policy or NUMA nodes requires no capability, so allow these
+	// syscalls unconditionally, matching the kernel's privilege model and the
+	// way this profile already treats scheduling syscalls whose privileged
+	// paths the kernel gates internally (for example sched_setscheduler(2)).
+	// Without this, NUMA-aware workloads under the default profile need the
+	// much broader CAP_SYS_NICE capability.
+	// See https://github.com/containerd/containerd/issues/13610.
+	syscalls = append(syscalls, specs.LinuxSyscall{
+		Names: []string{
+			"get_mempolicy",
+			"mbind",
+			"set_mempolicy",
+			"set_mempolicy_home_node", // kernel v5.17, libseccomp v2.5.4
+		},
+		Action: specs.ActAllow,
+		Args:   []specs.LinuxSeccompArg{},
+	})
+
 	s := &specs.LinuxSeccomp{
 		DefaultAction: specs.ActErrno,
 		Architectures: arches(),
@@ -784,17 +806,6 @@ func DefaultProfile(sp *specs.Spec) *specs.LinuxSeccomp {
 		case "CAP_SYS_TTY_CONFIG":
 			s.Syscalls = append(s.Syscalls, specs.LinuxSyscall{
 				Names:  []string{"vhangup"},
-				Action: specs.ActAllow,
-				Args:   []specs.LinuxSeccompArg{},
-			})
-		case "CAP_SYS_NICE":
-			s.Syscalls = append(s.Syscalls, specs.LinuxSyscall{
-				Names: []string{
-					"get_mempolicy",
-					"mbind",
-					"set_mempolicy",
-					"set_mempolicy_home_node", // kernel v5.17, libseccomp v2.5.4
-				},
 				Action: specs.ActAllow,
 				Args:   []specs.LinuxSeccompArg{},
 			})
