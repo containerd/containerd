@@ -125,9 +125,10 @@ chomp:
 		ch = s.next()
 		pos = s.pos
 		goto chomp
-	case s.value && isValueRune(ch):
-		// An unquoted value may start with any non-whitespace rune, including
-		// '.', '=', '!' and '~'. Check this before separators and operators.
+	case s.value && ch != ',':
+		// An unquoted value may start with any non-whitespace rune except the
+		// field separator, including '.', '=', '!' and '~'. Check this before
+		// separators and operators.
 		s.scanValue()
 		s.value = false
 		return pos, tokenValue, s.input[pos:s.ppos]

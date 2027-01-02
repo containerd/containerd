@@ -327,6 +327,7 @@ func TestParseValueStartingWithOperatorOrSeparatorRune(t *testing.T) {
 		{"labels.foo==!bang", "!bang"},
 		{"labels.foo==~tilde", "~tilde"},
 		{"labels.foo===equals", "=equals"},
+		{"labels.foo==\u200fbar", "\u200fbar"},
 	} {
 		filter, err := Parse(testcase.input)
 		if err != nil {
