@@ -17,6 +17,7 @@
 package plugin
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -38,6 +39,16 @@ import (
 
 const (
 	boltOpenTimeout = "io.containerd.timeout.bolt.open"
+
+	// prefetchBufferSize is the sequential read size used to warm the page
+	// cache for meta.db before bolt.Open. Reading 1 MiB at a time keeps the
+	// disk busy sequentially, instead of leaving bolt.Open to pay one 4 KiB
+	// read per page while it rebuilds the freelist with readahead disabled.
+	prefetchBufferSize = 1 << 20
+
+	// boltOpenInfoThreshold is the total duration (prefetch plus open) above
+	// which the boltdb open cost is logged at Info level instead of Debug.
+	boltOpenInfoThreshold = time.Second
 )
 
 func init() {
@@ -181,10 +192,29 @@ func init() {
 				}
 			}()
 
+			openStart := time.Now()
+			size, prefetchDuration, prefetchErr := prefetchFile(ic.Context, path)
 			db, err := bolt.Open(path, 0644, &options)
+			openDuration := time.Since(openStart)
 			close(doneCh)
 			if err != nil {
 				return nil, err
+			}
+
+			logger := log.G(ic.Context).WithFields(log.Fields{
+				"path":     path,
+				"size":     size,
+				"prefetch": prefetchDuration,
+				"duration": openDuration,
+			})
+			if prefetchErr != nil {
+				// Prefetch is best-effort; bolt.Open proceeds regardless.
+				logger = logger.WithError(prefetchErr)
+			}
+			if openDuration >= boltOpenInfoThreshold {
+				logger.Info("metadata boltdb open completed")
+			} else {
+				logger.Debug("metadata boltdb open completed")
 			}
 
 			dbopts := []metadata.DBOpt{
@@ -202,4 +232,51 @@ func init() {
 			return mdb, nil
 		},
 	})
+}
+
+// prefetchFile reads path sequentially once, warming the OS page cache before
+// bolt.Open. With NoFreelistSync enabled, a writable bolt.Open rebuilds the
+// freelist by walking every reachable page, and the file is mapped with
+// MADV_RANDOM, which disables readahead. On a cold cache that turns the walk
+// into one small read per page, which delays startup by minutes on rotational
+// disks; a single sequential pass fills the cache first and removes those
+// random reads at the cost of one sequential read of the file.
+//
+// The prefetch is best-effort:
+//   - missing, empty, or non-regular files are skipped silently, since
+//     bolt.Open creates the file on first boot;
+//   - read errors stop the prefetch early and are left to bolt.Open to
+//     surface;
+//   - a canceled context stops the prefetch early and is returned so the log
+//     shows why it was cut short.
+//
+// It returns the number of bytes read and the time spent reading.
+func prefetchFile(ctx context.Context, path string) (int64, time.Duration, error) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return 0, 0, nil
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0, nil
+	}
+	defer f.Close()
+
+	start := time.Now()
+	buf := make([]byte, prefetchBufferSize)
+	var read int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return read, time.Since(start), err
+		}
+		n, err := f.Read(buf)
+		read += int64(n)
+		if err != nil {
+			// Read errors, including EOF, end the prefetch; real I/O errors
+			// are left for bolt.Open to surface the same way it did before
+			// the prefetch existed.
+			return read, time.Since(start), nil
+		}
+	}
 }
