@@ -392,6 +392,11 @@ func ConfigureHosts(ctx context.Context, options HostOptions) docker.RegistryHos
 				if port != "80" {
 					log.G(ctx).WithField("host", host.host).Info("host will try HTTPS first since it is configured for HTTP with a TLS configuration, consider changing host to HTTPS or removing unused TLS configuration")
 					host.scheme = "https"
+					if rhost.Client == sharedClient {
+						c := *rhost.Client
+						rhost.Client = &c
+						rhost.Authorizer = buildHostAuthorizer(&c, nil, false)
+					}
 					rhost.Client.Transport = docker.NewHTTPFallback(rhost.Client.Transport)
 				}
 			}
