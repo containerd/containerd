@@ -18,6 +18,7 @@ package archive
 
 import (
 	"context"
+	"errors"
 	"io"
 
 	"github.com/containerd/typeurl/v2"
@@ -81,6 +82,9 @@ type ImageExportStream struct {
 	allPlatforms              bool
 	skipCompatibilityManifest bool
 	skipNonDistributable      bool
+
+	done chan struct{}
+	err  error
 }
 
 func (iis *ImageExportStream) ExportStream(context.Context) (io.WriteCloser, string, error) {
@@ -106,7 +110,26 @@ func (iis *ImageExportStream) Export(ctx context.Context, cs content.Store, imgs
 	if iis.skipNonDistributable {
 		opts = append(opts, archive.WithSkipNonDistributableBlobs())
 	}
-	return archive.Export(ctx, cs, iis.stream, opts...)
+	if err := archive.Export(ctx, cs, iis.stream, opts...); err != nil {
+		return err
+	}
+	// The end of the stream tells the client that the archive is complete
+	return iis.stream.Close()
+}
+
+// Wait waits until the archive received from a transfer is written and its writer
+// is closed. Client.Transfer calls it. Older daemons end the stream, and with it
+// the wait, only when the lease of the stream is garbage collected.
+func (iis *ImageExportStream) Wait(ctx context.Context) error {
+	if iis.done == nil {
+		return nil
+	}
+	select {
+	case <-iis.done:
+		return iis.err
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
 }
 
 func (iis *ImageExportStream) MarshalAny(ctx context.Context, sm streaming.StreamCreator) (typeurl.Any, error) {
@@ -116,12 +139,25 @@ func (iis *ImageExportStream) MarshalAny(ctx context.Context, sm streaming.Strea
 		return nil, err
 	}
 
+	done := make(chan struct{})
+	iis.done = done
+
 	// Receive stream and copy to writer
 	go func() {
-		if _, err := io.Copy(iis.stream, tstreaming.ReceiveStream(ctx, stream)); err != nil {
-			log.G(ctx).WithError(err).WithField("streamid", sid).Errorf("error copying stream")
+		rs := &recvStream{Stream: stream}
+		r := tstreaming.ReceiveStream(ctx, rs)
+		_, err := io.Copy(iis.stream, r)
+		if err == nil && !errors.Is(rs.err, io.EOF) {
+			err = rs.err
 		}
-		iis.stream.Close()
+		if cerr := iis.stream.Close(); err == nil {
+			err = cerr
+		}
+		iis.err = err
+		close(done)
+
+		// Let the sender finish after a failed write
+		io.Copy(io.Discard, r)
 	}()
 
 	var specified []*types.Platform
@@ -165,4 +201,15 @@ func (iis *ImageExportStream) UnmarshalAny(ctx context.Context, sm streaming.Str
 	iis.skipNonDistributable = s.SkipNonDistributable
 
 	return nil
+}
+
+// recvStream keeps the error of a canceled stream, which ReceiveStream drops.
+type recvStream struct {
+	streaming.Stream
+	err error
+}
+
+func (rs *recvStream) Recv() (a typeurl.Any, err error) {
+	a, rs.err = rs.Stream.Recv()
+	return a, rs.err
 }

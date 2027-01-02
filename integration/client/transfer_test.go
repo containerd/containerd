@@ -20,11 +20,16 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"testing"
 
+	"github.com/containerd/platforms"
+	"github.com/google/uuid"
+
 	containerd "github.com/containerd/containerd/v2/client"
+	imagearchive "github.com/containerd/containerd/v2/core/images/archive"
 	"github.com/containerd/containerd/v2/core/transfer/archive"
+	"github.com/containerd/containerd/v2/core/transfer/image"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
 )
 
 func TestTransferEcho(t *testing.T) {
@@ -44,8 +49,8 @@ func TestTransferEcho(t *testing.T) {
 
 func newImportExportEcho(ctx context.Context, client *containerd.Client, expected []byte) func(*testing.T) {
 	return func(t *testing.T) {
-		testBuf := newWaitBuffer()
-		err := client.Transfer(ctx, archive.NewImageImportStream(bytes.NewReader(expected), "application/octet-stream"), archive.NewImageExportStream(testBuf, "application/octet-stream"))
+		var testBuf closeBuffer
+		err := client.Transfer(ctx, archive.NewImageImportStream(bytes.NewReader(expected), "application/octet-stream"), archive.NewImageExportStream(&testBuf, "application/octet-stream"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -55,35 +60,52 @@ func newImportExportEcho(ctx context.Context, client *containerd.Client, expecte
 	}
 }
 
-type WriteBytesCloser interface {
-	io.WriteCloser
-	Bytes() []byte
-}
+func TestTransferExport(t *testing.T) {
+	if testing.Short() {
+		t.Skip()
+	}
 
-func newWaitBuffer() WriteBytesCloser {
-	return &waitBuffer{
-		Buffer: bytes.NewBuffer(nil),
-		closed: make(chan struct{}),
+	namespace := uuid.New().String()
+	client, err := newClient(t, address, containerd.WithDefaultNamespace(namespace))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	ctx, cancel := testContext(t)
+	defer cancel()
+	ctx = namespaces.WithNamespace(ctx, namespace)
+
+	if _, err := client.Fetch(ctx, testImage, containerd.WithPlatform(platforms.DefaultString())); err != nil {
+		t.Fatal(err)
+	}
+
+	var expected bytes.Buffer
+	err = client.Export(ctx, &expected, imagearchive.WithImage(client.ImageService(), testImage), imagearchive.WithPlatform(platforms.DefaultStrict()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var actual closeBuffer
+	if err := client.Transfer(ctx, image.NewStore(testImage), archive.NewImageExportStream(&actual, "")); err != nil {
+		t.Fatal(err)
+	}
+	if !actual.closed {
+		t.Error("writer is not closed")
+	}
+	if !bytes.Equal(expected.Bytes(), actual.Bytes()) {
+		t.Errorf("archive of %d bytes does not match the expected %d bytes", actual.Len(), expected.Len())
 	}
 }
 
-type waitBuffer struct {
-	*bytes.Buffer
-	closed chan struct{}
+type closeBuffer struct {
+	bytes.Buffer
+	closed bool
 }
 
-func (wb *waitBuffer) Close() error {
-	select {
-	case <-wb.closed:
-	default:
-		close(wb.closed)
-	}
+func (b *closeBuffer) Close() error {
+	b.closed = true
 	return nil
-}
-
-func (wb *waitBuffer) Bytes() []byte {
-	<-wb.closed
-	return wb.Buffer.Bytes()
 }
 
 func displayBytes(b []byte) string {

@@ -182,6 +182,8 @@ message WindowUpdate {
 
 The sender sends the `Data` message and the receiver sends the `WindowUpdate` message. When the client is sending an `io.Reader`, the client is the sender and server is the receiver. When a client sends an `io.WriteCloser`, the server is the sender and the client is the receiver.
 
+The server closes the stream of an export after the last `Data` message. Older servers end it only when its lease is garbage collected.
+
 Binary streams are used for import (sending an `io.Reader`) and export (sending an `io.WriteCloser`).
 
 ### Credentials
