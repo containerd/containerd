@@ -75,6 +75,53 @@ func TestDefaultHosts(t *testing.T) {
 	}
 }
 
+func TestHTTPFallbackDoesNotMutateSharedClient(t *testing.T) {
+	ctx := logtest.WithT(context.Background(), t)
+	dir := t.TempDir()
+	regDir := filepath.Join(dir, "registry.example.com")
+	if err := os.MkdirAll(regDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hostsToml := `
+server = "https://registry.example.com"
+
+[host."http://mirror.local:5000"]
+  capabilities = ["pull"]
+`
+	if err := os.WriteFile(filepath.Join(regDir, "hosts.toml"), []byte(hostsToml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	resolve := ConfigureHosts(ctx, HostOptions{
+		HostDir:    HostDirFromRoot(dir),
+		DefaultTLS: &tls.Config{},
+	})
+	hosts, err := resolve("registry.example.com")
+	if err != nil {
+		t.Fatalf("resolve failed: %v", err)
+	}
+	if len(hosts) != 2 {
+		t.Fatalf("expected 2 hosts, got %d", len(hosts))
+	}
+
+	mirror, upstream := hosts[0], hosts[1]
+	if mirror.Host != "mirror.local:5000" || upstream.Host != "registry.example.com" {
+		t.Fatalf("unexpected host order: %s, %s", mirror.Host, upstream.Host)
+	}
+	if mirror.Client == upstream.Client {
+		t.Fatal("expected HTTP-fallback host not to share *http.Client with explicit HTTPS host")
+	}
+	if _, ok := mirror.Client.Transport.(*http.Transport); ok {
+		t.Fatal("expected HTTP-fallback host transport to be wrapped with HTTP fallback")
+	}
+	if _, ok := upstream.Client.Transport.(*http.Transport); !ok {
+		t.Fatalf("expected explicit HTTPS host transport to remain *http.Transport, got %T", upstream.Client.Transport)
+	}
+	if mirror.Authorizer == upstream.Authorizer {
+		t.Fatal("expected HTTP-fallback host not to share Authorizer with explicit HTTPS host")
+	}
+}
+
 func TestParseHostFile(t *testing.T) {
 	const testtoml = `
 server = "https://test-default.registry"
