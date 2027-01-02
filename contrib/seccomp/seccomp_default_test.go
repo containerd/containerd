@@ -40,6 +40,52 @@ func TestIOUringIsNotAllowed(t *testing.T) {
 	}
 }
 
+func TestNumaMempolicySyscallGating(t *testing.T) {
+	t.Parallel()
+
+	// Binding the calling process to its own NUMA nodes requires no
+	// capability in the kernel (mbind(2) only needs CAP_SYS_NICE for
+	// MPOL_MF_MOVE_ALL), so the default profile allows these syscalls
+	// without CAP_SYS_NICE.
+	allowed := map[string]bool{
+		"get_mempolicy":           true,
+		"mbind":                   true,
+		"set_mempolicy":           true,
+		"set_mempolicy_home_node": true,
+	}
+	// Page migration of other processes remains privileged; the profile does
+	// not allow these syscalls without the relevant capability.
+	notAllowed := map[string]bool{
+		"migrate_pages": true,
+		"move_pages":    true,
+	}
+
+	got := DefaultProfile(&specs.Spec{
+		Process: &specs.Process{
+			Capabilities: &specs.LinuxCapabilities{
+				Bounding: []string{},
+			},
+		},
+	})
+
+	for _, config := range got.Syscalls {
+		if config.Action != specs.ActAllow {
+			continue
+		}
+
+		for _, name := range config.Names {
+			if notAllowed[name] {
+				t.Errorf("expected %s not to be allowed by the default profile without CAP_SYS_NICE", name)
+			}
+			delete(allowed, name)
+		}
+	}
+
+	for name := range allowed {
+		t.Errorf("expected %s to be allowed by the default profile without CAP_SYS_NICE", name)
+	}
+}
+
 func TestSocketSyscallsForDomains(t *testing.T) {
 	t.Parallel()
 
