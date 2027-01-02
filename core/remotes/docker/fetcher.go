@@ -738,15 +738,24 @@ func (r dockerFetcher) open(ctx context.Context, req *request, mediatype string,
 			if err != nil {
 				return nil, 0, err
 			}
-			body.ReadCloser = r.IOReadCloser()
+			body.ReadCloser = &chainedReadCloser{
+				ReadCloser: r.IOReadCloser(),
+				underlying: body.ReadCloser,
+			}
 		case "gzip":
 			r, err := gzip.NewReader(body.ReadCloser)
 			if err != nil {
 				return nil, 0, err
 			}
-			body.ReadCloser = r
+			body.ReadCloser = &chainedReadCloser{
+				ReadCloser: r,
+				underlying: body.ReadCloser,
+			}
 		case "deflate":
-			body.ReadCloser = flate.NewReader(body.ReadCloser)
+			body.ReadCloser = &chainedReadCloser{
+				ReadCloser: flate.NewReader(body.ReadCloser),
+				underlying: body.ReadCloser,
+			}
 		case "identity", "":
 			// no content-encoding applied, use raw body
 		default:
@@ -755,6 +764,15 @@ func (r dockerFetcher) open(ctx context.Context, req *request, mediatype string,
 	}
 
 	return body, remaining, nil
+}
+
+type chainedReadCloser struct {
+	io.ReadCloser
+	underlying io.Closer
+}
+
+func (c *chainedReadCloser) Close() error {
+	return errors.Join(c.ReadCloser.Close(), c.underlying.Close())
 }
 
 type fnOnClose struct {
