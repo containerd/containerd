@@ -1948,3 +1948,105 @@ func (c *testCounter) Inc(vs ...float64) {
 		c.Add(int64(v))
 	}
 }
+
+type trackingRoundTripper struct {
+	base   http.RoundTripper
+	closed atomic.Int32
+}
+
+func (t *trackingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	orig := resp.Body
+	resp.Body = &fnOnClose{
+		BeforeClose: func() {
+			t.closed.Add(1)
+		},
+		ReadCloser: orig,
+	}
+	return resp, nil
+}
+
+func TestFetcherOpenContentEncodingClosesBody(t *testing.T) {
+	payload := bytes.Repeat([]byte("containerd content-encoding body close test "), 128)
+
+	encodeGzip := func(in []byte) []byte {
+		var buf bytes.Buffer
+		w := gzip.NewWriter(&buf)
+		_, err := w.Write(in)
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+		return buf.Bytes()
+	}
+	encodeZstd := func(in []byte) []byte {
+		var buf bytes.Buffer
+		w, err := zstd.NewWriter(&buf)
+		require.NoError(t, err)
+		_, err = w.Write(in)
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+		return buf.Bytes()
+	}
+	encodeDeflate := func(in []byte) []byte {
+		var buf bytes.Buffer
+		w, err := flate.NewWriter(&buf, flate.DefaultCompression)
+		require.NoError(t, err)
+		_, err = w.Write(in)
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+		return buf.Bytes()
+	}
+
+	cases := []struct {
+		name     string
+		encoding string
+		body     []byte
+		wantErr  bool
+	}{
+		{name: "gzip", encoding: "gzip", body: encodeGzip(payload)},
+		{name: "zstd", encoding: "zstd", body: encodeZstd(payload)},
+		{name: "deflate", encoding: "deflate", body: encodeDeflate(payload)},
+		{name: "chained gzip+zstd", encoding: "gzip, zstd", body: encodeZstd(encodeGzip(payload))},
+		{name: "unsupported after zstd closes body", encoding: "unsupported, zstd", body: encodeZstd(payload), wantErr: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				rw.Header().Set("Content-Encoding", tc.encoding)
+				rw.Header().Set("Content-Length", strconv.Itoa(len(tc.body)))
+				_, _ = rw.Write(tc.body)
+			}))
+			defer s.Close()
+
+			u, err := url.Parse(s.URL)
+			require.NoError(t, err)
+
+			rt := &trackingRoundTripper{base: s.Client().Transport}
+			client := &http.Client{Transport: rt}
+			f := dockerFetcher{&dockerBase{repository: "nonempty"}}
+			host := RegistryHost{
+				Client: client,
+				Host:   u.Host,
+				Scheme: u.Scheme,
+				Path:   u.Path,
+			}
+
+			req := f.request(host, http.MethodGet)
+			rc, _, err := f.open(context.Background(), req, "", 0, true)
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.EqualValues(t, 1, rt.closed.Load())
+				return
+			}
+			require.NoError(t, err)
+			got, err := io.ReadAll(rc)
+			require.NoError(t, err)
+			assert.Equal(t, payload, got)
+			require.NoError(t, rc.Close())
+			assert.EqualValues(t, 1, rt.closed.Load())
+		})
+	}
+}
