@@ -26,12 +26,12 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/containerd/log"
 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
 	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
 	runtime "k8s.io/cri-api/pkg/apis/runtime/v1"
 
 	"github.com/containerd/containerd/v2/core/containers"
-	"github.com/containerd/containerd/v2/internal/cri/util"
 	"github.com/containerd/containerd/v2/pkg/oci"
 )
 
@@ -201,15 +201,45 @@ func WithCapabilities(sc *runtime.LinuxContainerSecurityContext, allCaps []strin
 		return nullOpt
 	}
 
+	// known holds the normalized names of all capabilities on the host so
+	// that names in the security context that are not known capabilities
+	// can be warned about instead of being silently ignored (e.g. a typo
+	// in a drop list would otherwise keep a capability the user asked to
+	// drop, with no signal). It stays nil when allCaps is not provided,
+	// in which case no validation happens. Warning only: unknown names
+	// keep their current no-op behavior.
+	var known map[string]struct{}
+	if len(allCaps) > 0 {
+		known = make(map[string]struct{}, len(allCaps))
+		for _, c := range allCaps {
+			known[normalizeCapability(c)] = struct{}{}
+		}
+	}
+	var unknown []string
+	seenUnknown := map[string]struct{}{}
+	checkName := func(name string) {
+		if known == nil {
+			return
+		}
+		if _, ok := known[name]; ok {
+			return
+		}
+		if _, dup := seenUnknown[name]; dup {
+			return
+		}
+		seenUnknown[name] = struct{}{}
+		unknown = append(unknown, name)
+	}
+
 	var opts []oci.SpecOpts
 	// Add/drop all capabilities if "all" is specified, so that
 	// following individual add/drop could still work. E.g.
 	// AddCapabilities: []string{"ALL"}, DropCapabilities: []string{"CHOWN"}
 	// will be all capabilities without `CAP_CHOWN`.
-	if util.InStringSlice(capabilities.GetAddCapabilities(), "ALL") {
+	if hasAllCapability(capabilities.GetAddCapabilities()) {
 		opts = append(opts, oci.WithCapabilities(allCaps))
 	}
-	if util.InStringSlice(capabilities.GetDropCapabilities(), "ALL") {
+	if hasAllCapability(capabilities.GetDropCapabilities()) {
 		opts = append(opts, oci.WithCapabilities(nil))
 	}
 
@@ -219,6 +249,7 @@ func WithCapabilities(sc *runtime.LinuxContainerSecurityContext, allCaps []strin
 		if name == "ALL" {
 			continue
 		}
+		checkName(name)
 		// Capabilities in CRI normally doesn't have `CAP_` prefix, so add it.
 		caps = append(caps, "CAP_"+name)
 	}
@@ -230,10 +261,30 @@ func WithCapabilities(sc *runtime.LinuxContainerSecurityContext, allCaps []strin
 		if name == "ALL" {
 			continue
 		}
+		checkName(name)
 		caps = append(caps, "CAP_"+name)
 	}
 	opts = append(opts, oci.WithDroppedCapabilities(caps))
-	return oci.Compose(opts...)
+
+	composed := oci.Compose(opts...)
+	if len(unknown) == 0 {
+		return composed
+	}
+	return func(ctx context.Context, client oci.Client, c *containers.Container, s *runtimespec.Spec) error {
+		log.G(ctx).WithField("capabilities", unknown).Warn("unknown capabilities in container security context will be ignored")
+		return composed(ctx, client, c, s)
+	}
+}
+
+// hasAllCapability reports whether the list names "ALL" after
+// normalization, so e.g. "CAP_ALL" and "ALL" are treated identically.
+func hasAllCapability(list []string) bool {
+	for _, c := range list {
+		if normalizeCapability(c) == "ALL" {
+			return true
+		}
+	}
+	return false
 }
 
 // normalizeCapability returns the capability name in upper case without a
