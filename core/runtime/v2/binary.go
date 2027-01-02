@@ -32,6 +32,7 @@ import (
 	"github.com/containerd/containerd/v2/pkg/protobuf/proto"
 	"github.com/containerd/containerd/v2/pkg/protobuf/types"
 	client "github.com/containerd/containerd/v2/pkg/shim"
+	"github.com/containerd/containerd/v2/pkg/timeout"
 	"github.com/containerd/log"
 )
 
@@ -65,8 +66,13 @@ type binary struct {
 
 func (b *binary) Start(ctx context.Context, opts *types.Any, onClose func()) (_ *shim, err error) {
 	id := filepath.Base(b.path)
+	// The start command leaves the shim running and prints its address. Killing
+	// the command in between, when the caller's context is cancelled, would
+	// leave a shim that containerd does not know of and never stops.
+	startCtx, cancelStart := timeout.WithContext(context.WithoutCancel(ctx), startTimeout)
+	defer cancelStart()
 	cmd, err := command(
-		ctx,
+		startCtx,
 		&commandConfig{
 			ID:           id,
 			RuntimePath:  b.runtime,
@@ -115,7 +121,7 @@ func (b *binary) Start(ctx context.Context, opts *types.Any, onClose func()) (_ 
 	}()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, shimCallError(ctx.Err(), out, err)
+		return nil, shimCallError(startCtx.Err(), out, err)
 	}
 	onCloseWithShimLog := func() {
 		onClose()

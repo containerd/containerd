@@ -44,12 +44,17 @@ import (
 // shimRoleEnv makes the test binary act as a shim process or as a shim's delete action.
 const shimRoleEnv = "CONTAINERD_TEST_SHIM_ROLE"
 
+// shimAddressEnv is the address that the start action prints.
+const shimAddressEnv = "CONTAINERD_TEST_SHIM_ADDRESS"
+
 func TestMain(m *testing.M) {
 	switch os.Getenv(shimRoleEnv) {
 	case "hang":
 		time.Sleep(time.Duration(math.MaxInt64))
 	case "delete":
 		os.Exit(killShimFromBundle())
+	case "start":
+		os.Exit(startSlowly())
 	}
 	os.Exit(m.Run())
 }
@@ -82,6 +87,50 @@ func killShimFromBundle() int {
 			return 0
 		}
 	}
+}
+
+// startSlowly is a shim's start action that takes a while to print the address,
+// after it has left the shim running.
+func startSlowly() int {
+	if err := os.WriteFile("started", nil, 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	time.Sleep(500 * time.Millisecond)
+	fmt.Printf(`{"version": 3, "protocol": "ttrpc", "address": %q}`, os.Getenv(shimAddressEnv))
+	return 0
+}
+
+// A caller that gives up while the shim starts does not stop the start action:
+// containerd would not learn the address of a shim that is already running.
+func TestStartOutlivesItsCaller(t *testing.T) {
+	ctx, cancel := context.WithCancel(namespaces.WithNamespace(t.Context(), "test"))
+	defer cancel()
+	exe, err := os.Executable()
+	require.NoError(t, err)
+
+	address := fmt.Sprintf("containerd-shim-start-test-%d-%d", os.Getpid(), time.Now().UnixNano())
+	listener, err := net.Listen("unix", "@"+address)
+	require.NoError(t, err)
+	defer listener.Close()
+
+	dir := t.TempDir()
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
+				cancel()
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	b := shimBinary(dir, shimBinaryConfig{
+		runtime: exe,
+		env:     []string{shimRoleEnv + "=start", shimAddressEnv + "=" + address},
+	})
+	s, err := b.Start(ctx, nil, func() {})
+	require.NoError(t, err)
+	require.Error(t, ctx.Err())
+	s.Close()
 }
 
 // A shim that serves no task calls, run by a process stopped with SIGSTOP, is
